@@ -1328,8 +1328,9 @@ mod tests {
     use crate::modules::session::session_event::SessionEvent;
     use crate::modules::test_support::directory_fixtures::producer_caching;
     use crate::modules::test_support::directory_fixtures::{
-        PREFIX_CLIENT, PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, active_upstream, producer,
-        producer_with, register_downstream, table_with_upstream, track_key, upstream_carrying,
+        PREFIX_CLIENT, PUBLISHER_SESSION, UPSTREAM_REQUEST_ID, VIEWER, active_upstream, producer,
+        producer_with, register_downstream, register_viewer, table_with_upstream, track_key,
+        upstream_carrying,
     };
     use crate::modules::test_support::directory_fixtures::{
         delivery_control, downstream_subscription, namespaces_and_tracks, start_attempt,
@@ -1655,19 +1656,12 @@ mod tests {
         };
 
         // Act
-        let runner_signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), Some(largest)),
-            delivery_control(true),
-        );
+        let runner_signals = register_viewer(&table, track_key.clone(), Some(largest));
 
         // Assert
         assert!(runner_signals.is_some());
         assert_eq!(
-            table.get_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100)),
+            table.get_downstream_subscription(VIEWER),
             Some(downstream_subscription(track_key, Some(largest)))
         );
     }
@@ -1678,15 +1672,7 @@ mod tests {
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
 
         // Act
-        let signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key, None),
-            delivery_control(true),
-        )
-        .unwrap();
+        let signals = register_viewer(&table, track_key, None).unwrap();
 
         // Assert
         assert!(signals.delivery_control_receiver.borrow().forward);
@@ -1696,22 +1682,10 @@ mod tests {
     async fn forward_update_reaches_the_registered_runner() {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        let signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key, None),
-            delivery_control(true),
-        )
-        .unwrap();
+        let signals = register_viewer(&table, track_key, None).unwrap();
 
         // Act
-        let registered = table.update_downstream_delivery(
-            DownstreamRequestKey::new(SessionId::new(2), 100),
-            delivery_control(false),
-            None,
-        );
+        let registered = table.update_downstream_delivery(VIEWER, delivery_control(false), None);
 
         // Assert
         assert!(registered);
@@ -1724,37 +1698,28 @@ mod tests {
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let _signals = register_downstream(
             &table,
-            SessionId::new(2),
-            100,
+            VIEWER.session_id,
+            VIEWER.request_id,
             SessionPeer::Client,
             downstream_subscription(track_key, None),
             delivery_control(false),
         )
         .unwrap();
-        let _resuming = table
-            .mark_resuming_delivery(DownstreamRequestKey::new(SessionId::new(2), 100))
-            .unwrap();
+        let _resuming = table.mark_resuming_delivery(VIEWER).unwrap();
         table.end_downstream_subscription(
-            DownstreamRequestKey::new(SessionId::new(2), 100),
+            VIEWER,
             Some(PublishDoneReason::publisher_session_closed()),
         );
-        let (_, control) = table
-            .updatable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-            .unwrap();
+        let (_, control) = table.updatable_subscription(VIEWER).unwrap();
         let requested = control.requested(128, true, None, Some(location(4, 2)));
 
         // Act
-        let applied = table.update_downstream_delivery(
-            DownstreamRequestKey::new(SessionId::new(2), 100),
-            requested,
-            Some(Some(location(4, 2))),
-        );
+        let applied =
+            table.update_downstream_delivery(VIEWER, requested, Some(Some(location(4, 2))));
 
         // Assert: a Joining FETCH finds what the update changed
         assert!(applied);
-        let joinable = table
-            .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-            .unwrap();
+        let joinable = table.joinable_subscription(VIEWER).unwrap();
         assert!(joinable.ended && joinable.forward);
         assert_eq!(joinable.subscription.joining_location, Some(location(4, 2)));
     }
@@ -1784,15 +1749,7 @@ mod tests {
     async fn downstream_subscription_states_report_delivery() {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        let signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap();
+        let signals = register_viewer(&table, track_key.clone(), None).unwrap();
         signals.delivery_stats.record_stream_reset();
 
         // Act
@@ -1804,7 +1761,7 @@ mod tests {
         };
         assert_eq!(
             (state.subscriber_session_id, state.request_id),
-            (SessionId::new(2), 100)
+            (VIEWER.session_id, VIEWER.request_id)
         );
         assert_eq!(state.track_key, track_key);
         assert_eq!(state.delivery.streams_reset, 1);
@@ -1843,14 +1800,7 @@ mod tests {
     async fn forward_update_for_an_unknown_subscription_is_reported() {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        let _signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key, None),
-            delivery_control(true),
-        );
+        let _signals = register_viewer(&table, track_key, None);
 
         // Act
         let registered = table.update_downstream_delivery(
@@ -1867,16 +1817,9 @@ mod tests {
     async fn publisher_disconnect_tells_the_runners_of_its_downstream_subscriptions_why() {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        let mut runner_stop_receiver = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key, None),
-            delivery_control(true),
-        )
-        .unwrap()
-        .stop_receiver;
+        let mut runner_stop_receiver = register_viewer(&table, track_key, None)
+            .unwrap()
+            .stop_receiver;
 
         // Act
         table.remove_session(SessionId::new(1));
@@ -1892,16 +1835,9 @@ mod tests {
     async fn a_malformed_track_ends_its_subscriptions_with_malformed_track() {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        let mut runner_stop_receiver = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap()
-        .stop_receiver;
+        let mut runner_stop_receiver = register_viewer(&table, track_key.clone(), None)
+            .unwrap()
+            .stop_receiver;
 
         // Act
         let released = table.remove_upstream_track(&track_key);
@@ -1922,14 +1858,7 @@ mod tests {
         table.remove_session(SessionId::new(1));
 
         // Act
-        let runner_signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key, None),
-            delivery_control(true),
-        );
+        let runner_signals = register_viewer(&table, track_key, None);
 
         // Assert
         assert!(runner_signals.is_none());
@@ -1950,15 +1879,7 @@ mod tests {
                 let barrier = barrier.clone();
                 async move {
                     barrier.wait().await;
-                    register_downstream(
-                        &table,
-                        SessionId::new(2),
-                        100,
-                        SessionPeer::Client,
-                        downstream_subscription(track_key, None),
-                        delivery_control(true),
-                    )
-                    .map(|signals| signals.stop_receiver)
+                    register_viewer(&table, track_key, None).map(|signals| signals.stop_receiver)
                 }
             });
             let remove = tokio::spawn({
@@ -1987,15 +1908,7 @@ mod tests {
         for _ in 0..20000 {
             // Arrange
             let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-            register_downstream(
-                &table,
-                SessionId::new(2),
-                100,
-                SessionPeer::Client,
-                downstream_subscription(track_key.clone(), None),
-                delivery_control(true),
-            )
-            .unwrap();
+            register_viewer(&table, track_key.clone(), None).unwrap();
             let table = Arc::new(table);
             let barrier = Arc::new(tokio::sync::Barrier::new(2));
 
@@ -2021,10 +1934,7 @@ mod tests {
                 let table = table.clone();
                 async move {
                     barrier.wait().await;
-                    table.remove_downstream_subscription(DownstreamRequestKey::new(
-                        SessionId::new(2),
-                        100,
-                    ))
+                    table.remove_downstream_subscription(VIEWER)
                 }
             });
             let registered = register.await.unwrap();
@@ -2081,16 +1991,9 @@ mod tests {
         // Arrange: an upstream SUBSCRIBE to another publisher is unanswered
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
-        let mut runner_stop_receiver = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap()
-        .stop_receiver;
+        let mut runner_stop_receiver = register_viewer(&table, track_key.clone(), None)
+            .unwrap()
+            .stop_receiver;
         let attempt = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
 
         // Act
@@ -2113,16 +2016,9 @@ mod tests {
         // Arrange: the only pending SUBSCRIBE is to a publisher of an ancestor namespace
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let entry = table.track_entry(&track_key).unwrap();
-        let mut runner_stop_receiver = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap()
-        .stop_receiver;
+        let mut runner_stop_receiver = register_viewer(&table, track_key.clone(), None)
+            .unwrap()
+            .stop_receiver;
         start_attempt(&table, &entry, PREFIX_CLIENT);
 
         // Act: the last producer ends its subscription
@@ -2146,15 +2042,7 @@ mod tests {
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
         let entry = table.track_entry(&track_key).unwrap();
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap();
+        register_viewer(&table, track_key.clone(), None).unwrap();
         start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
         table.remove_session(PUBLISHER_SESSION);
 
@@ -2182,16 +2070,9 @@ mod tests {
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
         let entry = table.track_entry(&track_key).unwrap();
-        let mut runner_stop_receiver = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap()
-        .stop_receiver;
+        let mut runner_stop_receiver = register_viewer(&table, track_key.clone(), None)
+            .unwrap()
+            .stop_receiver;
         let attempt = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
         table.remove_session(PUBLISHER_SESSION);
         let kept = runner_stop_receiver.try_recv() == Err(TryRecvError::Empty);
@@ -2224,16 +2105,9 @@ mod tests {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         add_second_publisher(&table, &track_key, SubscriptionInitiator::Subscriber);
-        let mut runner_stop_receiver = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap()
-        .stop_receiver;
+        let mut runner_stop_receiver = register_viewer(&table, track_key.clone(), None)
+            .unwrap()
+            .stop_receiver;
 
         // Act
         let removed = table.remove_session(PUBLISHER_SESSION);
@@ -2254,16 +2128,9 @@ mod tests {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         add_second_publisher(&table, &track_key, SubscriptionInitiator::Subscriber);
-        let mut runner_stop_receiver = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap()
-        .stop_receiver;
+        let mut runner_stop_receiver = register_viewer(&table, track_key.clone(), None)
+            .unwrap()
+            .stop_receiver;
 
         // Act
         let ended = table.end_upstream_subscription(
@@ -2289,20 +2156,10 @@ mod tests {
                 ..active_upstream(SubscriptionInitiator::Publisher)
             }),
         );
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap();
+        register_viewer(&table, track_key.clone(), None).unwrap();
 
         // Act
-        let removed = table
-            .remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-            .unwrap();
+        let removed = table.remove_downstream_subscription(VIEWER).unwrap();
 
         // Assert
         assert_eq!(
@@ -2340,15 +2197,7 @@ mod tests {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         add_relay_publisher(&table, &track_key);
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap();
+        register_viewer(&table, track_key.clone(), None).unwrap();
         let mut relay_runner_stop_receiver = register_downstream(
             &table,
             RELAY_SUBSCRIBER_SESSION,
@@ -2361,9 +2210,7 @@ mod tests {
         .stop_receiver;
 
         // Act
-        let removed = table
-            .remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-            .unwrap();
+        let removed = table.remove_downstream_subscription(VIEWER).unwrap();
 
         // Assert: the client publisher keeps serving the relay subscriber
         assert_eq!(
@@ -2388,15 +2235,7 @@ mod tests {
         add_relay_publisher(&table, &track_key);
         let entry = table.track_entry(&track_key).unwrap();
         start_attempt(&table, &entry, PREFIX_CLIENT);
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap();
+        register_viewer(&table, track_key.clone(), None).unwrap();
         let mut relay_runner_stop_receiver = register_downstream(
             &table,
             RELAY_SUBSCRIBER_SESSION,
@@ -2409,7 +2248,7 @@ mod tests {
         .stop_receiver;
 
         // Act
-        table.remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100));
+        table.remove_downstream_subscription(VIEWER);
 
         // Assert
         assert_eq!(
@@ -2442,16 +2281,9 @@ mod tests {
         let track_key = TrackKey::new(ns("ns"), "track");
         register_client_publish(&table, PUBLISHER_SESSION, &track_key);
         add_published_relay_producer(&table, &track_key);
-        let client_consumer = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap()
-        .stop_receiver;
+        let client_consumer = register_viewer(&table, track_key.clone(), None)
+            .unwrap()
+            .stop_receiver;
         let relay_consumer = register_downstream(
             &table,
             RELAY_SUBSCRIBER_SESSION,
@@ -2997,7 +2829,7 @@ mod tests {
         // Act
         let registered = table.register_downstream_subscription(
             found.entry(),
-            DownstreamRequestKey::new(SessionId::new(2), 100),
+            VIEWER,
             SessionPeer::Client,
             downstream_subscription(track_key(), None),
             delivery_control(true),
@@ -3196,9 +3028,7 @@ mod tests {
         let (table, track_key) = published_track_with_one_subscriber(false);
 
         // Act
-        let removed = table
-            .remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-            .unwrap();
+        let removed = table.remove_downstream_subscription(VIEWER).unwrap();
 
         // Assert
         assert!(released_request_ids(&removed).is_empty());
@@ -3211,9 +3041,7 @@ mod tests {
         let (table, track_key) = published_track_with_one_subscriber(true);
 
         // Act
-        let removed = table
-            .remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-            .unwrap();
+        let removed = table.remove_downstream_subscription(VIEWER).unwrap();
 
         // Assert
         assert_eq!(
@@ -3268,16 +3096,9 @@ mod tests {
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
         let entry = table.track_entry(&track_key).unwrap();
-        let mut stop = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap()
-        .stop_receiver;
+        let mut stop = register_viewer(&table, track_key.clone(), None)
+            .unwrap()
+            .stop_receiver;
         let prefix = start_attempt(&table, &entry, PREFIX_CLIENT);
         table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, prefix);
         let first = table
@@ -3311,8 +3132,8 @@ mod tests {
         };
         let signals = register_downstream(
             &table,
-            SessionId::new(2),
-            100,
+            VIEWER.session_id,
+            VIEWER.request_id,
             SessionPeer::Client,
             downstream_subscription(track_key.clone(), Some(largest)),
             delivery_control(false),
@@ -3323,19 +3144,11 @@ mod tests {
         table.remove_session(PUBLISHER_SESSION);
 
         // Assert: only the joining lookup still finds the subscription
-        assert!(
-            table
-                .get_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_none()
-        );
-        assert!(
-            table
-                .downstream_delivery_control(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_none()
-        );
+        assert!(table.get_downstream_subscription(VIEWER).is_none());
+        assert!(table.downstream_delivery_control(VIEWER).is_none());
         assert!(table.downstream_subscription_states().is_empty());
         assert_eq!(
-            table.joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100)),
+            table.joinable_subscription(VIEWER),
             Some(JoinableSubscription {
                 subscription: downstream_subscription(track_key, Some(largest)),
                 forward: false,
@@ -3347,11 +3160,7 @@ mod tests {
         drop(signals);
 
         // Assert
-        assert!(
-            table
-                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_none()
-        );
+        assert!(table.joinable_subscription(VIEWER).is_none());
         assert_eq!(table.ending_subscription_count(), 0);
     }
 
@@ -3359,33 +3168,16 @@ mod tests {
     async fn unsubscribe_removes_an_ended_subscriptions_joining_state() {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        let signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key, None),
-            delivery_control(true),
-        )
-        .unwrap();
+        let signals = register_viewer(&table, track_key, None).unwrap();
         table.remove_session(PUBLISHER_SESSION);
-        assert!(
-            table
-                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_some()
-        );
+        assert!(table.joinable_subscription(VIEWER).is_some());
 
         // Act
-        let removed =
-            table.remove_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100));
+        let removed = table.remove_downstream_subscription(VIEWER);
 
         // Assert
         assert!(removed.is_none());
-        assert!(
-            table
-                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_none()
-        );
+        assert!(table.joinable_subscription(VIEWER).is_none());
         drop(signals);
     }
 
@@ -3393,31 +3185,15 @@ mod tests {
     async fn the_subscriber_session_leaving_removes_its_ended_subscriptions() {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        let signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key, None),
-            delivery_control(true),
-        )
-        .unwrap();
+        let signals = register_viewer(&table, track_key, None).unwrap();
         table.remove_session(PUBLISHER_SESSION);
-        assert!(
-            table
-                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_some()
-        );
+        assert!(table.joinable_subscription(VIEWER).is_some());
 
         // Act
-        table.remove_session(SessionId::new(2));
+        table.remove_session(VIEWER.session_id);
 
         // Assert: nothing is left after both sessions leave
-        assert!(
-            table
-                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_none()
-        );
+        assert!(table.joinable_subscription(VIEWER).is_none());
         assert_eq!(table.ending_subscription_count(), 0);
         drop(signals);
     }
@@ -3426,52 +3202,24 @@ mod tests {
     async fn a_late_guard_drop_leaves_a_reused_request_ids_ending_state() {
         // Arrange: a subscription ends, then a new one reuses its request ID
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        let old_signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap();
+        let old_signals = register_viewer(&table, track_key.clone(), None).unwrap();
         table.remove_session(PUBLISHER_SESSION);
         table.register_upstream_subscription(
             track_key.clone(),
             PUBLISHER_SESSION,
             producer(SubscriptionInitiator::Subscriber),
         );
-        let new_signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key, None),
-            delivery_control(true),
-        )
-        .unwrap();
+        let new_signals = register_viewer(&table, track_key, None).unwrap();
         table.remove_session(PUBLISHER_SESSION);
-        assert!(
-            table
-                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_some()
-        );
+        assert!(table.joinable_subscription(VIEWER).is_some());
 
         // Act
         drop(old_signals);
 
         // Assert: the reused request ID keeps its own join state
-        assert!(
-            table
-                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_some()
-        );
+        assert!(table.joinable_subscription(VIEWER).is_some());
         drop(new_signals);
-        assert!(
-            table
-                .joinable_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_none()
-        );
+        assert!(table.joinable_subscription(VIEWER).is_none());
     }
 
     fn published_track_with_one_subscriber(
@@ -3481,15 +3229,7 @@ mod tests {
         if draining {
             table.begin_draining(0);
         }
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap();
+        register_viewer(&table, track_key.clone(), None).unwrap();
         (table, track_key)
     }
 }

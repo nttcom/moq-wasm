@@ -49,7 +49,9 @@ use crate::modules::{
         ns, ns_path,
         relay_harness::{
             FetchSent, MockFetchSender, UnknownRangeDraft,
-            fixtures::subscription::make_subscription,
+            fixtures::subscription::{
+                make_subscription, publisher_initiated, subscriber_initiated,
+            },
         },
     },
 };
@@ -77,9 +79,24 @@ pub(crate) type ReceiverCreation =
 const UPSTREAM_FETCH_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 #[derive(Clone)]
+struct InjectedEvents {
+    sender: mpsc::UnboundedSender<InjectedSessionEvent>,
+    receiver: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<InjectedSessionEvent>>>,
+}
+
+impl Default for InjectedEvents {
+    fn default() -> Self {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        Self {
+            sender,
+            receiver: Arc::new(tokio::sync::Mutex::new(receiver)),
+        }
+    }
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct RecordedControlMessages {
-    event_sender: mpsc::UnboundedSender<InjectedSessionEvent>,
-    event_receiver: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<InjectedSessionEvent>>>,
+    events: InjectedEvents,
     receiver_gate: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
     receiver_script: Arc<Mutex<Option<oneshot::Receiver<ReceiverCreation>>>>,
     stream_source: Arc<Mutex<Option<StreamSource>>>,
@@ -107,41 +124,6 @@ pub(crate) struct RecordedControlMessages {
     publish_dones: Arc<Mutex<Vec<(u64, PublishDoneReason)>>>,
 }
 
-impl Default for RecordedControlMessages {
-    fn default() -> Self {
-        let (event_sender, event_receiver) = mpsc::unbounded_channel();
-        Self {
-            event_sender,
-            event_receiver: Arc::new(tokio::sync::Mutex::new(event_receiver)),
-            receiver_gate: Arc::default(),
-            receiver_script: Arc::default(),
-            stream_source: Arc::default(),
-            data_receivers: Arc::default(),
-            ingests_stopped: Arc::default(),
-            unsubscribed_request_ids: Arc::default(),
-            unsubscribe_gate: Arc::default(),
-            fetch_cancelled_request_ids: Arc::default(),
-            fetch_fill_timeouts: Arc::default(),
-            fetch_senders_opened: Arc::default(),
-            fetch_response: Arc::default(),
-            subscribed_track_names: Arc::default(),
-            closes: Arc::default(),
-            go_aways: Arc::default(),
-            holds_go_away: Arc::default(),
-            namespace_announcements: Arc::default(),
-            namespace_subscriptions: Arc::default(),
-            refuses_namespace_subscriptions: Arc::default(),
-            namespace_subscription_gate: Arc::default(),
-            ended_by_namespace_unsubscribe: Arc::default(),
-            publishes: Arc::default(),
-            new_group_requests: Arc::default(),
-            forward_updates: Arc::default(),
-            forward_update_gate: Arc::default(),
-            publish_dones: Arc::default(),
-        }
-    }
-}
-
 impl RecordedControlMessages {
     pub(crate) fn pause_receiver_creation(&self) -> oneshot::Sender<()> {
         let (sender, receiver) = oneshot::channel();
@@ -156,13 +138,15 @@ impl RecordedControlMessages {
     }
 
     pub(crate) fn send_event(&self, event: MoqtSessionEvent) {
-        self.event_sender
+        self.events
+            .sender
             .send(Ok(event))
             .expect("the mock session owns the event receiver");
     }
 
     pub(crate) fn fail_event_stream(&self) {
-        self.event_sender
+        self.events
+            .sender
             .send(Err(anyhow::anyhow!("session event stream failed")))
             .expect("the mock session owns the event receiver");
     }
@@ -429,6 +413,15 @@ pub(crate) async fn session_repository_with_upstream_session_token(
     (repository, recorded)
 }
 
+fn recorded_session(
+    configure: impl FnOnce(&mut MockUpstreamSession),
+) -> (Box<dyn Session>, RecordedControlMessages) {
+    let recorded = RecordedControlMessages::default();
+    let mut session = MockUpstreamSession::new(recorded.clone());
+    configure(&mut session);
+    (Box::new(session), recorded)
+}
+
 pub(crate) fn mock_session_answering_subscribe(
     answer_subscribe: impl Fn() -> ContentExists + Send + Sync + 'static,
 ) -> Box<dyn Session> {
@@ -438,45 +431,32 @@ pub(crate) fn mock_session_answering_subscribe(
 pub(crate) fn recorded_session_answering_subscribe(
     answer_subscribe: impl Fn() -> ContentExists + Send + Sync + 'static,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
-    let recorded = RecordedControlMessages::default();
-    let session = Box::new(MockUpstreamSession {
-        answer_subscribe: Some(SubscribeAnswer::SubscribeOk(Arc::new(answer_subscribe))),
-        ..MockUpstreamSession::new(recorded.clone())
-    });
-    (session, recorded)
+    let answer = SubscribeAnswer::SubscribeOk(Arc::new(answer_subscribe));
+    recorded_session(|session| session.answer_subscribe = Some(answer))
 }
 
 pub(crate) fn recorded_session_answering_subscribe_after(
     gate: Arc<tokio::sync::Notify>,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
-    let recorded = RecordedControlMessages::default();
-    let session = Box::new(MockUpstreamSession {
-        answer_subscribe: Some(SubscribeAnswer::SubscribeOkAfter(gate)),
-        ..MockUpstreamSession::new(recorded.clone())
-    });
-    (session, recorded)
+    recorded_session(|session| {
+        session.answer_subscribe = Some(SubscribeAnswer::SubscribeOkAfter(gate))
+    })
 }
 
 pub(crate) fn recorded_session_refusing_subscribe_after(
     gate: Arc<tokio::sync::Notify>,
     code: RequestErrorCode,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
-    let recorded = RecordedControlMessages::default();
-    let session = Box::new(MockUpstreamSession {
-        answer_subscribe: Some(SubscribeAnswer::RefuseAfter(gate, code)),
-        ..MockUpstreamSession::new(recorded.clone())
-    });
-    (session, recorded)
+    recorded_session(|session| {
+        session.answer_subscribe = Some(SubscribeAnswer::RefuseAfter(gate, code))
+    })
 }
 
 pub(crate) fn recorded_session_with_dynamic_groups() -> (Box<dyn Session>, RecordedControlMessages)
 {
-    let recorded = RecordedControlMessages::default();
-    let session = Box::new(MockUpstreamSession {
-        answer_subscribe: Some(SubscribeAnswer::SubscribeOkWithDynamicGroups),
-        ..MockUpstreamSession::new(recorded.clone())
-    });
-    (session, recorded)
+    recorded_session(|session| {
+        session.answer_subscribe = Some(SubscribeAnswer::SubscribeOkWithDynamicGroups);
+    })
 }
 
 pub(crate) fn mock_session_refusing_subscribe(code: RequestErrorCode) -> Box<dyn Session> {
@@ -486,79 +466,46 @@ pub(crate) fn mock_session_refusing_subscribe(code: RequestErrorCode) -> Box<dyn
 pub(crate) fn recorded_session_refusing_subscribe(
     code: RequestErrorCode,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
-    let recorded = RecordedControlMessages::default();
-    let session = Box::new(MockUpstreamSession {
-        answer_subscribe: Some(SubscribeAnswer::Refuse(code)),
-        ..MockUpstreamSession::new(recorded.clone())
-    });
-    (session, recorded)
+    recorded_session(|session| session.answer_subscribe = Some(SubscribeAnswer::Refuse(code)))
 }
 
 pub(crate) fn mock_session_failing_subscribe(
     failure: impl Fn() -> moqt::RequestFailure + Send + Sync + 'static,
 ) -> Box<dyn Session> {
-    Box::new(MockUpstreamSession {
-        answer_subscribe: Some(SubscribeAnswer::Fail(Arc::new(failure))),
-        ..MockUpstreamSession::new(RecordedControlMessages::default())
-    })
+    let answer = SubscribeAnswer::Fail(Arc::new(failure));
+    recorded_session(|session| session.answer_subscribe = Some(answer)).0
 }
 
 pub(crate) fn mock_session_never_answering_subscribe() -> Box<dyn Session> {
-    Box::new(MockUpstreamSession {
-        answer_subscribe: Some(SubscribeAnswer::Never),
-        ..MockUpstreamSession::new(RecordedControlMessages::default())
-    })
+    recorded_session(|session| session.answer_subscribe = Some(SubscribeAnswer::Never)).0
 }
 
 pub(crate) fn recorded_session_answering_fetch(
     answer_fetch: FetchAnswer,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
-    let recorded = RecordedControlMessages::default();
-    let session = Box::new(MockUpstreamSession {
-        answer_fetch,
-        ..MockUpstreamSession::new(recorded.clone())
-    });
-    (session, recorded)
+    recorded_session(|session| session.answer_fetch = answer_fetch)
 }
 
 pub(crate) fn mock_session_answering_fetch(answer_fetch: FetchAnswer) -> Box<dyn Session> {
-    Box::new(MockUpstreamSession {
-        answer_fetch,
-        ..MockUpstreamSession::new(RecordedControlMessages::default())
-    })
+    recorded_session_answering_fetch(answer_fetch).0
 }
 
 pub(crate) fn mock_session_answering_publish(
     answer_publish: impl Fn() -> Result<bool, moqt::RequestFailure> + Send + Sync + 'static,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
-    let recorded = RecordedControlMessages::default();
-    let session = Box::new(MockUpstreamSession {
-        answer_publish: Some(Arc::new(answer_publish)),
-        ..MockUpstreamSession::new(recorded.clone())
-    });
-    (session, recorded)
+    recorded_session(|session| session.answer_publish = Some(Arc::new(answer_publish)))
 }
 
 pub(crate) fn recorded_session_holding_publish_namespace(
     gate: Arc<tokio::sync::Semaphore>,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
-    let recorded = RecordedControlMessages::default();
-    let session = Box::new(MockUpstreamSession {
-        publish_namespace_gate: Some(gate),
-        ..MockUpstreamSession::new(recorded.clone())
-    });
-    (session, recorded)
+    recorded_session(|session| session.publish_namespace_gate = Some(gate))
 }
 
 pub(crate) fn recorded_session_delaying_publish_namespace(
     delay: Arc<tokio::sync::Semaphore>,
 ) -> (Box<dyn Session>, RecordedControlMessages) {
-    let recorded = RecordedControlMessages::default();
-    let session = Box::new(MockUpstreamSession {
-        publish_namespace_delay: Some(delay),
-        ..MockUpstreamSession::new(recorded.clone())
-    });
-    (session, recorded)
+    recorded_session(|session| session.publish_namespace_delay = Some(delay))
 }
 
 pub(crate) async fn session_repository_with_session(
@@ -573,17 +520,7 @@ pub(crate) async fn session_repository_with_sessions(
     sessions: Vec<(SessionId, Box<dyn Session>)>,
     verified_token: VerifiedToken,
 ) -> Arc<tokio::sync::Mutex<SessionRepository>> {
-    let (mut repository, _session_added_receiver) = session_repository();
-    for (session_id, session) in sessions {
-        repository.add(NewSession {
-            session_id,
-            session,
-            session_span: tracing::Span::none(),
-            peer: SessionPeer::Client,
-            verified_token: verified_token.clone(),
-        });
-    }
-    Arc::new(tokio::sync::Mutex::new(repository))
+    session_repository_with_sessions_and_mailboxes(sessions, verified_token).0
 }
 
 pub(crate) async fn add_recorded_relay_session(
@@ -753,7 +690,8 @@ impl Session for MockUpstreamSession {
     fn receive_moqt_session_event(&self) -> BoxFuture<'_, anyhow::Result<MoqtSessionEvent>> {
         Box::pin(async move {
             self.recorded
-                .event_receiver
+                .events
+                .receiver
                 .lock()
                 .await
                 .recv()
@@ -876,20 +814,10 @@ impl Publisher for MockUpstreamPublisher {
             let forward = answer_publish()?;
             Ok(DownstreamSubscription::from(
                 moqt::Subscription::PublisherInitiated(moqt::PublisherInitiatedSubscription {
-                    request_id: PUBLISH_REQUEST_ID,
-                    track_namespace,
-                    track_name,
                     track_alias: PUBLISH_TRACK_ALIAS,
-                    group_order: GroupOrder::Ascending,
                     content_exists,
-                    subscriber_priority: 128,
                     forward,
-                    filter_type: FilterType::LargestObject,
-                    delivery_timeout: None,
-                    new_group_request: None,
-                    track_properties: TrackProperties::default(),
-                    last_update: moqt::LastSubscribeUpdate::default(),
-                    end: moqt::SubscriptionEnd::default(),
+                    ..publisher_initiated(PUBLISH_REQUEST_ID, track_namespace, track_name)
                 }),
             ))
         })
@@ -1001,19 +929,9 @@ impl Subscriber for MockUpstreamSubscriber {
             }
             Ok(UpstreamSubscription::from(
                 moqt::Subscription::SubscriberInitiated(moqt::SubscriberInitiatedSubscription {
-                    request_id: 1,
-                    track_namespace,
-                    track_name,
-                    track_alias: 0,
-                    expires: Duration::ZERO,
-                    group_order: GroupOrder::Ascending,
-                    subscriber_priority: 128,
-                    forward: true,
                     content_exists,
-                    filter_type: FilterType::LargestObject,
                     track_properties,
-                    last_update: moqt::LastSubscribeUpdate::default(),
-                    end: moqt::SubscriptionEnd::default(),
+                    ..subscriber_initiated(1, track_namespace, track_name)
                 }),
             ))
         })
@@ -1192,16 +1110,18 @@ impl Subscriber for MockUpstreamSubscriber {
     ) -> BoxFuture<'a, anyhow::Result<Box<dyn UpstreamFetchReceiver>>> {
         Box::pin(async move {
             let receiver: Box<dyn UpstreamFetchReceiver> = match &self.answer_fetch {
-                FetchAnswer::Respond(response) => Box::new(ScriptedFetchReceiver {
-                    response: response.clone().into(),
-                    carries_forwarding_preference: false,
-                }),
+                FetchAnswer::Respond(response) => {
+                    Box::new(ScriptedFetchReceiver::new(response.clone()))
+                }
                 FetchAnswer::RespondWithPreference(response) => Box::new(ScriptedFetchReceiver {
-                    response: response.clone().into(),
                     carries_forwarding_preference: true,
+                    ..ScriptedFetchReceiver::new(response.clone())
                 }),
-                FetchAnswer::Malformed(error) => Box::new(MalformedFetchReceiver(error.clone())),
-                _ => Box::new(PendingFetchReceiver),
+                FetchAnswer::Malformed(error) => Box::new(ScriptedFetchReceiver {
+                    end: Some(error.clone()),
+                    ..ScriptedFetchReceiver::new(Vec::new())
+                }),
+                _ => Box::new(ScriptedFetchReceiver::new(Vec::new())),
             };
             Ok(receiver)
         })
@@ -1222,33 +1142,21 @@ impl Subscriber for MockUpstreamSubscriber {
     }
 }
 
-struct PendingFetchReceiver;
-
-struct MalformedFetchReceiver(moqt::object::MalformedTrackError);
-
-impl UpstreamFetchReceiver for MalformedFetchReceiver {
-    fn receive(
-        &mut self,
-    ) -> BoxFuture<'_, Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError>> {
-        Box::pin(async move {
-            Err(moqt::object::StreamReceiveError::MalformedTrack(
-                self.0.clone(),
-            ))
-        })
-    }
-
-    fn carries_forwarding_preference(&self) -> bool {
-        false
-    }
-
-    fn compares_duplicate_status(&self) -> bool {
-        true
-    }
-}
-
+/// Yields `response`, then fails with `end` or stays silent.
 struct ScriptedFetchReceiver {
     response: std::collections::VecDeque<moqt::fetch::Fetch>,
+    end: Option<moqt::object::MalformedTrackError>,
     carries_forwarding_preference: bool,
+}
+
+impl ScriptedFetchReceiver {
+    fn new(response: Vec<moqt::fetch::Fetch>) -> Self {
+        Self {
+            response: response.into(),
+            end: None,
+            carries_forwarding_preference: false,
+        }
+    }
 }
 
 impl UpstreamFetchReceiver for ScriptedFetchReceiver {
@@ -1256,9 +1164,12 @@ impl UpstreamFetchReceiver for ScriptedFetchReceiver {
         &mut self,
     ) -> BoxFuture<'_, Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError>> {
         Box::pin(async move {
-            match self.response.pop_front() {
-                Some(fetched) => Ok(fetched),
-                None => std::future::pending().await,
+            match (self.response.pop_front(), &self.end) {
+                (Some(fetched), _) => Ok(fetched),
+                (None, Some(error)) => Err(moqt::object::StreamReceiveError::MalformedTrack(
+                    error.clone(),
+                )),
+                (None, None) => std::future::pending().await,
             }
         })
     }
@@ -1269,22 +1180,6 @@ impl UpstreamFetchReceiver for ScriptedFetchReceiver {
 
     fn compares_duplicate_status(&self) -> bool {
         !self.carries_forwarding_preference
-    }
-}
-
-impl UpstreamFetchReceiver for PendingFetchReceiver {
-    fn receive(
-        &mut self,
-    ) -> BoxFuture<'_, Result<moqt::fetch::Fetch, moqt::object::StreamReceiveError>> {
-        Box::pin(async move { std::future::pending().await })
-    }
-
-    fn carries_forwarding_preference(&self) -> bool {
-        false
-    }
-
-    fn compares_duplicate_status(&self) -> bool {
-        true
     }
 }
 
@@ -1624,26 +1519,33 @@ impl SubscribeUpdateHandler for MockSubscribeUpdateHandler {
     }
 }
 
-#[derive(Debug)]
+/// Told what the relay answered: `Ok` for `ok`, else the code of `error`.
+pub(crate) type OnAnswer = Arc<dyn Fn(Result<(), RequestErrorCode>) + Send + Sync>;
+
+fn ignore_answer() -> OnAnswer {
+    Arc::new(|_| {})
+}
+
 pub(crate) struct MockPublishHandler {
-    track_namespace: TrackNamespace,
-    track_name: TrackName,
-    track_alias: u64,
-    forward: bool,
+    pub(crate) subscription: moqt::PublisherInitiatedSubscription,
+    pub(crate) on_answer: OnAnswer,
 }
 
 impl MockPublishHandler {
     pub(crate) fn new(track_namespace: &str, track_name: &str, track_alias: u64) -> Self {
+        let track_name = TrackName::from(track_name);
         Self {
-            track_namespace: ns(track_namespace),
-            track_name: TrackName::from(track_name),
-            track_alias,
-            forward: true,
+            subscription: moqt::PublisherInitiatedSubscription {
+                track_alias,
+                subscriber_priority: 0,
+                ..publisher_initiated(0, ns(track_namespace), track_name)
+            },
+            on_answer: ignore_answer(),
         }
     }
 
     pub(crate) fn on_demand(mut self) -> Self {
-        self.forward = false;
+        self.subscription.forward = false;
         self
     }
 }
@@ -1653,15 +1555,15 @@ impl PublishHandler for MockPublishHandler {
         None
     }
     fn track_namespace(&self) -> &TrackNamespace {
-        &self.track_namespace
+        &self.subscription.track_namespace
     }
 
     fn track_name(&self) -> &TrackName {
-        &self.track_name
+        &self.subscription.track_name
     }
 
     fn track_alias(&self) -> u64 {
-        self.track_alias
+        self.subscription.track_alias
     }
 
     fn _group_order(&self) -> GroupOrder {
@@ -1669,34 +1571,22 @@ impl PublishHandler for MockPublishHandler {
     }
 
     fn _content_exists(&self) -> ContentExists {
-        ContentExists::False
+        self.subscription.content_exists
     }
 
     fn _forward(&self) -> bool {
-        self.forward
+        self.subscription.forward
     }
 
     fn subscription(&self) -> UpstreamSubscription {
-        UpstreamSubscription::from(moqt::PublisherInitiatedSubscription {
-            request_id: 0,
-            track_namespace: self.track_namespace.clone(),
-            track_name: self.track_name.clone(),
-            track_alias: self.track_alias,
-            group_order: GroupOrder::Ascending,
-            content_exists: ContentExists::False,
-            subscriber_priority: 0,
-            forward: self.forward,
-            filter_type: FilterType::LargestObject,
-            delivery_timeout: None,
-            new_group_request: None,
-            track_properties: TrackProperties::default(),
-            last_update: moqt::LastSubscribeUpdate::default(),
-            end: moqt::SubscriptionEnd::default(),
-        })
+        UpstreamSubscription::from(self.subscription.clone())
     }
 
     fn ok(&self, _forward: bool) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
-        Box::pin(async move { Ok(()) })
+        Box::pin(async move {
+            (self.on_answer)(Ok(()));
+            Ok(())
+        })
     }
 
     fn accept_data_receiver(&self) -> BoxFuture<'_, ()> {
@@ -1705,16 +1595,20 @@ impl PublishHandler for MockPublishHandler {
 
     fn error(
         &self,
-        _code: RequestErrorCode,
+        code: RequestErrorCode,
         _reason_phrase: String,
     ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
-        Box::pin(async move { Ok(()) })
+        Box::pin(async move {
+            (self.on_answer)(Err(code));
+            Ok(())
+        })
     }
 }
 
 pub(crate) struct MockPublishNamespaceHandler {
     track_namespace: TrackNamespace,
     request_id: u64,
+    pub(crate) on_answer: OnAnswer,
 }
 
 impl MockPublishNamespaceHandler {
@@ -1722,6 +1616,7 @@ impl MockPublishNamespaceHandler {
         Self {
             track_namespace: ns(track_namespace),
             request_id: 0,
+            on_answer: ignore_answer(),
         }
     }
 
@@ -1742,15 +1637,21 @@ impl PublishNamespaceHandler for MockPublishNamespaceHandler {
     }
 
     fn ok(&self) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
-        Box::pin(async move { Ok(()) })
+        Box::pin(async move {
+            (self.on_answer)(Ok(()));
+            Ok(())
+        })
     }
 
     fn error(
         &self,
-        _code: RequestErrorCode,
+        code: RequestErrorCode,
         _reason_phrase: String,
     ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
-        Box::pin(async move { Ok(()) })
+        Box::pin(async move {
+            (self.on_answer)(Err(code));
+            Ok(())
+        })
     }
 }
 
@@ -1762,6 +1663,7 @@ pub(crate) struct MockSubscribeNamespaceUpdateHandler {
     pub(crate) request_id: u64,
     pub(crate) answers: Arc<Mutex<Vec<Option<RequestErrorCode>>>>,
     pub(crate) ok_answer: PrefixUpdateAnswer,
+    pub(crate) on_answer: OnAnswer,
 }
 
 impl MockSubscribeNamespaceUpdateHandler {
@@ -1777,6 +1679,7 @@ impl MockSubscribeNamespaceUpdateHandler {
             request_id: 0,
             answers: Arc::default(),
             ok_answer: PrefixUpdateAnswer::Accepted,
+            on_answer: ignore_answer(),
         }
     }
 
@@ -1809,6 +1712,7 @@ impl SubscribeNamespaceUpdateHandler for MockSubscribeNamespaceUpdateHandler {
     fn ok(&self) -> BoxFuture<'_, PrefixUpdateAnswer> {
         Box::pin(async move {
             self.answers.lock().unwrap().push(None);
+            (self.on_answer)(Ok(()));
             self.ok_answer
         })
     }
@@ -1816,6 +1720,7 @@ impl SubscribeNamespaceUpdateHandler for MockSubscribeNamespaceUpdateHandler {
     fn error(&self, code: RequestErrorCode, _reason_phrase: String) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             self.answers.lock().unwrap().push(Some(code));
+            (self.on_answer)(Err(code));
         })
     }
 }
@@ -1830,6 +1735,7 @@ pub(crate) struct MockSubscribeNamespaceHandler {
     pub(crate) request_id: u64,
     pub(crate) sent: SentMessages,
     pub(crate) error_codes: Arc<Mutex<Vec<RequestErrorCode>>>,
+    pub(crate) on_answer: OnAnswer,
 }
 
 impl MockSubscribeNamespaceHandler {
@@ -1841,6 +1747,7 @@ impl MockSubscribeNamespaceHandler {
             request_id: 0,
             sent: SentMessages::default(),
             error_codes: Arc::default(),
+            on_answer: ignore_answer(),
         }
     }
 
@@ -1873,6 +1780,7 @@ impl SubscribeNamespaceHandler for MockSubscribeNamespaceHandler {
     fn ok(&self) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
         Box::pin(async move {
             self.sent.lock().unwrap().push("SUBSCRIBE_NAMESPACE_OK");
+            (self.on_answer)(Ok(()));
             Ok(())
         })
     }
@@ -1885,6 +1793,7 @@ impl SubscribeNamespaceHandler for MockSubscribeNamespaceHandler {
         Box::pin(async move {
             self.sent.lock().unwrap().push("SUBSCRIBE_NAMESPACE_ERROR");
             self.error_codes.lock().unwrap().push(code);
+            (self.on_answer)(Err(code));
             Ok(())
         })
     }

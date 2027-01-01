@@ -388,6 +388,11 @@ mod tests {
         }
     }
 
+    async fn next_task(scheduler: &mut RunningScheduler) -> GroupSendTask {
+        let task = scheduler.task_receiver.recv().await;
+        task.expect("a task should be scheduled")
+    }
+
     async fn start_scheduler(
         cache: Arc<TrackCache>,
         filter_type: FilterType,
@@ -467,11 +472,7 @@ mod tests {
         )
         .await;
         // Assert
-        let task = scheduler
-            .task_receiver
-            .recv()
-            .await
-            .expect("a task should be scheduled");
+        let task = next_task(&mut scheduler).await;
         assert_eq!(
             task,
             GroupSendTask {
@@ -498,11 +499,7 @@ mod tests {
             start_scheduler_controlled(cache.clone(), control, GroupOrder::Ascending).await;
 
         // Assert
-        let task = scheduler
-            .task_receiver
-            .recv()
-            .await
-            .expect("a task should be scheduled");
+        let task = next_task(&mut scheduler).await;
         assert_eq!(task.object_id, ObjectCursor::At(2));
     }
 
@@ -677,11 +674,7 @@ mod tests {
         .await;
         // Assert: only the tail of the largest group is scheduled; groups 0 and 1
         // stay in the cache for FETCH.
-        let task = scheduler
-            .task_receiver
-            .recv()
-            .await
-            .expect("a task should be scheduled");
+        let task = next_task(&mut scheduler).await;
         assert_eq!(
             task,
             GroupSendTask {
@@ -710,11 +703,7 @@ mod tests {
         // Act
         let _open = cache.open_subgroup(stream_key(5));
         // Assert
-        let task = scheduler
-            .task_receiver
-            .recv()
-            .await
-            .expect("a task should be scheduled");
+        let task = next_task(&mut scheduler).await;
         assert_eq!(task.key, stream_key(5));
     }
 
@@ -726,11 +715,7 @@ mod tests {
         // Act
         let mut scheduler = start_scheduler(cache, FilterType::NextGroupStart, None).await;
         // Assert
-        let task = scheduler
-            .task_receiver
-            .recv()
-            .await
-            .expect("a task should be scheduled");
+        let task = next_task(&mut scheduler).await;
         assert_eq!(
             task,
             GroupSendTask {
@@ -1066,11 +1051,7 @@ mod tests {
         let mut scheduler =
             start_scheduler(cache, FilterType::NextGroupStart, Some(location(3, 0))).await;
         // Assert
-        let task = scheduler
-            .task_receiver
-            .recv()
-            .await
-            .expect("a task should be scheduled");
+        let task = next_task(&mut scheduler).await;
         assert_eq!(
             task,
             GroupSendTask {
@@ -1178,11 +1159,7 @@ mod tests {
         // Act
         let mut scheduler = start_scheduler(cache, FilterType::LargestObject, None).await;
         // Assert
-        let task = scheduler
-            .task_receiver
-            .recv()
-            .await
-            .expect("a task should be scheduled");
+        let task = next_task(&mut scheduler).await;
         assert_eq!(
             task,
             GroupSendTask {
@@ -1204,11 +1181,7 @@ mod tests {
         let mut scheduler =
             start_scheduler(cache, FilterType::LargestObject, Some(location(0, 0))).await;
         // Assert
-        let task = scheduler
-            .task_receiver
-            .recv()
-            .await
-            .expect("a task should be scheduled");
+        let task = next_task(&mut scheduler).await;
         assert_eq!(
             task,
             GroupSendTask {

@@ -2236,15 +2236,23 @@ mod fetch_tests {
             .unwrap()
     }
 
+    fn resolve(
+        cache: &TrackCache,
+        start: moqt::object::Location,
+        end: moqt::object::Location,
+    ) -> FetchRangeResolution {
+        cache.resolve_fetch_range(start, end, FetchContext::default())
+    }
+
+    fn serve_to(end_location: moqt::object::Location) -> FetchRangeResolution {
+        FetchRangeResolution::Serve { end_location }
+    }
+
     #[test]
     fn resolve_fetch_range_returns_not_covered_for_empty_cache() {
         // Arrange / Act / Assert: no cached objects means the relay cannot safely FIN a fetch stream
         assert_eq!(
-            TrackCache::new().resolve_fetch_range(
-                location(0, 0),
-                location(0, 1),
-                FetchContext::default()
-            ),
+            resolve(&TrackCache::new(), location(0, 0), location(0, 1)),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2264,12 +2272,7 @@ mod fetch_tests {
         let resolution = cache.resolve_fetch_range(location(0, 0), location(5, 0), reported);
 
         // Assert
-        assert_eq!(
-            resolution,
-            FetchRangeResolution::Serve {
-                end_location: location(0, 3)
-            }
-        );
+        assert_eq!(resolution, serve_to(location(0, 3)));
     }
 
     fn reported_by_publishers(largest: moqt::object::Location) -> FetchContext {
@@ -2350,12 +2353,7 @@ mod fetch_tests {
         let resolution = cache.resolve_fetch_range(location(0, 0), location(0, 3), context);
 
         // Assert
-        assert_eq!(
-            resolution,
-            FetchRangeResolution::Serve {
-                end_location: location(0, 3)
-            }
-        );
+        assert_eq!(resolution, serve_to(location(0, 3)));
     }
 
     #[test]
@@ -2367,8 +2365,7 @@ mod fetch_tests {
         insert_closed_group(&cache, 1, &[0]);
 
         // Act: End Object ID 0 asks for the whole group
-        let resolution =
-            cache.resolve_fetch_range(location(0, 0), location(0, 0), FetchContext::default());
+        let resolution = resolve(&cache, location(0, 0), location(0, 0));
 
         // Assert
         assert_eq!(resolution, FetchRangeResolution::NotCovered);
@@ -2399,7 +2396,7 @@ mod fetch_tests {
 
             // Act / Assert: nothing changes after the range is resolved
             if let FetchRangeResolution::Serve { end_location } =
-                cache.resolve_fetch_range(start, end, FetchContext::default())
+                resolve(&cache, start, end)
             {
                 let fetched = tokio::runtime::Builder::new_current_thread()
                     .enable_time()
@@ -2426,16 +2423,10 @@ mod fetch_tests {
         let _newer = open_group(&cache, 1, &[0]);
 
         // Act
-        let resolution =
-            cache.resolve_fetch_range(location(0, 0), location(1, 1), FetchContext::default());
+        let resolution = resolve(&cache, location(0, 0), location(1, 1));
 
         // Assert
-        assert_eq!(
-            resolution,
-            FetchRangeResolution::Serve {
-                end_location: location(1, 1)
-            }
-        );
+        assert_eq!(resolution, serve_to(location(1, 1)));
     }
 
     #[test]
@@ -2449,18 +2440,11 @@ mod fetch_tests {
             let _newer = open_group(&cache, 1, &[0]);
 
             // Act
-            let [skipped, held_start, coming_start] = [1, 3, 5].map(|start| {
-                cache.resolve_fetch_range(
-                    location(0, start),
-                    location(1, 1),
-                    FetchContext::default(),
-                )
-            });
+            let [skipped, held_start, coming_start] =
+                [1, 3, 5].map(|start| resolve(&cache, location(0, start), location(1, 1)));
 
             // Assert: 1 never arrives live, and 5 still can
-            let serve = FetchRangeResolution::Serve {
-                end_location: location(1, 1),
-            };
+            let serve = serve_to(location(1, 1));
             assert_eq!(skipped, FetchRangeResolution::NotCovered, "{held:?}");
             assert_eq!(held_start, serve, "{held:?}");
             assert_eq!(coming_start, serve, "{held:?}");
@@ -2474,8 +2458,7 @@ mod fetch_tests {
         cache.begin_live_ingest();
         let older = open_group(&cache, 0, &[3, 4]);
         insert_closed_group(&cache, 1, &[0]);
-        let resolution =
-            cache.resolve_fetch_range(location(0, 3), location(1, 1), FetchContext::default());
+        let resolution = resolve(&cache, location(0, 3), location(1, 1));
         let fetch = spawn_fetch(&cache, location(0, 3), location(1, 1));
         tokio::task::yield_now().await;
 
@@ -2485,12 +2468,7 @@ mod fetch_tests {
         let objects = fetch.await.unwrap().unwrap();
 
         // Assert: served from the cache, not sent upstream
-        assert_eq!(
-            resolution,
-            FetchRangeResolution::Serve {
-                end_location: location(1, 1)
-            }
-        );
+        assert_eq!(resolution, serve_to(location(1, 1)));
         assert_eq!(object_ids(&objects), vec![(0, 3), (0, 4), (0, 5), (1, 0)]);
     }
 
@@ -2539,8 +2517,7 @@ mod fetch_tests {
         cache.evict(Duration::from_secs(60));
 
         // Act
-        let resolution =
-            cache.resolve_fetch_range(location(0, 3), location(1, 1), FetchContext::default());
+        let resolution = resolve(&cache, location(0, 3), location(1, 1));
 
         // Assert: the live streams have passed object 3, so it is asked for
         assert_eq!(resolution, FetchRangeResolution::NotCovered);
@@ -2562,8 +2539,7 @@ mod fetch_tests {
             let _newer = next_group_arrived.then(|| open_group(&cache, 1, &[0]));
 
             // Act
-            let resolution =
-                cache.resolve_fetch_range(location(0, 0), location(0, 4), FetchContext::default());
+            let resolution = resolve(&cache, location(0, 0), location(0, 4));
 
             // Assert: what is missing up to (0, 3) is asked of the publisher
             assert_eq!(
@@ -2584,16 +2560,10 @@ mod fetch_tests {
         let _newer = open_group(&cache, 1, &[0]);
 
         // Act
-        let resolution =
-            cache.resolve_fetch_range(location(0, 0), location(1, 1), FetchContext::default());
+        let resolution = resolve(&cache, location(0, 0), location(1, 1));
 
         // Assert: the tail of group 0 is still on its way
-        assert_eq!(
-            resolution,
-            FetchRangeResolution::Serve {
-                end_location: location(1, 1)
-            }
-        );
+        assert_eq!(resolution, serve_to(location(1, 1)));
     }
 
     #[test]
@@ -2607,16 +2577,10 @@ mod fetch_tests {
         let _newer = open_group(&cache, 1, &[0]);
 
         // Act
-        let resolution =
-            cache.resolve_fetch_range(location(0, 0), location(1, 1), FetchContext::default());
+        let resolution = resolve(&cache, location(0, 0), location(1, 1));
 
         // Assert: the tail of group 0 is still on its way
-        assert_eq!(
-            resolution,
-            FetchRangeResolution::Serve {
-                end_location: location(1, 1)
-            }
-        );
+        assert_eq!(resolution, serve_to(location(1, 1)));
     }
 
     proptest! {
@@ -2681,10 +2645,8 @@ mod fetch_tests {
         let _open = open_group(&cache, 0, &[0, 1, 2]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 3), FetchContext::default()),
-            FetchRangeResolution::Serve {
-                end_location: location(0, 3)
-            }
+            resolve(&cache, location(0, 0), location(0, 3)),
+            serve_to(location(0, 3))
         );
     }
 
@@ -2696,14 +2658,12 @@ mod fetch_tests {
         let _open = open_group(&cache, 0, &[0, 2]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 3), FetchContext::default()),
+            resolve(&cache, location(0, 0), location(0, 3)),
             FetchRangeResolution::NotCovered
         );
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 2), location(0, 3), FetchContext::default()),
-            FetchRangeResolution::Serve {
-                end_location: location(0, 3)
-            }
+            resolve(&cache, location(0, 2), location(0, 3)),
+            serve_to(location(0, 3))
         );
     }
 
@@ -2715,7 +2675,7 @@ mod fetch_tests {
         let _open = open_group(&cache, 2, &[0]);
         // Act / Assert: local FIN would imply group 1 has no objects
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(2, 1), FetchContext::default()),
+            resolve(&cache, location(0, 0), location(2, 1)),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2727,10 +2687,8 @@ mod fetch_tests {
         let _open = open_group(&cache, 0, &[0, 1, 2]);
         // Act / Assert: unpublished tail objects are not fetched; End Location is largest + 1
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 0), FetchContext::default()),
-            FetchRangeResolution::Serve {
-                end_location: location(0, 3)
-            }
+            resolve(&cache, location(0, 0), location(0, 0)),
+            serve_to(location(0, 3))
         );
     }
 
@@ -2741,10 +2699,8 @@ mod fetch_tests {
         insert_closed_group(&cache, 0, &[0, 1, 2]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 0), FetchContext::default()),
-            FetchRangeResolution::Serve {
-                end_location: location(0, 0)
-            }
+            resolve(&cache, location(0, 0), location(0, 0)),
+            serve_to(location(0, 0))
         );
     }
 
@@ -2755,7 +2711,7 @@ mod fetch_tests {
         insert_closed_group(&cache, 0, &[0, 1, 2]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 5), location(0, 0), FetchContext::default()),
+            resolve(&cache, location(0, 5), location(0, 0)),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2769,7 +2725,7 @@ mod fetch_tests {
         let _g2 = open_group(&cache, 2, &[0]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(1, 0), location(1, 0), FetchContext::default()),
+            resolve(&cache, location(1, 0), location(1, 0)),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2784,10 +2740,8 @@ mod fetch_tests {
         let _g1 = open_group(&cache, 1, &[0, 1]);
         // Act / Assert: serve and let delivery wait for the pending closes
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(1, 2), FetchContext::default()),
-            FetchRangeResolution::Serve {
-                end_location: location(1, 2)
-            }
+            resolve(&cache, location(0, 0), location(1, 2)),
+            serve_to(location(1, 2))
         );
     }
 
@@ -2803,11 +2757,7 @@ mod fetch_tests {
         let _live = open_group(&cache, LIVE_GROUP, &[0, 1]);
 
         // Act
-        let resolution = cache.resolve_fetch_range(
-            location(0, 0),
-            location(LIVE_GROUP, 2),
-            FetchContext::default(),
-        );
+        let resolution = resolve(&cache, location(0, 0), location(LIVE_GROUP, 2));
 
         // Assert: the group ids between the fill and the live group are unknown, so the FETCH goes upstream
         assert_eq!(resolution, FetchRangeResolution::NotCovered);
@@ -2823,7 +2773,7 @@ mod fetch_tests {
         let _g1 = open_group(&cache, 1, &[0]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(0, 2), FetchContext::default()),
+            resolve(&cache, location(0, 0), location(0, 2)),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2836,7 +2786,7 @@ mod fetch_tests {
         let _g1 = open_group(&cache, 1, &[0, 1]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(1, 2), FetchContext::default()),
+            resolve(&cache, location(0, 0), location(1, 2)),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2853,7 +2803,7 @@ mod fetch_tests {
         cache.evict(ttl);
         // Act / Assert: evicted knowledge must not be served as an in-flight wait
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(1, 1), FetchContext::default()),
+            resolve(&cache, location(0, 0), location(1, 1)),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2865,7 +2815,7 @@ mod fetch_tests {
         let _open = open_group(&cache, 0, &[0]);
         // Act / Assert: without live ingest the relay forwards upstream instead of asserting invalidity
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 1), location(0, 2), FetchContext::default()),
+            resolve(&cache, location(0, 1), location(0, 2)),
             FetchRangeResolution::NotCovered
         );
         // Act / Assert: with live ingest Largest is trusted
@@ -2873,12 +2823,12 @@ mod fetch_tests {
         cache.begin_live_ingest();
         cache.end_live_ingest();
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 1), location(0, 2), FetchContext::default()),
+            resolve(&cache, location(0, 1), location(0, 2)),
             FetchRangeResolution::InvalidRange
         );
         cache.end_live_ingest();
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 1), location(0, 2), FetchContext::default()),
+            resolve(&cache, location(0, 1), location(0, 2)),
             FetchRangeResolution::NotCovered
         );
     }
@@ -2892,10 +2842,8 @@ mod fetch_tests {
         cache.insert_fetch_known_range(location(0, 0), location(3, 0));
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(3, 0), FetchContext::default()),
-            FetchRangeResolution::Serve {
-                end_location: location(3, 0)
-            }
+            resolve(&cache, location(0, 0), location(3, 0)),
+            serve_to(location(3, 0))
         );
     }
 
@@ -2907,10 +2855,8 @@ mod fetch_tests {
         let _open = open_group(&cache, 0, &[0, 1]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 1), location(0, 2), FetchContext::default()),
-            FetchRangeResolution::Serve {
-                end_location: location(0, 2)
-            }
+            resolve(&cache, location(0, 1), location(0, 2)),
+            serve_to(location(0, 2))
         );
     }
 
@@ -2923,10 +2869,8 @@ mod fetch_tests {
         insert_aborted_group(&cache, 1, &[0, 1]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(1, 2), FetchContext::default()),
-            FetchRangeResolution::Serve {
-                end_location: location(1, 2)
-            }
+            resolve(&cache, location(0, 0), location(1, 2)),
+            serve_to(location(1, 2))
         );
     }
 
@@ -2939,7 +2883,7 @@ mod fetch_tests {
         let _g1 = open_group(&cache, 1, &[1, 2]);
         // Act / Assert
         assert_eq!(
-            cache.resolve_fetch_range(location(0, 0), location(1, 3), FetchContext::default()),
+            resolve(&cache, location(0, 0), location(1, 3)),
             FetchRangeResolution::NotCovered
         );
     }

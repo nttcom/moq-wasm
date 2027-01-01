@@ -51,6 +51,7 @@ pub(crate) const PREFIX_CLIENT: Attempt = Attempt {
 pub(crate) const PUBLISHER_SESSION: SessionId = SessionId::new(1);
 pub(crate) const NAMESPACE_SUBSCRIBER_SESSION: SessionId = SessionId::new(2);
 pub(crate) const UPSTREAM_REQUEST_ID: u64 = 42;
+pub(crate) const VIEWER: DownstreamRequestKey = DownstreamRequestKey::new(SessionId::new(2), 100);
 
 pub(crate) fn namespaces_and_tracks(peer: SessionPeer) -> NamespaceSubscription {
     NamespaceSubscription {
@@ -135,6 +136,22 @@ pub(crate) fn register_downstream(
         subscriber_peer,
         subscription,
         delivery_control,
+    )
+}
+
+/// Registers `VIEWER`, a client subscriber in Forward State 1.
+pub(crate) fn register_viewer(
+    table: &InMemoryLocalPubSubDirectory,
+    track_key: TrackKey,
+    joining_location: Option<moqt::object::Location>,
+) -> Option<DownstreamRunnerSignals> {
+    register_downstream(
+        table,
+        VIEWER.session_id,
+        VIEWER.request_id,
+        SessionPeer::Client,
+        downstream_subscription(track_key, joining_location),
+        delivery_control(true),
     )
 }
 
