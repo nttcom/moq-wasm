@@ -142,8 +142,9 @@ struct RequestStream {
     /// the incoming entry goes without one (refused or cancelled).
     answer_written: watch::Sender<bool>,
     /// The peer's PUBLISH_DONE arrived before the PUBLISH was answered: the
-    /// answer ends this side's half.
-    publish_done_received: bool,
+    /// answer ends this side's half, after the REQUEST_OK still owed to this
+    /// many REQUEST_UPDATEs.
+    publish_done_received: Option<usize>,
 }
 
 impl RequestStream {
@@ -163,12 +164,23 @@ impl RequestStream {
             blocked_tracks: HashSet::new(),
             announced: Arc::default(),
             answer_written: watch::channel(false).0,
-            publish_done_received: false,
+            publish_done_received: None,
         }
     }
 }
 
 impl RequestStream {
+    /// Ends this side's half of a PUBLISH the peer is done with. An update on
+    /// a PUBLISH stream is accepted as it is, so only its REQUEST_OK is left to
+    /// write (§10.9).
+    async fn end_done_publish(&self, updates_due: usize) -> Result<(), TransportSendError> {
+        for _ in 0..updates_due {
+            let answer = messages::encode_request_update_ok(None).map_err(encode_error)?;
+            self.sender.send(&answer).await?;
+        }
+        self.sender.close().await
+    }
+
     /// Before the last message of a request this side ends: the reader reads
     /// no more. Dropping the guard, once the last message is written, stops the peer's
     /// half, so the reader does not outlive the request.
@@ -650,18 +662,18 @@ impl ControlChannel {
             self.requests()
                 .incoming
                 .get_mut(&request_id)
-                .is_some_and(|open| {
+                .and_then(|open| {
                     if sent.is_ok() {
                         open.answer_written.send_replace(true);
                     }
                     open.publish_done_received
                 });
         // Its reader is gone, so the request ends here even if the write failed.
-        if publish_done_received
+        if let Some(updates_due) = publish_done_received
             && let Some(ended) = self.take_incoming(request_id, RequestEnd::Closed)
         {
             sent?;
-            return ended.sender.close().await;
+            return ended.end_done_publish(updates_due).await;
         }
         sent
     }
@@ -1949,6 +1961,42 @@ mod tests {
         // Assert: nothing is left for a retired connection to report as ended
         let served = client.publisher().session.connection().take_served();
         assert!(served.is_empty(), "{served:?}");
+    }
+
+    #[tokio::test]
+    async fn an_update_pending_behind_an_early_publish_done_is_answered() {
+        // Arrange: PUBLISH, REQUEST_UPDATE and PUBLISH_DONE all reach the
+        // server before it answers the PUBLISH
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver) = raw_publish(&client, 1, &[]).await;
+        let SessionEvent::Publish(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH");
+        };
+        sender.send(&request_update(2, &[])).await.unwrap();
+        sender.send(&publish_done()).await.unwrap();
+        sender.close().await.unwrap();
+        let event = next_event(&server).await;
+        assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+
+        // Act
+        handler
+            .ok(128, FilterType::LargestObject, true)
+            .await
+            .unwrap();
+        let publish_answer = within(receiver.receive()).await.unwrap();
+        let update_answer = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert: §5.1 the PUBLISH's answer, §10.9 the update's, then the stream ends
+        assert!(
+            matches!(publish_answer, Some(messages::Message::RequestOk(_))),
+            "{publish_answer:?}"
+        );
+        assert!(
+            matches!(update_answer, Some(messages::Message::RequestOk(_))),
+            "{update_answer:?}"
+        );
+        assert!(end.is_none(), "{end:?}");
     }
 
     #[tokio::test]

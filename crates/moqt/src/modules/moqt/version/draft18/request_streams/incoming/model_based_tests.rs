@@ -395,7 +395,8 @@ impl Replay {
         );
         if let Some(entry) = entry {
             assert_eq!(
-                entry.publish_done_received, model.publish_done_deferred,
+                entry.publish_done_received.is_some(),
+                model.publish_done_deferred,
                 "PUBLISH_DONE waits for the answer"
             );
             self.answer_written
@@ -448,7 +449,9 @@ impl Replay {
     }
 
     fn check_stream(&mut self, model: &Model) {
-        if model.entry_accepted && model.task_runs() {
+        // A PUBLISH_DONE before the answer ends the task, and the OK's writer
+        // sends the update answers.
+        if model.entry_accepted && (model.task_runs() || model.publish_done_deferred) {
             self.auto_answers = model.updates_received;
         }
         let messages = if model.duplicate_refused {
