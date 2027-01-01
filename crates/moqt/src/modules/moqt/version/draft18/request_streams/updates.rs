@@ -393,7 +393,7 @@ mod tests {
 
                 for update in updates {
                     // Act
-                    let encoded = encode_request_update(update.request_id, &update);
+                    let encoded = encode_request_update(update.request_id, &update, false);
 
                     // Assert: a parameter a REQUEST_UPDATE omits keeps its value (§10.9), and NEW_GROUP_REQUEST goes in its own update
                     prop_assert_eq!(encoded.is_err(), unsendable(&update));

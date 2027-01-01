@@ -15,10 +15,11 @@ impl ControlChannel {
         &self,
         reservation: RequestIdReservation<'_>,
         update: SubscribeUpdate,
+        keeps_filter: bool,
     ) -> Result<UpdateAnswer, TransportSendError> {
         debug_assert_eq!(update.request_id, reservation.request_id().get());
-        let message =
-            messages::encode_request_update(update.request_id, &update).map_err(encode_error)?;
+        let message = messages::encode_request_update(update.request_id, &update, keeps_filter)
+            .map_err(encode_error)?;
         self.send_request_update(
             reservation,
             WireRequestId::new(update.subscription_request_id),

@@ -464,6 +464,7 @@ impl Outbound {
                 .send_subscribe_update(
                     reservation,
                     request_update(request_id.get(), subscription_request_id),
+                    false,
                 )
                 .await
         });
@@ -611,6 +612,7 @@ impl Inbound {
         let update = messages::encode_request_update(
             request_id.get(),
             &request_update(request_id.get(), self.subscribe.request_id()),
+            false,
         )
         .unwrap();
         self.peer_sender.send(&update).await.unwrap();
