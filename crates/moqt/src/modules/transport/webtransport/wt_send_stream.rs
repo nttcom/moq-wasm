@@ -32,6 +32,8 @@ pub struct WtSendStream {
     /// already finished: quinn still accepts a reset until the FIN is
     /// acknowledged.
     ended: bool,
+    /// quinn reports no end of a stream it reset.
+    reset: bool,
     close_state: Arc<CloseState>,
 }
 
@@ -43,6 +45,7 @@ impl WtSendStream {
         Self {
             send_stream: Some(send_stream),
             ended: false,
+            reset: false,
             close_state,
         }
     }
@@ -79,7 +82,9 @@ impl TransportSendStream for WtSendStream {
         self.ended = true;
         self.stream()
             .reset(error_code)
-            .map_err(|_| TransportSendError::ClosedStream)
+            .map_err(|_| TransportSendError::ClosedStream)?;
+        self.reset = true;
+        Ok(())
     }
 
     fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError> {
@@ -88,6 +93,9 @@ impl TransportSendStream for WtSendStream {
     }
 
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Option<u64>> {
+        if self.reset {
+            return Poll::Ready(None);
+        }
         self.stream().poll_closed(cx).map(|closed| match closed {
             Err(web_transport_quinn::WriteError::Stopped(code)) => Some(u64::from(code)),
             Err(web_transport_quinn::WriteError::InvalidStopped(code)) => Some(code.into_inner()),
@@ -96,6 +104,9 @@ impl TransportSendStream for WtSendStream {
     }
 
     fn is_stopped(&mut self) -> bool {
+        if self.reset {
+            return true;
+        }
         let stopped = std::pin::pin!(self.stream().stopped());
         stopped
             .poll(&mut Context::from_waker(Waker::noop()))
