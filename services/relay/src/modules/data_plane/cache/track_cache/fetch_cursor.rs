@@ -158,10 +158,10 @@ impl<'a> FetchCursor<'a> {
 
     fn enter_group(&self, group_id: u64) -> GroupCursor {
         let ledger = self.cache.read();
-        let next = if group_id == self.start.group_id {
-            ObjectCursor::At(self.start.object_id)
+        let first_object_id = if group_id == self.start.group_id {
+            self.start.object_id
         } else {
-            ObjectCursor::At(0)
+            0
         };
         let end_exclusive = if group_id == self.end.group_id && self.end.object_id != 0 {
             Some(self.end.object_id)
@@ -172,7 +172,7 @@ impl<'a> FetchCursor<'a> {
         // Losing a position past the FETCH's end must not interrupt it.
         let known_end = ledger
             .known_ranges
-            .end_of_range_containing(location(group_id, 0))
+            .end_of_range_containing(location(group_id, first_object_id))
             .map(|known_end| match end_exclusive {
                 Some(end) => known_end.min(LocationCursor::At(location(group_id, end))),
                 None => known_end,
@@ -181,7 +181,7 @@ impl<'a> FetchCursor<'a> {
             group_id,
             reopen_count,
             known_end,
-            next,
+            next: ObjectCursor::At(first_object_id),
             end_exclusive,
         }
     }

@@ -277,10 +277,10 @@ The cache records which positions it knows, held or proven absent:
 
 A `FETCH` may wait in the cache instead of going upstream only if:
 - the track is being received,
-- object 0 of every group in the range is known, and
-- the first missing position of each group can still arrive. Later ones of the group are not looked at.
+- object 0 of every group after the start group is known, as is the Start Location if it is object 0, and
+- the first missing position of each group, from the Start Location in the start group, can still arrive. Later ones of the group are not looked at.
 
-A position can still arrive if its payload is arriving. It also can if it follows the last object of an older group with an open subgroup and is past every Largest Object a present publisher stated. A gap in the middle of a group, or one before a publisher's resume, never fills live, so it goes upstream. Once no publisher gives the range there is nobody left to ask. While a publisher is sending the track, any gap in a group with an open subgroup is then waited for, up to the last object held or under way.
+A position can still arrive if its payload is arriving. It also can if it follows the last object held of an older group with an open subgroup, was not passed by the group's live objects (even ones evicted since), and is past every Largest Object a present publisher stated. A gap in the middle of a group, or one before a publisher's resume, never fills live, so it goes upstream. Once no publisher gives the range there is nobody left to ask. While a publisher is sending the track, any gap in a group with an open subgroup is then waited for, up to the last object held or under way.
 
 #### Eviction
 - **A live track keeps its newest object** past the TTL, because `SUBSCRIBE_OK` names it and a late subscriber fetches it. It also keeps the newest object with a payload.
