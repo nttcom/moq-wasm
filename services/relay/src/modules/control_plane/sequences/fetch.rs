@@ -4,6 +4,7 @@ use moqt::RequestErrorCode;
 use upstream_fetch_task::{UpstreamFetchStart, UpstreamFetchTask};
 
 use std::sync::Arc;
+use tracing::Instrument;
 
 use moqt::fetch::{
     FetchParams, JoinedSubscription, JoiningFetchError, JoiningStart, resolve_joining_fetch,
@@ -454,7 +455,7 @@ impl Fetch {
         if known_end.is_some_and(|known_end| {
             LocationCursor::fetch_end(prepared.handle.end_location) < known_end
         }) {
-            Self::cancel(forwarder, &prepared).await;
+            Self::cancel(forwarder, prepared);
             return Err(Unserved::CutShort);
         }
         Ok(prepared)
@@ -479,18 +480,24 @@ impl Fetch {
             .unwrap_or_default()
     }
 
-    async fn cancel(forwarder: &ControlMessageForwarder, prepared: &PreparedUpstreamFetch) {
+    /// Runs in its own task: a FETCH_CANCEL or the fill budget may drop the
+    /// FETCH that asked while this is being sent.
+    fn cancel(forwarder: &ControlMessageForwarder, prepared: PreparedUpstreamFetch) {
         tracing::debug!(
             publisher_session_id = prepared.upstream_publisher_session_id.as_u64(),
             end_location = ?prepared.handle.end_location,
             "upstream FETCH_OK ends before an object the relay knows of"
         );
-        FetchIngest::cancel_upstream_fetch(
-            forwarder.repository.clone(),
-            prepared.upstream_publisher_session_id,
-            &prepared.handle,
-        )
-        .await;
+        let repository = forwarder.repository.clone();
+        let cancel = async move {
+            FetchIngest::cancel_upstream_fetch(
+                repository,
+                prepared.upstream_publisher_session_id,
+                &prepared.handle,
+            )
+            .await;
+        };
+        tokio::spawn(cancel.instrument(tracing::Span::current()));
     }
 
     async fn fetch_from(

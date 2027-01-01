@@ -106,6 +106,8 @@ pub(crate) struct RecordedControlMessages {
     unsubscribe_gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     pub(crate) fetch_cancelled_request_ids: Arc<Mutex<Vec<u64>>>,
     fetch_fill_timeouts: Arc<Mutex<Vec<Option<std::time::Duration>>>>,
+    fetch_cancel_gate: Arc<Mutex<Option<Arc<tokio::sync::Semaphore>>>>,
+    held_fetch_cancels: Arc<std::sync::atomic::AtomicUsize>,
     fetch_senders_opened: Arc<Mutex<Vec<u64>>>,
     fetch_response: Arc<Mutex<Option<mpsc::UnboundedReceiver<FetchSent>>>>,
     new_group_requests: Arc<std::sync::Mutex<Vec<u64>>>,
@@ -162,6 +164,18 @@ impl RecordedControlMessages {
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         *self.forward_update_gate.lock().unwrap() = Some(gate.clone());
         gate
+    }
+
+    /// Every later FETCH_CANCEL waits for a permit before it is sent.
+    pub(crate) fn hold_fetch_cancels(&self) -> Arc<tokio::sync::Semaphore> {
+        let gate = Arc::new(tokio::sync::Semaphore::new(0));
+        *self.fetch_cancel_gate.lock().unwrap() = Some(gate.clone());
+        gate
+    }
+
+    pub(crate) fn held_fetch_cancels(&self) -> usize {
+        self.held_fetch_cancels
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// The Forward States sent, held ones included.
@@ -1132,6 +1146,13 @@ impl Subscriber for MockUpstreamSubscriber {
         fetch: &'a moqt::fetch::FetchHandle,
     ) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async move {
+            let gate = self.recorded.fetch_cancel_gate.lock().unwrap().clone();
+            if let Some(gate) = gate {
+                self.recorded
+                    .held_fetch_cancels
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                gate.acquire().await?.forget();
+            }
             self.recorded
                 .fetch_cancelled_request_ids
                 .lock()
