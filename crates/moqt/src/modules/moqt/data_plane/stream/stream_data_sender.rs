@@ -140,14 +140,18 @@ impl<S> StreamDataSender<S> {
     }
 
     /// Call after `close`. Resolves once each stream's FIN is acknowledged,
-    /// the peer stops it, this side resets it, or the connection is lost. Until then the closed
-    /// stream's data stays in the connection's send buffer, which all streams
-    /// share; `reset` releases it. QMux has no acknowledgement: there it
-    /// resolves once the FIN is written to the WebSocket, which delivers it
-    /// ahead of a later close.
+    /// the peer stops it (and it is then reset), this side resets it, or the
+    /// connection is lost. Until then the closed stream's data stays in the
+    /// connection's send buffer, which all streams share; `reset` releases it.
+    /// QMux has no acknowledgement: there it resolves once the FIN is written
+    /// to the WebSocket, which delivers it ahead of a later close.
     pub async fn acknowledged(&self) {
         for stream in &self.streams {
-            stream.stream_sender.stopped().await;
+            if let Some(code) = stream.stream_sender.stopped().await {
+                // quinn resends a stopped stream's data until it is reset.
+                // Fails only when the stream has already ended.
+                let _ = stream.stream_sender.reset(code).await;
+            }
         }
     }
 
@@ -301,15 +305,19 @@ mod payload_sharing_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::task::Poll;
+
     use crate::object::StreamPriority;
     use bytes::Bytes;
 
+    use super::{StreamDataSender, UnacknowledgedStreams, Version, WireStream, WireTrackAlias};
     use crate::{
         modules::moqt::data_plane::object::subgroup::SubgroupId,
         modules::test_support::{
             PublishedTrack, first_subgroup_stream, object_with_extensions, published_track,
             published_track_between, spawn_connected_draft18_sessions, within,
         },
+        modules::transport::transport_send_stream::{MockTransportSendStream, TransportSendError},
         object::{
             DataStreamResetCode, ForwardingPreference, Location, Object, ObjectStatus, ReadError,
             StreamReceiveError, Subgroup, SubgroupObjectSender, SubgroupPart, SubgroupPartReceiver,
@@ -457,6 +465,31 @@ mod tests {
             );
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn awaiting_the_acknowledgement_resets_only_a_stream_the_peer_stopped() {
+        for (stop_code, resets) in [(Some(7), 1), (None, 0)] {
+            // Arrange: the mock checks the number of resets when dropped
+            let mut stream = MockTransportSendStream::new();
+            stream
+                .expect_poll_stopped()
+                .returning(move |_| Poll::Ready(stop_code));
+            stream
+                .expect_reset()
+                .withf(|code| *code == 7)
+                .times(resets)
+                .returning(|_| Err(TransportSendError::ClosedStream));
+            let sender = StreamDataSender::on_streams(vec![WireStream::new(
+                Version::Draft18,
+                WireTrackAlias::new(1),
+                Box::new(stream),
+                &UnacknowledgedStreams::default(),
+            )]);
+
+            // Act / Assert
+            sender.acknowledged().await;
+        }
     }
 
     #[tokio::test]
