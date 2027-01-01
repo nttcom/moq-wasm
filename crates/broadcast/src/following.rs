@@ -167,15 +167,12 @@ pub struct CatalogStream {
 }
 
 impl CatalogStream {
-    /// Subscribes to the broadcast's catalog track from its current group,
-    /// skipping catalogs from groups older than `newest_group` (the newest
-    /// group an earlier stream yielded) and from groups older than the newest
-    /// one yielded here. With `keys`, decrypts with them; requires MoQT
-    /// draft-18 and a namespace accepted by Secure Objects.
+    /// Subscribes to the broadcast's catalog track from its current group.
+    /// With `keys`, decrypts with them; requires MoQT draft-18 and a namespace
+    /// accepted by Secure Objects.
     pub async fn open(
         client: &client::Session,
         namespace: &[String],
-        newest_group: Option<u64>,
         keys: Option<NamespaceKeys>,
     ) -> Result<Self, E2eeError> {
         let decryption = TrackDecryption::for_track(
@@ -194,14 +191,9 @@ impl CatalogStream {
         Ok(Self {
             subscription,
             track_namespace: namespace.join("/"),
-            newest_group,
+            newest_group: None,
             decryption,
         })
-    }
-
-    /// The newest catalog group yielded so far, if any.
-    pub fn newest_group(&self) -> Option<u64> {
-        self.newest_group
     }
 
     /// The next catalog; one from a group older than the newest yielded, or
@@ -311,18 +303,22 @@ mod tests {
 
     use bytes::Bytes;
     use moqt::{
-        TrackName,
+        Endpoint, NATIVE, SessionEvent, TrackName,
         client::GroupStartOptions,
         client::SubscribeOptions,
-        publish::{GroupBoundary, OutgoingObject, Retention},
+        object::ContentExists,
+        publish::{GroupBoundary, OutgoingObject, PublishDoneCode, Retention},
     };
     use msf::{KnownPackaging, KnownTrackRole, Track};
     use serde_json::json;
+    use tokio::sync::mpsc;
 
     use super::*;
     use crate::{
         parse_namespace_path,
-        test_support::{FakePublisher, TEST_TIMEOUT, capture_logs, connect},
+        test_support::{
+            FakePublisher, TEST_TIMEOUT, capture_logs, connect, self_signed_server_config,
+        },
     };
 
     const NAMESPACE: &str = "anon/remote";
@@ -418,7 +414,7 @@ mod tests {
         let session = client_session(&publisher).await;
         let catalog = Bytes::from(msf::Catalog::new(Vec::new(), 0).to_json());
         write_track(&publisher, "catalog", 0, &catalog, GroupBoundary::Next).await;
-        let mut catalogs = CatalogStream::open(&session, &namespace(), None, None)
+        let mut catalogs = CatalogStream::open(&session, &namespace(), None)
             .await
             .unwrap();
 
@@ -442,40 +438,64 @@ mod tests {
 
     #[tokio::test]
     async fn catalogs_skip_a_group_older_than_the_newest_group_read_before() {
-        // Arrange: the joined group 42 is older than the newest group 43
-        let publisher = FakePublisher::spawn("following-catalogs-older-group");
-        let session = client_session(&publisher).await;
-        write_track(
-            &publisher,
-            "catalog",
-            42,
-            &catalog_with_track("video-retired"),
-            GroupBoundary::Next,
-        )
-        .await;
-        let mut catalogs = CatalogStream::open(&session, &namespace(), Some(43), None)
+        // Arrange: an `OriginalPublisher` never goes back a group, so this
+        // publisher numbers each group with a writer of its own
+        let endpoint = Endpoint::<NATIVE>::create_server(&self_signed_server_config(
+            "following-catalogs-older-group",
+        ))
+        .unwrap();
+        let url = format!("moqt://127.0.0.1:{}", endpoint.local_port().unwrap());
+        let (subscribed_sender, mut subscribed) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let handshake = endpoint.accept().await.unwrap().await.unwrap();
+            let session = Arc::new(handshake.accept(&tracing::Span::current()).await.unwrap());
+            while let Ok(event) = session.receive_event().await {
+                if let SessionEvent::Subscribe(handler) = event {
+                    let track_alias = handler
+                        .ok(Duration::ZERO, ContentExists::False)
+                        .await
+                        .unwrap();
+                    let subscription = handler.into_subscription(track_alias);
+                    let _ = subscribed_sender.send((session.clone(), subscription));
+                }
+            }
+        });
+        let session = client::Session::new(
+            Arc::into_inner(connect(&url).await).expect("the test holds the only reference"),
+        );
+        let mut catalogs = CatalogStream::open(&session, &namespace(), None)
             .await
             .unwrap();
-
-        // Act
-        wait_subscribed(&publisher, "catalog").await;
-        write_track(
-            &publisher,
-            "catalog",
-            42,
-            &catalog_with_track("video-newest"),
-            GroupBoundary::Next,
-        )
-        .await;
-        let catalog = tokio::time::timeout(TEST_TIMEOUT, catalogs.next())
+        let (server, subscription) = subscribed.recv().await.unwrap();
+        let write_group = async |group_id, track_name| {
+            let factory = server.publisher().create_stream(&subscription);
+            moqt::TrackWriter::new(factory, group_id)
+                .write_group(catalog_with_track(track_name))
+                .await
+                .unwrap();
+        };
+        write_group(43, "video-newest").await;
+        let newest = tokio::time::timeout(TEST_TIMEOUT, catalogs.next())
             .await
             .unwrap()
+            .unwrap()
+            .unwrap();
+
+        // Act: the track ends after its second stream
+        write_group(42, "video-retired").await;
+        server
+            .publisher()
+            .publish_done(&subscription, PublishDoneCode::TrackEnded, 2, String::new())
+            .await
+            .unwrap();
+        let after_older = tokio::time::timeout(TEST_TIMEOUT, catalogs.next())
+            .await
             .unwrap()
             .unwrap();
 
         // Assert
-        assert_eq!(catalog.tracks[0].name, "video-newest");
-        assert_eq!(catalogs.newest_group(), Some(43));
+        assert_eq!(newest.tracks[0].name, "video-newest");
+        assert!(after_older.is_none(), "{after_older:?}");
     }
 
     async fn next_written(

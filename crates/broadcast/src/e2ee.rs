@@ -1698,7 +1698,7 @@ mod tests {
         let session = client_session(&publisher).await;
 
         // Act
-        let mut stream = CatalogStream::open(&session, &namespace(), None, Some(keys))
+        let mut stream = CatalogStream::open(&session, &namespace(), Some(keys))
             .await
             .unwrap();
         let catalog = tokio::time::timeout(TEST_TIMEOUT, stream.next())
@@ -1750,7 +1750,7 @@ mod tests {
         let publisher = FakePublisher::spawn_draft18("e2ee-rotation-catalog-reader");
         publish_wire_objects(&publisher, "catalog", Retention::NewestOnly, &[resent]).await;
         let session = client_session(&publisher).await;
-        let mut stream = CatalogStream::open(&session, &namespace(), None, Some(receiver))
+        let mut stream = CatalogStream::open(&session, &namespace(), Some(receiver))
             .await
             .unwrap();
 
@@ -2860,8 +2860,7 @@ mod tests {
             timeline.with_keys(keys.clone()),
             Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
         ));
-        let catalog_stream =
-            CatalogStream::open(&follow_session, &namespace(), None, Some(keys)).await;
+        let catalog_stream = CatalogStream::open(&follow_session, &namespace(), Some(keys)).await;
         assert!(matches!(
             catalog_stream,
             Err(E2eeError::UnsupportedMoqtVersion(Version::Draft14))
