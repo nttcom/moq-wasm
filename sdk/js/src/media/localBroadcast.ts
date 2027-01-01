@@ -1,4 +1,5 @@
-import { checkInteger, request, type MoqSession, type PublishTrackOptions } from '../core/session'
+import { request } from '../core/requestError'
+import { checkInteger, type MoqSession, type PublishTrackOptions } from '../core/session'
 import type { MediaBroadcast, TrackWriter } from '../../pkg/moqt'
 import { forwardSdkLog, sdkLog } from '../core/log'
 import { registerPublisherStats } from '../core/telemetry'
