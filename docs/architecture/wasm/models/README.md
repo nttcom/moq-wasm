@@ -6,7 +6,7 @@ Models of the state machines listed in [`../state-machines.md`](../state-machine
 | --- | --- |
 | `review_clock.tla.ts` | `ReviewClock`: the position stays at the anchor while a review loads, and never passes what could play |
 | `playback_group.tla.ts` | `PlaybackGroup`: players are placed by the current position and share the pause, and `ended` means that every range is over |
-| `broadcast_catalog.tla.ts` | `BroadcastCatalog`: at most one accepted subscription, nothing to replay once it stopped, and a started catalog keeps subscribing. Handwritten: compare it with the code when either changes |
+| `broadcast_catalog.tla.ts` | `BroadcastCatalog`: at most one SUBSCRIBE that is unanswered or accepted, nothing to replay once it stopped, and a started catalog keeps subscribing. Handwritten: compare it with the code when either changes |
 
 ## Running
 Needs Node 24+. `playback_group.tla.ts` takes about two minutes, the others a few seconds.

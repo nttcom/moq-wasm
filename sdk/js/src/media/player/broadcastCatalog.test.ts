@@ -155,9 +155,50 @@ test('a held SUBSCRIBE answered after close and a new start unsubscribes only it
   fake.appear()
   await settle()
 
-  // Assert: both held SUBSCRIBEs were answered; the new start's stays
+  // Assert: the held SUBSCRIBE was unsubscribed; the new start subscribed after it
   expect(fake.subscriptions).toHaveLength(2)
   expect(fake.open('catalog')).toHaveLength(1)
+})
+
+test('a start after close sends no second SUBSCRIBE before the first is answered', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.holdNextSubscribe()
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  void catalog.start()
+  await catalog.close()
+
+  // Act
+  const restarted = catalog.start()
+  await settle()
+  const sentWhileUnanswered = fake.subscriptions.length
+  fake.releaseSubscribe()
+  await restarted
+
+  // Assert: the first one is unsubscribed before the second is sent
+  expect(sentWhileUnanswered).toBe(0)
+  expect(fake.subscriptions.map(({ closed }) => closed)).toEqual([true, false])
+})
+
+test('a start after close while the relay holds the SUBSCRIBE reports the publisher absent at once', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.absent = true
+  fake.holdsForPublisher = true
+  const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
+  await catalog.start()
+  await settle()
+  await catalog.close()
+  const { listener, heard } = recordingListener()
+  catalog.listen(listener)
+
+  // Act
+  await catalog.start()
+  await settle()
+
+  // Assert
+  expect(heard.absences).toEqual([undefined])
+  expect(fake.heldCount).toBe(1)
 })
 
 test('a SUBSCRIBE refused after close and a new start leaves the new start in place', async () => {
@@ -167,11 +208,12 @@ test('a SUBSCRIBE refused after close and a new start leaves the new start in pl
   const catalog = new BroadcastCatalog(fake.session, ['room', 'alice'])
   const refused = expect(catalog.start()).rejects.toThrow('refused')
   await catalog.close()
-  await catalog.start()
+  const restarted = catalog.start()
 
   // Act
   fake.releaseSubscribe(0x1n)
   await refused
+  await restarted
   await catalog.start()
 
   // Assert: the last start returned the running one instead of subscribing again

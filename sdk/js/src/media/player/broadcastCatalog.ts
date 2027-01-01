@@ -47,6 +47,11 @@ export type BroadcastCatalogListener = {
 
 type Latest = { kind: 'catalog'; text: string } | { kind: 'absent'; done: PublishDone | undefined }
 
+/// The catalog SUBSCRIBE the relay has not answered. `close` cannot cancel it,
+/// and draft-ietf-moq-transport-14 §9.7 forbids a second one for the track, so
+/// the next SUBSCRIBE waits until this one is answered and, if stale, unsubscribed.
+type Unanswered = { settled: Promise<void>; waitsForPublisher: boolean }
+
 /// The catalog of one broadcast, subscribed once for every reader on the
 /// session: draft-ietf-moq-transport-14 §9.7 forbids a second subscription to
 /// the same track on one session, so `LivePlayer`s that play sources of one
@@ -58,6 +63,7 @@ export class BroadcastCatalog {
   private latest: Latest | undefined
   private newestGroupId: bigint | undefined
   private starting: Promise<void> | undefined
+  private unanswered: Unanswered | undefined
   private generation = 0
   private readonly decryptionErrors = new Set<CatalogDecryptionError>()
 
@@ -127,7 +133,33 @@ export class BroadcastCatalog {
     }
   }
 
+  /// Resolves `'subscribed'` also when a later `close` made this SUBSCRIBE
+  /// needless, as nothing is left to wait for.
   private async subscribe(generation: number, rendezvousTimeoutMs?: number): Promise<'subscribed' | PublisherAbsence> {
+    const unanswered = this.unanswered
+    if (unanswered) {
+      // The relay still holds it for the publisher, so this `start` does not wait for the answer.
+      if (unanswered.waitsForPublisher && rendezvousTimeoutMs === undefined) {
+        this.update({ kind: 'absent', done: undefined })
+        return 'timedOut'
+      }
+      await unanswered.settled
+      return generation === this.generation ? this.subscribe(generation, rendezvousTimeoutMs) : 'subscribed'
+    }
+    const { promise, resolve } = Promise.withResolvers<void>()
+    this.unanswered = { settled: promise, waitsForPublisher: rendezvousTimeoutMs !== undefined }
+    try {
+      return await this.sendSubscribe(generation, rendezvousTimeoutMs)
+    } finally {
+      this.unanswered = undefined
+      resolve()
+    }
+  }
+
+  private async sendSubscribe(
+    generation: number,
+    rendezvousTimeoutMs: number | undefined
+  ): Promise<'subscribed' | PublisherAbsence> {
     const onText = (text: string, groupId: bigint) => {
       if (this.newestGroupId !== undefined && groupId < this.newestGroupId) {
         return
