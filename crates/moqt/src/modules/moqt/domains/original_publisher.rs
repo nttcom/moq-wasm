@@ -17,13 +17,13 @@ use crate::{
     Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
     TransportSendError,
     fetch::{
-        FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoiningFetchError, JoiningStart,
-        resolve_joining_fetch,
+        FetchCancelHandler, FetchHandler, FetchParams, JoinPoint, JoinedSubscription,
+        JoiningFetchError, JoiningFetchRefusal, resolve_joining_fetch,
     },
     modules::{
         executor,
         moqt::domains::{
-            connection::{LogicalRequestId, WireRequestId},
+            connection::LogicalRequestId,
             track_writer::{DEFAULT_PRIORITY, SUBGROUP_ID},
         },
     },
@@ -155,7 +155,7 @@ impl OriginState {
             }
             Subscription::SubscriberInitiated(_) => (
                 ServedTrack::Subscribed,
-                Some(JoinPoint::new(&filter_type, largest)),
+                Some(JoinPoint::Largest(largest)),
                 None,
             ),
         };
@@ -1129,12 +1129,12 @@ impl OriginalPublisher {
         let mut state = self.state.lock().await;
         let (key, start_location, end_location) = match fetch_target(&state, &handler) {
             Ok(target) => target,
-            Err(error) => {
+            Err((code, error)) => {
                 drop(state);
                 tracing::warn!(request_id = handler.request_id, %error, "Joining FETCH rejected");
-                match error.request_error_code() {
-                    Some(code) => handler.error(code, error.to_string()).await?,
-                    None => handler.close_for_protocol_violation(&error.to_string()),
+                match code {
+                    Some(code) => handler.error(code, error).await?,
+                    None => handler.close_for_protocol_violation(&error),
                 }
                 return Ok(());
             }
@@ -1268,39 +1268,57 @@ fn write_outcome(
 fn fetch_target(
     state: &OriginState,
     handler: &FetchHandler,
-) -> Result<(TrackKey, Location, Location), JoiningFetchError> {
-    let (joining_request_id, joining_start) = match &handler.fetch.fetch_params {
-        FetchParams::Standalone {
+) -> Result<(TrackKey, Location, Location), (Option<RequestErrorCode>, String)> {
+    let Some((joining_request_id, joining_start)) = handler.joining() else {
+        let FetchParams::Standalone {
             track_namespace,
             track_name,
             start_location,
             end_location,
-        } => {
-            return Ok((
-                (track_namespace.clone(), track_name.clone()),
-                *start_location,
-                *end_location,
-            ));
-        }
-        FetchParams::RelativeJoining {
-            joining_request_id,
-            joining_start,
-        } => (*joining_request_id, JoiningStart::Relative(*joining_start)),
-        FetchParams::AbsoluteJoining {
-            joining_request_id,
-            joining_start,
-        } => (*joining_request_id, JoiningStart::Absolute(*joining_start)),
+        } = &handler.fetch.fetch_params
+        else {
+            unreachable!("only a Standalone Fetch joins no subscription");
+        };
+        return Ok((
+            (track_namespace.clone(), track_name.clone()),
+            *start_location,
+            *end_location,
+        ));
     };
     let request = (
         handler.session_context.id,
-        handler.logical_request_id(WireRequestId::new(joining_request_id)),
+        LogicalRequestId::new(joining_request_id),
     );
-    let (track, join_point) = state
+    let refused = |error: JoiningFetchError| (error.request_error_code(), error.to_string());
+    let (track, join_point, serving) = state
         .subscriptions
         .get(&request)
-        .and_then(|subscription| Some((&subscription.track, subscription.join_point?)))
-        .ok_or(JoiningFetchError::UnknownSubscription)?;
-    let (start, end) = resolve_joining_fetch(joining_start, join_point)?;
+        .and_then(|subscription| {
+            let serving = state
+                .tracks
+                .get(&subscription.track)?
+                .outlets
+                .iter()
+                .find(|outlet| outlet.request == request)?
+                .serving()?;
+            Some((&subscription.track, subscription.join_point?, serving))
+        })
+        .ok_or_else(|| refused(JoiningFetchError::UnknownSubscription))?;
+    handler
+        .check_joining(JoinedSubscription {
+            filter_type: serving.subscription.filter_type(),
+            forward: serving.forward,
+        })
+        .map_err(|refusal| {
+            let code = match refusal {
+                JoiningFetchRefusal::NotLargestObjectFilter => {
+                    JoiningFetchError::NotLargestObject.request_error_code()
+                }
+                JoiningFetchRefusal::NotForwarding => Some(RequestErrorCode::InvalidRange),
+            };
+            (code, refusal.to_string())
+        })?;
+    let (start, end) = resolve_joining_fetch(joining_start, join_point).map_err(refused)?;
     Ok((track.clone(), start, end))
 }
 
@@ -1421,6 +1439,7 @@ mod tests {
     use super::*;
     use crate::modules::moqt::control_plane::control_messages::messages::subscribe_update::SubscribeUpdate;
     use crate::modules::moqt::control_plane::error_codes::PublishDoneCode;
+    use crate::modules::moqt::domains::connection::WireRequestId;
     use crate::modules::moqt::domains::session_events::MAX_UNREAD_EVENTS;
     use crate::modules::moqt::version::draft18::messages::{Message, RequestErrorMessage};
     use crate::modules::test_support::location;
@@ -1548,7 +1567,10 @@ mod tests {
     }
 
     async fn subscribe(peers: &Peers, filter_type: FilterType) -> Subscription {
-        let option = subscribe_option(filter_type);
+        subscribe_with(peers, subscribe_option(filter_type)).await
+    }
+
+    async fn subscribe_with(peers: &Peers, option: SubscribeOption) -> Subscription {
         let mut subscriber = peers.server.subscriber();
         let (subscription, ()) = within(async {
             tokio::join!(
@@ -1715,31 +1737,40 @@ mod tests {
 
     #[tokio::test]
     async fn a_forward_update_is_answered_with_the_largest_object_to_join_from() {
-        // Arrange: two more objects are published while the subscription is
-        // paused
-        let peers = origin_with_track("origin-update-largest", RETENTION, Version::Draft18).await;
-        write_objects(&peers, GroupBoundary::Next, 2).await;
-        let subscription = subscribe(&peers, FilterType::LargestObject).await;
-        update_forward(&peers, &subscription, false).await;
-        write_objects(&peers, GroupBoundary::Within, 2).await;
-        let subscriber = peers.server.subscriber();
+        for (name, filter_type) in [
+            ("origin-update-largest", FilterType::LargestObject),
+            ("origin-update-largest-next", FilterType::NextGroupStart),
+        ] {
+            // Arrange: two more objects are published while the subscription is
+            // paused
+            let peers = origin_with_track(name, RETENTION, Version::Draft18).await;
+            write_objects(&peers, GroupBoundary::Next, 2).await;
+            let subscription = subscribe(&peers, filter_type).await;
+            update_forward(&peers, &subscription, false).await;
+            write_objects(&peers, GroupBoundary::Within, 2).await;
+            let subscriber = peers.server.subscriber();
 
-        // Act
-        let answered = within(subscriber.send_forward_update(&subscription, true))
-            .await
-            .unwrap();
-        let (told, _) = within(async {
-            tokio::join!(answered, async {
-                let event = next_event(&peers.client).await;
-                peers.origin.handle(event).await
+            // Act
+            let answered = within(subscriber.send_forward_update(&subscription, true))
+                .await
+                .unwrap();
+            let (told, _) = within(async {
+                tokio::join!(answered, async {
+                    let event = next_event(&peers.client).await;
+                    peers.origin.handle(event).await
+                })
             })
-        })
-        .await;
-        let (_, fetched) = joining_fetch(&peers, &subscription, 0).await.unwrap();
+            .await;
+            let (_, fetched) = joining_fetch(&peers, &subscription, 0).await.unwrap();
 
-        // Assert: draft-18 §10.2.11, §5.1
-        assert_eq!(told.unwrap(), Some(location(FIRST_GROUP_ID, 3)));
-        assert_eq!(ids(&fetched), [0, 1, 2, 3].map(|id| (FIRST_GROUP_ID, id)));
+            // Assert: draft-18 §10.2.11, §5.1
+            assert_eq!(told.unwrap(), Some(location(FIRST_GROUP_ID, 3)), "{name}");
+            assert_eq!(
+                ids(&fetched),
+                [0, 1, 2, 3].map(|id| (FIRST_GROUP_ID, id)),
+                "{name}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -4503,6 +4534,64 @@ mod tests {
         // Assert
         assert!(result.is_err());
         assert!(matches!(event, SessionEvent::ProtocolViolation()));
+    }
+
+    #[tokio::test]
+    async fn a_draft18_joining_fetch_of_a_paused_subscription_is_an_invalid_range() {
+        // Arrange
+        let peers =
+            origin_with_track("origin-joining-fetch-paused", RETENTION, Version::Draft18).await;
+        write_objects(&peers, GroupBoundary::Next, 1).await;
+        let option = SubscribeOption {
+            forward: false,
+            ..subscribe_option(FilterType::LargestObject)
+        };
+        let subscription = subscribe_with(&peers, option).await;
+
+        // Act
+        let result = joining_fetch(&peers, &subscription, 0).await;
+
+        // Assert: draft-18 §10.12.2
+        assert_eq!(rejection(result).code, RequestErrorCode::InvalidRange);
+    }
+
+    #[tokio::test]
+    async fn a_draft18_joining_fetch_of_a_next_group_start_subscription_is_served() {
+        // Arrange
+        let peers = origin_with_track(
+            "origin-joining-fetch-next-group",
+            RETENTION,
+            Version::Draft18,
+        )
+        .await;
+        write_objects(&peers, GroupBoundary::Next, 2).await;
+        let subscription = subscribe(&peers, FilterType::NextGroupStart).await;
+
+        // Act
+        let (_, fetched) = joining_fetch(&peers, &subscription, 0).await.unwrap();
+
+        // Assert: draft-18 §10.12.2 sets no filter condition
+        assert_eq!(ids(&fetched), [0, 1].map(|id| (FIRST_GROUP_ID, id)));
+    }
+
+    #[tokio::test]
+    async fn a_draft18_joining_fetch_after_an_update_turned_forwarding_off_is_an_invalid_range() {
+        // Arrange
+        let peers = origin_with_track(
+            "origin-joining-fetch-turned-off",
+            RETENTION,
+            Version::Draft18,
+        )
+        .await;
+        write_objects(&peers, GroupBoundary::Next, 1).await;
+        let subscription = subscribe(&peers, FilterType::LargestObject).await;
+        update_forward(&peers, &subscription, false).await;
+
+        // Act
+        let result = joining_fetch(&peers, &subscription, 0).await;
+
+        // Assert: draft-18 §10.12.2
+        assert_eq!(rejection(result).code, RequestErrorCode::InvalidRange);
     }
 
     #[tokio::test]

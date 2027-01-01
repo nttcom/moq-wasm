@@ -1,6 +1,6 @@
 use thiserror::Error;
 
-use crate::{RequestErrorCode, object::Location, subscribe::FilterType};
+use crate::{RequestErrorCode, object::Location};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 #[non_exhaustive]
@@ -45,21 +45,13 @@ pub fn resolve_fetch_range(
 }
 
 /// What a Joining Fetch of a subscription resolves against (draft-14 §9.16.2).
+/// Whether the subscription may be joined is `FetchHandler::check_joining`'s
+/// to decide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JoinPoint {
     /// The Largest Location of the SUBSCRIBE_OK; `None` when Content Exists
     /// was 0.
     Largest(Option<Location>),
-    NotLargestObject,
-}
-
-impl JoinPoint {
-    pub fn new(filter_type: &FilterType, largest: Option<Location>) -> Self {
-        match filter_type {
-            FilterType::LargestObject => Self::Largest(largest),
-            _ => Self::NotLargestObject,
-        }
-    }
 }
 
 /// The Joining Start of a Relative or Absolute Joining Fetch (draft-14
@@ -107,10 +99,8 @@ pub fn resolve_joining_fetch(
     joining_start: JoiningStart,
     joined: JoinPoint,
 ) -> Result<(Location, Location), JoiningFetchError> {
-    let largest = match joined {
-        JoinPoint::NotLargestObject => return Err(JoiningFetchError::NotLargestObject),
-        JoinPoint::Largest(None) => return Err(JoiningFetchError::NothingPublished),
-        JoinPoint::Largest(Some(largest)) => largest,
+    let JoinPoint::Largest(Some(largest)) = joined else {
+        return Err(JoiningFetchError::NothingPublished);
     };
     let start_group_id = match joining_start {
         JoiningStart::Relative(groups) => largest.group_id.saturating_sub(groups),
@@ -300,12 +290,8 @@ mod tests {
     }
 
     #[test]
-    fn a_joining_fetch_without_a_largest_object_subscription_is_rejected() {
+    fn a_joining_fetch_of_a_subscription_without_a_largest_object_has_nothing_published() {
         // Act / Assert
-        assert_eq!(
-            resolve_joining_fetch(JoiningStart::Relative(0), JoinPoint::NotLargestObject),
-            Err(JoiningFetchError::NotLargestObject)
-        );
         assert_eq!(
             resolve_joining_fetch(JoiningStart::Relative(0), JoinPoint::Largest(None)),
             Err(JoiningFetchError::NothingPublished)
