@@ -467,14 +467,52 @@ async def test_leaving_while_a_late_track_is_being_registered_fails_its_observer
         waiting = asyncio.create_task(late.registered())
         await within(started.wait())
 
-        # Act: leaving the block cancels the registration
-    gate.set()
+        # Act: leaving the block cancels the registration, and waits for the relay's answer to undo it
+        asyncio.get_running_loop().call_soon(gate.set)
 
     # Assert: the observers raise that the track was not registered, which `except Exception` catches
     with pytest.raises(RuntimeError, match="not registered"):
         await within(waiting)
     with pytest.raises(RuntimeError, match="not registered"):
         await within(late.write(b"status"))
+
+
+@pytest.mark.parametrize("added", ["before the namespace was published", "after the namespace was published"])
+async def test_leaving_while_a_track_is_being_registered_returns_once_its_name_is_free(
+    added, virtual_clock, session, native
+):
+    # Arrange: the relay has not answered the track's registration
+    started = asyncio.Event()
+    gate = asyncio.Event()
+    registering = native.publish_track
+
+    async def gated_publish_track(namespace, name, **options):
+        started.set()
+        await gate.wait()
+        return await registering(namespace, name, **options)
+
+    first = create_broadcast(session, BOT)
+    await first.__aenter__()
+    if added == "after the namespace was published":
+        await first.published()
+    native.publish_track = gated_publish_track
+    first.publish_track("status")
+    await within(started.wait())
+
+    # Act
+    leaving = asyncio.create_task(first.__aexit__(None, None, None))
+    await asyncio.wait([leaving], timeout=1)
+    left_before_the_answer = leaving.done()
+    gate.set()
+    await within(leaving)
+
+    # Assert: the registration was undone before leaving returned, which freed the name
+    assert not left_before_the_answer
+    assert native.ended == [(BOT, "status")]
+    second = create_broadcast(session, BOT)
+    second.publish_track("status")
+    async with second:
+        await within(second.published())
 
 
 async def test_a_track_added_while_the_namespace_is_being_published_is_registered(session, native):

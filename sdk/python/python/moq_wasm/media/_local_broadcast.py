@@ -349,6 +349,8 @@ class LocalBroadcast:
                 await writer.close()
             except BaseException as error:
                 failures.append(error)
+        # A registration that leaving cancelled holds its track name until it was undone.
+        await self._session._released_tracks(self._namespace)
         if self._media_broadcast is not None:
             try:
                 await self._media_broadcast.close()
