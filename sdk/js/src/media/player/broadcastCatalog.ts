@@ -13,7 +13,7 @@ import { type KeyRing, validateKeyRing } from '../keyRing'
 export const PUBLISHER_RETRY_MS = 2_000
 const LOG_TARGET = 'moq-wasm::media::broadcast_catalog'
 
-export type CatalogDecryptionError = 'missing-key' | 'wrong-key' | 'not-encrypted'
+export type CatalogDecryptionError = 'missing-key' | 'wrong-key' | 'not-encrypted' | 'malformed'
 
 export type BroadcastCatalogOptions = {
   deliveryObserver?: DeliveryObserver
@@ -258,9 +258,9 @@ export class BroadcastCatalog {
 /// or the session rejects the wait (with `SessionClosedError` for the
 /// session), and a catalog whose publisher is absent rejects without waiting
 /// for the publisher. A refused SUBSCRIBE rejects with `RequestError`. The
-/// decryption errors `'missing-key'` and `'not-encrypted'` reject; on
-/// `'wrong-key'` it keeps waiting, because a key added to the `KeyRing` can
-/// decrypt the next catalog object.
+/// decryption errors `'missing-key'`, `'not-encrypted'` and `'malformed'`
+/// reject; on `'wrong-key'` it keeps waiting, because a key added to the
+/// `KeyRing` can decrypt the next catalog object.
 export async function catalogText(catalog: BroadcastCatalog): Promise<string> {
   const { promise, resolve, reject } = Promise.withResolvers<string>()
   const where = catalog.namespace.join('/')

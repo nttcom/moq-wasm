@@ -127,7 +127,7 @@ export function buildMsfCatalogJson(tracks: MsfTrack[], initDataList?: MsfInitDa
 export const CATALOG_TRACK_NAME = "catalog";
 
 // @public (undocumented)
-export type CatalogDecryptionError = 'missing-key' | 'wrong-key' | 'not-encrypted';
+export type CatalogDecryptionError = 'missing-key' | 'wrong-key' | 'not-encrypted' | 'malformed';
 
 // @public (undocumented)
 export function catalogText(catalog: BroadcastCatalog): Promise<string>;
