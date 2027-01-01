@@ -1,60 +1,36 @@
-use auth_token::{ANONYMOUS_APP_ID, Access, SignedToken, VtsVerifyError};
+use auth_token::{
+    ANONYMOUS_APP_ID, Access, AuthorizeError, Rejection, SignedToken, VtsVerifyError,
+};
 use http_server::bearer_token;
-use hyper::{HeaderMap, StatusCode, header::AUTHORIZATION};
+use hyper::{HeaderMap, header::AUTHORIZATION};
 
 use crate::app_verifier::AppVerifier;
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Refusal {
-    Unauthorized,
-    Forbidden,
-    Unavailable,
-}
-
-impl Refusal {
-    pub(crate) fn response(&self) -> (StatusCode, &'static str) {
-        match self {
-            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
-            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
-            Self::Unavailable => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                "token_verification_unavailable",
-            ),
-        }
-    }
-}
 
 async fn verified_token(
     headers: &HeaderMap,
     verifier: Option<&AppVerifier>,
-) -> Result<Option<SignedToken>, Refusal> {
+) -> Result<Option<SignedToken>, Rejection> {
     if !headers.contains_key(AUTHORIZATION) {
         return Ok(None);
     }
-    let token = bearer_token(headers).ok_or(Refusal::Unauthorized)?;
-    let verifier = verifier.ok_or(Refusal::Unavailable)?;
-    let signed = verifier.verify(token).await.map_err(|error| match error {
-        VtsVerifyError::Unauthorized(_) => {
-            tracing::debug!(%error, "stats request rejected");
-            Refusal::Unauthorized
-        }
-        _ => {
-            tracing::warn!(%error, "stats request was not verified");
-            Refusal::Unavailable
-        }
+    let token = bearer_token(headers).ok_or(AuthorizeError::MissingToken)?;
+    let verifier = verifier.ok_or_else(|| {
+        AuthorizeError::Verify(VtsVerifyError::Unavailable(anyhow::anyhow!(
+            "no VTS is configured"
+        )))
     })?;
-    Ok(Some(signed))
+    Ok(Some(verifier.verify(token).await?))
 }
 
 pub(crate) async fn viewer_app(
     headers: &HeaderMap,
     verifier: Option<&AppVerifier>,
-) -> Result<String, Refusal> {
+) -> Result<String, Rejection> {
     let Some(signed) = verified_token(headers, verifier).await? else {
         return Ok(ANONYMOUS_APP_ID.to_string());
     };
     if !signed.covers(Access::Subscribe, &signed.app_id) {
-        return Err(Refusal::Forbidden);
+        return Err(AuthorizeError::Forbidden.into());
     }
     Ok(signed.app_id)
 }
@@ -62,22 +38,23 @@ pub(crate) async fn viewer_app(
 pub(crate) async fn viewer_demos(
     headers: &HeaderMap,
     verifier: Option<&AppVerifier>,
-) -> Result<(), Refusal> {
+) -> Result<(), Rejection> {
     let Some(signed) = verified_token(headers, verifier).await? else {
-        return Err(Refusal::Unauthorized);
+        return Err(AuthorizeError::MissingToken.into());
     };
     if !signed.is_relay {
-        return Err(Refusal::Forbidden);
+        return Err(AuthorizeError::Forbidden.into());
     }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use auth_token::Rejection;
     use http_server::testing::StubServer;
     use hyper::{HeaderMap, StatusCode, header::AUTHORIZATION};
 
-    use super::{Refusal, viewer_app, viewer_demos};
+    use super::{viewer_app, viewer_demos};
     use crate::{
         app_verifier::AppVerifier,
         test_support::{vts_answer, vts_relay_answer},
@@ -93,6 +70,19 @@ mod tests {
         let vts = StubServer::run(status, body).await;
         (AppVerifier::new(format!("{}/verify", vts.url())), vts)
     }
+
+    const MISSING_TOKEN: Rejection = Rejection {
+        status: StatusCode::UNAUTHORIZED,
+        error: "unauthorized",
+    };
+    const FORBIDDEN: Rejection = Rejection {
+        status: StatusCode::FORBIDDEN,
+        error: "forbidden",
+    };
+    const VTS_UNAVAILABLE: Rejection = Rejection {
+        status: StatusCode::SERVICE_UNAVAILABLE,
+        error: "vts_unavailable",
+    };
 
     #[tokio::test]
     async fn a_request_without_a_token_reads_the_anonymous_app() {
@@ -127,11 +117,11 @@ mod tests {
         // Act / Assert
         assert_eq!(
             viewer_app(&bearer("jwt"), Some(&room)).await,
-            Err(Refusal::Forbidden)
+            Err(FORBIDDEN)
         );
         assert_eq!(
             viewer_app(&bearer("jwt"), Some(&publisher)).await,
-            Err(Refusal::Forbidden)
+            Err(FORBIDDEN)
         );
     }
 
@@ -146,21 +136,21 @@ mod tests {
         // Act / Assert
         assert_eq!(
             viewer_app(&bearer("jwt"), Some(&verifier)).await,
-            Err(Refusal::Unauthorized)
+            Err(Rejection {
+                status: StatusCode::UNAUTHORIZED,
+                error: "invalid_token",
+            })
         );
         assert_eq!(
             viewer_app(&basic, Some(&verifier)).await,
-            Err(Refusal::Unauthorized)
+            Err(MISSING_TOKEN)
         );
     }
 
     #[tokio::test]
     async fn a_token_without_a_vts_cannot_be_verified() {
         // Act / Assert
-        assert_eq!(
-            viewer_app(&bearer("jwt"), None).await,
-            Err(Refusal::Unavailable)
-        );
+        assert_eq!(viewer_app(&bearer("jwt"), None).await, Err(VTS_UNAVAILABLE));
     }
 
     #[tokio::test]
@@ -174,11 +164,11 @@ mod tests {
         // Act / Assert
         assert_eq!(
             viewer_demos(&HeaderMap::new(), None).await,
-            Err(Refusal::Unauthorized)
+            Err(MISSING_TOKEN)
         );
         assert_eq!(
             viewer_demos(&bearer("jwt"), Some(&client)).await,
-            Err(Refusal::Forbidden)
+            Err(FORBIDDEN)
         );
         assert_eq!(viewer_demos(&bearer("jwt"), Some(&relay)).await, Ok(()));
     }
@@ -188,7 +178,7 @@ mod tests {
         // Act / Assert
         assert_eq!(
             viewer_demos(&bearer("jwt"), None).await,
-            Err(Refusal::Unavailable)
+            Err(VTS_UNAVAILABLE)
         );
     }
 }

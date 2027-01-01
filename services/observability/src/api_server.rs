@@ -112,10 +112,7 @@ async fn route(request: Request<Incoming>, peer: IpAddr, state: &ApiState) -> Js
     };
     let scope = match scope {
         Ok(scope) => scope,
-        Err(refusal) => {
-            let (status, code) = refusal.response();
-            return error_response(status, code);
-        }
+        Err(refusal) => return error_response(refusal.status, refusal.error),
     };
     // Taken only after authorization, so refused tokens cannot use up everyone's reads.
     // A refusal is not logged, so that a flood does not grow the logs.
