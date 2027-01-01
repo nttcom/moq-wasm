@@ -149,7 +149,7 @@ Each connection opens one data stream at a time through its `StreamOpenQueue`. T
 - `subscribe_group_start` (draft-18 §5.1.3.1) asks for a new group when the current one is already long, and falls back to the Joining FETCH after 1 s. What arrives meanwhile is held and replayed after the FETCH, even if the FETCH fails. If a new group's first object arrives in time, what was held is skipped. If the track ends during the wait, the reader yields what was held and ends. It sends no FETCH then, because nothing bounds the wait for a stream that never arrives.
 
 ### `OriginalPublisher` (`domains/original_publisher.rs`)
-Opt-in state of an Original Publisher; relays do not use it. Each track has one numbering, one cache, and one outlet with a send task per subscription.
+Opt-in state of an Original Publisher; relays do not use it. Each track has one numbering, one cache, and one outlet with a send task per subscription; a `PUBLISH` of a session that follows `GOAWAY` has one per connection that takes it ([`session-migration.md`](session-migration.md) "Publishing to both connections").
 
 **Writes**
 - A write is numbered, cached and queued on every outlet under one lock, so all sessions get the same order. Replies are awaited after unlocking.

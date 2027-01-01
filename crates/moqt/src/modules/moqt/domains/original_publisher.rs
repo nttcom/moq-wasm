@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     convert::Infallible,
     sync::{Arc, Weak},
     time::Duration,
@@ -14,7 +14,7 @@ use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
 use crate::{
-    Publisher, RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
+    RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
     TransportSendError,
     fetch::{
         FetchCancelHandler, FetchHandler, FetchParams, JoinedSubscription, JoiningFetchError,
@@ -23,14 +23,15 @@ use crate::{
     modules::{
         executor,
         moqt::domains::{
-            connection::LogicalRequestId,
-            session_context::SessionContext,
+            connection::{Connection, LogicalRequestId, WireTrackAlias},
+            send_targets::SendTargets,
+            session_context::{PublishDoneInfo, PublishSubscriptionTarget, SessionContext},
             track_writer::{DEFAULT_PRIORITY, SUBGROUP_ID},
         },
     },
     object::{
         ContentExists, DatagramDelivery, DatagramSender, ExtensionHeaders, ForwardingPreference,
-        Location, Object, ObjectStatus, VariantType,
+        Location, Object, ObjectStatus, StreamDataSenderFactory, VariantType,
     },
     publish::PublishOption,
     subscribe::{
@@ -48,6 +49,7 @@ mod new_group_requests;
 mod object_cache;
 mod object_numbering;
 mod outlet_send_task;
+mod target_watch_task;
 
 pub use new_group_requests::MIN_GROUP_OBJECTS;
 pub use object_cache::Retention;
@@ -98,6 +100,7 @@ pub enum WriteOutcome {
 /// The Original Publisher (draft-ietf-moq-transport-14 §2) of the tracks it registers; relays do not use it.
 /// Manages published tracks, numbering and caching objects from the first write (even with no subscribers) so cache and live streams share IDs.
 /// Each subscription (`SUBSCRIBE` or `PUBLISH`) gets an outlet and writes fan out to every outlet (during migration, old and new servers subscribe independently).
+/// A `PUBLISH` sent again by a session that follows `GOAWAY` gets one outlet per connection, each with the Forward State, filter and subscriber priority of that connection's `PUBLISH_OK`, and the Forward State and filter of its updates.
 /// Each subscription is sent what its filter passes, from the Start Location to the End Group (`SUBSCRIBE`, `PUBLISH_OK` or an update of either, draft-14 §9.7, §9.14; Largest Object takes the remainder of the open group). Passing the End Group does not end it. `Content Exists` reports the largest cached object (`FETCH`able).
 #[derive(Clone, Default)]
 pub struct OriginalPublisher {
@@ -138,33 +141,22 @@ impl OriginState {
     fn serve_subscription(
         &mut self,
         key: TrackKey,
-        publisher: Publisher,
+        session: Arc<SessionContext>,
         subscription: Subscription,
+        targets: Option<watch::Receiver<Vec<PublishSubscriptionTarget>>>,
     ) -> Result<()> {
-        let request = (publisher.session.id, subscription.logical_id());
+        let request = (session.id, subscription.logical_id());
         let track = self.track_mut(&key)?;
-        let largest = track.numbering.largest();
-        let filter_type = subscription.filter_type();
-        let new_group_request = match &subscription {
-            Subscription::PublisherInitiated(accepted) => accepted.new_group_request,
-            Subscription::SubscriberInitiated(_) => None,
-        };
-        track.outlets.push(Outlet {
-            request,
-            state: OutletState::Serving(Serving {
-                joining_location: largest,
-                start: filter_type.start_location(largest),
-                end_group: end_group(filter_type),
-                forward: subscription.forward(),
-                send_task: track.outlet_send_task(&publisher, &subscription),
-                publisher,
-                subscription,
-            }),
-        });
-        track.outlets_changed();
-        if let Some(new_group_request) = new_group_request {
-            track.request_new_group(new_group_request);
+        let connection = session
+            .connection_of(request.1)
+            .map(|(connection, _)| Arc::downgrade(&connection))
+            .unwrap_or_default();
+        track.add_outlet(session, connection, subscription);
+        if let Some(mut targets) = targets {
+            targets.mark_changed();
+            track.publish_targets.insert(request, targets);
         }
+        track.follow_targets();
         self.subscriptions.insert(request, key);
         Ok(())
     }
@@ -216,6 +208,12 @@ struct OriginTrack {
     cache: ObjectCache,
     cache_expiry: Option<CacheExpiryTask>,
     outlets: Vec<Outlet>,
+    /// For each PUBLISH of a session that follows GOAWAY, the connections that
+    /// take it and whether its outlets follow them yet.
+    publish_targets: BTreeMap<RequestKey, watch::Receiver<Vec<PublishSubscriptionTarget>>>,
+    /// `numbering.largest()`, for the session to report in a PUBLISH it sends
+    /// again.
+    largest: watch::Sender<ContentExists>,
     new_group_requests: Option<NewGroupRequests>,
     demand: Option<Demand>,
     subscribed: watch::Sender<bool>,
@@ -288,11 +286,15 @@ struct Serving {
     /// draft-18 §5.1; draft-14 keeps the SUBSCRIBE_OK's Largest Location.
     joining_location: Option<Location>,
     start: Option<Location>,
+    /// Nothing before this is sent, whatever Start Location an update asks for.
+    earliest: Location,
     /// The last group of the subscription's filter; `None` is open-ended.
     end_group: Option<u64>,
     forward: bool,
     send_task: OutletSendTask,
-    publisher: Publisher,
+    session: Arc<SessionContext>,
+    /// The one connection it sends on.
+    connection: Weak<Connection>,
     subscription: Subscription,
 }
 
@@ -302,7 +304,9 @@ impl Serving {
     }
 
     fn passes_filter(&self, location: Location) -> bool {
-        self.start.is_some_and(|start| start <= location) && !self.is_past_end(location.group_id)
+        self.earliest <= location
+            && self.start.is_some_and(|start| start <= location)
+            && !self.is_past_end(location.group_id)
     }
 }
 
@@ -313,6 +317,8 @@ impl OriginTrack {
             cache: ObjectCache::new(retention),
             cache_expiry: None,
             outlets: Vec::new(),
+            publish_targets: BTreeMap::new(),
+            largest: watch::Sender::new(ContentExists::False),
             new_group_requests: None,
             demand: None,
             subscribed,
@@ -330,17 +336,108 @@ impl OriginTrack {
         track_properties.set_dynamic_groups(self.new_group_requests.is_some());
     }
 
-    fn outlet_send_task(
-        &self,
-        publisher: &Publisher,
-        subscription: &Subscription,
-    ) -> OutletSendTask {
-        let writer = TrackWriter::new(publisher.create_stream(subscription), 0)
-            .with_priorities(subscription.subscriber_priority(), self.publisher_priority);
-        let publisher = Publisher {
-            session: publisher.session.clone(),
+    fn add_outlet(
+        &mut self,
+        session: Arc<SessionContext>,
+        connection: Weak<Connection>,
+        subscription: Subscription,
+    ) {
+        let largest = self.numbering.largest();
+        let filter_type = subscription.filter_type();
+        let new_group_request = match &subscription {
+            Subscription::PublisherInitiated(accepted) => accepted.new_group_request,
+            Subscription::SubscriberInitiated(_) => None,
         };
-        OutletSendTask::run(writer, publisher, subscription.clone())
+        let writer = TrackWriter::new(
+            StreamDataSenderFactory::new(send_target(&connection, &subscription)),
+            0,
+        )
+        .with_priorities(subscription.subscriber_priority(), self.publisher_priority);
+        let send_task = OutletSendTask::run(
+            writer,
+            session.clone(),
+            connection.clone(),
+            subscription.logical_id(),
+        );
+        self.outlets.push(Outlet {
+            request: (session.id, subscription.logical_id()),
+            state: OutletState::Serving(Serving {
+                joining_location: largest,
+                start: filter_type.start_location(largest),
+                earliest: Location {
+                    group_id: 0,
+                    object_id: 0,
+                },
+                end_group: end_group(filter_type),
+                forward: subscription.forward(),
+                send_task,
+                session,
+                connection,
+                subscription,
+            }),
+        });
+        self.outlets_changed();
+        if let Some(new_group_request) = new_group_request {
+            self.request_new_group(new_group_request);
+        }
+    }
+
+    /// Brings the outlets of each PUBLISH whose connections changed in line
+    /// with them. A PUBLISH no connection takes keeps its outlets for `release`
+    /// or `end_track`.
+    fn follow_targets(&mut self) {
+        let changed: Vec<_> = self
+            .publish_targets
+            .iter_mut()
+            .filter(|(_, targets)| targets.has_changed().unwrap_or(false))
+            .map(|(request, targets)| (*request, targets.borrow_and_update().clone()))
+            .collect();
+        for (request, targets) in changed {
+            self.set_targets(request, &targets);
+        }
+    }
+
+    /// Gives each of `targets` an outlet and cancels the outlet of every other
+    /// connection.
+    fn set_targets(&mut self, request: RequestKey, targets: &[PublishSubscriptionTarget]) {
+        for target in targets {
+            if self.serving_mut(request, &target.connection).is_none()
+                && let Some(serving) = self.serving_of(request)
+            {
+                let session = serving.session.clone();
+                let subscription = target.subscription(&serving.subscription);
+                self.add_outlet(session, target.connection.clone(), subscription);
+                self.skip_unreported_objects(request, target);
+            }
+        }
+        self.outlets.retain(|outlet| {
+            let Some(serving) = outlet.serving().filter(|_| outlet.request == request) else {
+                return true;
+            };
+            let stays = targets
+                .iter()
+                .any(|target| target.connection.ptr_eq(&serving.connection));
+            if !stays {
+                serving.send_task.cancel();
+            }
+            stays
+        });
+        self.outlets_changed();
+    }
+
+    /// Objects written since the PUBLISH are neither reported nor sent to its
+    /// peer, so the rest of their group would reach viewers with a hole: the
+    /// outlet starts at the next group. Datagrams may be lost anyway, so a
+    /// datagram track goes on in its group.
+    fn skip_unreported_objects(&mut self, request: RequestKey, target: &PublishSubscriptionTarget) {
+        let largest = self.numbering.largest();
+        if !self.delivery.datagrams()
+            && target.content_exists.largest() != largest
+            && let Some(next_group) = FilterType::NextGroupStart.start_location(largest)
+            && let Some(serving) = self.serving_mut(request, &target.connection)
+        {
+            serving.earliest = next_group;
+        }
     }
 
     fn wanted(&self) -> bool {
@@ -380,6 +477,8 @@ impl OriginTrack {
 
     fn commit(&mut self, placement: Placement) {
         self.numbering.commit(placement);
+        self.largest
+            .send_replace(content_exists(self.numbering.largest()));
         self.delivery.decide();
     }
 
@@ -402,10 +501,27 @@ impl OriginTrack {
         }
     }
 
-    fn outlet_mut(&mut self, request: RequestKey) -> Option<&mut Outlet> {
+    fn serving_of(&self, request: RequestKey) -> Option<&Serving> {
+        self.outlets
+            .iter()
+            .filter(|outlet| outlet.request == request)
+            .find_map(Outlet::serving)
+    }
+
+    fn serving_mut(
+        &mut self,
+        request: RequestKey,
+        connection: &Weak<Connection>,
+    ) -> Option<&mut Serving> {
         self.outlets
             .iter_mut()
-            .find(|outlet| outlet.request == request)
+            .filter(|outlet| outlet.request == request)
+            .find_map(|outlet| match &mut outlet.state {
+                OutletState::Serving(serving) if serving.connection.ptr_eq(connection) => {
+                    Some(serving)
+                }
+                _ => None,
+            })
     }
 }
 
@@ -582,6 +698,7 @@ impl OriginalPublisher {
         let key = track_key(namespace, track_name);
         let mut state = self.state.lock().await;
         let track = state.track_mut(&key)?;
+        track.follow_targets();
         let reported = TrackDemand {
             track_name: track_name.clone(),
             wanted: track.wanted(),
@@ -624,7 +741,7 @@ impl OriginalPublisher {
             .publish_withdrawals
             .subscribe();
         let _publishing = self.publishing.lock().await;
-        let option = {
+        let (option, largest) = {
             let mut state = self.state.lock().await;
             let track = state.track_mut(&key).map_err(PublishTrackError::Other)?;
             let current_generation = session.connection_generation();
@@ -641,11 +758,12 @@ impl OriginalPublisher {
             }
             let mut track_properties = TrackProperties::default();
             track.set_track_properties(&mut track_properties);
-            PublishOption {
+            let option = PublishOption {
                 content_exists: content_exists(track.numbering.largest()),
                 forward: track.demand.is_none(),
                 track_properties,
-            }
+            };
+            (option, track.largest.subscribe())
         };
         let publisher = session.publisher();
         let published = tokio::select! {
@@ -653,7 +771,12 @@ impl OriginalPublisher {
             Ok(()) = withdrawals.changed() => return Err(PublishTrackError::Other(anyhow!(
                 "PUBLISH of {namespace}--{track_name} withdrawn before its answer"
             ))),
-            published = publisher.publish(namespace.clone(), track_name.clone(), option) => published,
+            published = publisher.publish_reporting(
+                namespace.clone(),
+                track_name.clone(),
+                option,
+                Some(largest),
+            ) => published,
         };
         let subscription = match published {
             Err(RequestFailure::DuplicateSubscription) => return Ok(()),
@@ -667,9 +790,13 @@ impl OriginalPublisher {
         let mut state = self.state.lock().await;
         let track = state.track_mut(&key).map_err(PublishTrackError::Other)?;
         track.lifecycle = Lifecycle::Live;
+        let targets = context.publish_targets(subscription.logical_id());
         state
-            .serve_subscription(key, publisher, subscription)
+            .serve_subscription(key.clone(), context.clone(), subscription, targets.clone())
             .map_err(PublishTrackError::Other)?;
+        if let Some(targets) = targets {
+            target_watch_task::run(Arc::downgrade(&self.state), key, targets);
+        }
         tracing::debug!(
             track_namespace = %namespace,
             %track_name,
@@ -762,6 +889,7 @@ impl OriginalPublisher {
         let (placement, sends) = {
             let mut state = self.state.lock().await;
             let track = state.track_mut(&key)?;
+            track.follow_targets();
             let Some(placement) = track.preview(group)? else {
                 return Ok(Ok(WriteOutcome::NotSent));
             };
@@ -825,6 +953,7 @@ impl OriginalPublisher {
                 return Ok(());
             }
             track.numbering.end_group();
+            track.follow_targets();
             track
                 .outlets
                 .iter()
@@ -899,11 +1028,10 @@ impl OriginalPublisher {
         let Some(track) = state.tracks.get_mut(&key) else {
             return;
         };
+        track.follow_targets();
         let largest = track.numbering.largest();
         let mut turns_forward_on = false;
-        if let Some(OutletState::Serving(serving)) =
-            track.outlet_mut(request).map(|outlet| &mut outlet.state)
-        {
+        if let Some(serving) = track.serving_mut(request, &handler.connection) {
             turns_forward_on = handler.forward() && !serving.forward;
             serving.forward = handler.forward();
             if let Some(filter) = handler.filter() {
@@ -927,8 +1055,7 @@ impl OriginalPublisher {
         if turns_forward_on
             && answer == (UpdateAnswer::Accepted { largest_told: true })
             && largest.is_some()
-            && let Some(OutletState::Serving(serving)) =
-                track.outlet_mut(request).map(|outlet| &mut outlet.state)
+            && let Some(serving) = track.serving_mut(request, &handler.connection)
         {
             serving.joining_location = largest;
         }
@@ -956,11 +1083,7 @@ impl OriginalPublisher {
             .await
             .context("accept SUBSCRIBE")?;
         let subscription = handler.into_subscription(track_alias);
-        let context = &handler.session_context;
-        let publisher = Publisher {
-            session: context.clone(),
-        };
-        state.serve_subscription(key, publisher, subscription)?;
+        state.serve_subscription(key, handler.session_context.clone(), subscription, None)?;
         tracing::info!(
             track_namespace = %handler.track_namespace,
             track_name = %handler.track_name,
@@ -1018,8 +1141,14 @@ impl OriginalPublisher {
         let mut state = self.lock_state_knowing(request).await;
         let key = state.subscriptions.remove(&request)?;
         if let Some(track) = state.tracks.get_mut(&key) {
+            track.publish_targets.remove(&request);
+            // No connection takes the track: every outlet goes, and one stays
+            // Released.
+            let mut released = false;
             track.outlets.retain_mut(|outlet| {
-                outlet.request != request || outlet.release(handler.connection_generation)
+                outlet.request != request
+                    || (outlet.release(handler.connection_generation)
+                        && !std::mem::replace(&mut released, true))
             });
             track.outlets_changed();
         }
@@ -1057,15 +1186,27 @@ impl OriginalPublisher {
             let Some(track) = state.tracks.get_mut(&key) else {
                 return Ok(());
             };
-            let mut ended = Vec::new();
-            let mut requests = Vec::new();
-            for outlet in std::mem::take(&mut track.outlets) {
-                requests.push(outlet.request);
-                if let Some(serving) = outlet.serving() {
-                    ended.push(serving.send_task.end());
-                }
-            }
+            let requests: BTreeSet<RequestKey> =
+                track.outlets.iter().map(|outlet| outlet.request).collect();
             track.demand = None;
+            for request in std::mem::take(&mut track.publish_targets).into_keys() {
+                let Some(serving) = track.serving_of(request) else {
+                    continue;
+                };
+                let session = serving.session.clone();
+                // Marked ended before the connections are read: one that a move
+                // adds from now on is ended by the move.
+                let targets = session
+                    .remove_publish_subscription(request.1, PublishDoneInfo::track_ended())
+                    .map(|ended| ended.targets.borrow().clone())
+                    .unwrap_or_default();
+                track.set_targets(request, &targets);
+            }
+            let ended: Vec<_> = std::mem::take(&mut track.outlets)
+                .iter()
+                .filter_map(Outlet::serving)
+                .map(|serving| serving.send_task.end())
+                .collect();
             track.outlets_changed();
             track.lifecycle = Lifecycle::Ended;
             for request in requests {
@@ -1263,7 +1404,7 @@ fn queue_sends(
     for serving in track.outlets.iter().filter_map(Outlet::serving) {
         if serving.forward && serving.passes_filter(placement.location) {
             let send = serving.send_task.send(placement, object.clone(), end_group);
-            let session = serving.publisher.session.clone();
+            let session = serving.session.clone();
             sends.push(async move {
                 match send.await {
                     Err(error) if lost_until_replaced(&session, &error) => Ok(false),
@@ -1303,10 +1444,8 @@ fn datagram_senders(
         .filter_map(Outlet::serving)
         .filter(|serving| serving.forward && serving.passes_filter(placement.location))
         .map(|serving| {
-            (
-                serving.publisher.create_datagram(&serving.subscription),
-                serving.publisher.session.clone(),
-            )
+            let target = send_target(&serving.connection, &serving.subscription);
+            (DatagramSender::new(target), serving.session.clone())
         })
         .collect()
 }
@@ -1332,6 +1471,14 @@ async fn send_datagrams(
         _ if sent => Ok(WriteOutcome::Sent(placement)),
         Some(error) if !too_large => Err(error),
         _ => Ok(WriteOutcome::NotSent),
+    }
+}
+
+fn send_target(connection: &Weak<Connection>, subscription: &Subscription) -> SendTargets {
+    SendTargets::Connection {
+        connection: connection.clone(),
+        // This side assigned the alias, so its wire and logical values are equal.
+        track_alias: WireTrackAlias::new(subscription.track_alias()),
     }
 }
 
