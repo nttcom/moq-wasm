@@ -754,6 +754,7 @@ mod tests {
         },
         domain::request_key::DownstreamRequestKey,
         test_support::{
+            mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
             relay_clients::{
                 NAMESPACE, TRACK, TrackPublisher, next_event, publish_namespace,
                 subscribe_namespace, subscribe_track,
@@ -1013,6 +1014,43 @@ mod tests {
                 .contains(&(held.publish_request_id, true)),
             "publisher was not told Forward State 1: {:?}",
             held.publisher.forward_updates()
+        );
+    }
+
+    #[tokio::test]
+    async fn requests_held_for_a_forwarded_publish_run_in_the_order_they_arrived() {
+        // Arrange
+        let held = held_forwarded_publish().await;
+
+        let track_key = TrackKey::new(ns("ns"), "track");
+        insert_closed_group(&held.workers.cache_store.get_or_create(&track_key), 0, &[0]);
+
+        // Act: the subscriber updates the subscription, then leaves
+        let answers = held.subscriber.update(
+            MockSubscribeUpdateHandler::new(
+                UpdateDraft::Draft14,
+                held.downstream_request_id,
+                false,
+                None,
+            )
+            .with_subscriber_priority(1),
+        );
+        held.subscriber.unsubscribe(held.downstream_request_id);
+        settle().await;
+        held.workers
+            .local_pub_sub_directory
+            .steps
+            .release(held.held_task);
+        settle().await;
+
+        // Assert: only an update run before the UNSUBSCRIBE finds the
+        // subscription and is answered with its Largest Object
+        assert_eq!(
+            *answers.lock().unwrap(),
+            [Some(Location {
+                group_id: 0,
+                object_id: 0
+            })]
         );
     }
 
