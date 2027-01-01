@@ -14,6 +14,7 @@ type VideoSwitchHost = {
   subscriptions: VideoSwitchSubscriptions
   play(trackName: string, groupId: bigint, object: ReceivedObject): void
   handedOver(next: TrackSubscription, start: SpliceStart): void
+  incomingEnded(): void
   log(level: PlayerLogLevel, message: string): void
 }
 
@@ -58,6 +59,13 @@ export class VideoSwitcher {
       return
     }
     pending.next = next
+    // One its publisher ended delivers nothing to take over with.
+    void next.handle.done.then((done) => {
+      if (done && this.current === pending && pending.splice.start === undefined) {
+        this.host.log('warn', `${name} ended by the publisher (status ${done.code}) before it took over`)
+        this.host.incomingEnded()
+      }
+    })
     pending.requestedAfter = next.handle.largest?.groupId
     void subscriptions.requestNewGroup(next, pending.requestedAfter)
   }

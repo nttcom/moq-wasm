@@ -13,6 +13,8 @@ on:
       - "services/relay/src/**"
       # The code of the handwritten tla-ts models, for model-sync.
       - "sdk/js/src/media/player/broadcastCatalog.ts"
+      - "sdk/js/src/media/player/trackSubscriptions.ts"
+      - "sdk/js/src/media/player/videoSwitcher.ts"
       - "docs/architecture/*/models/**"
       - ".github/scripts/check-model-sync.py"
       - ".github/workflows/models.yml"

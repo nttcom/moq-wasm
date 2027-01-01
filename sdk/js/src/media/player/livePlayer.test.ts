@@ -1366,6 +1366,29 @@ test('a player its delivery observer takes out of the PlaybackGroup during a gro
   expect(environment.audioContexts.every(({ lifecycleCalls }) => lifecycleCalls.includes('close'))).toBe(true)
 })
 
+test('a rendition its publisher ends before it takes over leaves the selection on the playing one', async () => {
+  // Arrange: a switch to the other rendition of the altGroup, before its first object
+  const environment = installEnvironment()
+  ;(globalThis as Record<string, unknown>).VideoDecoder = { isConfigSupported: async () => ({ supported: true }) }
+  const session = new SwitchableVideoSession()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'])
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, switchableVideoCatalog())
+  await flushEnvironment(environment)
+  const playing = player.state.selectedVideoTrack
+  const other = playing === 'video' ? 'video2' : 'video'
+  await player.selectVideoTrack(other)
+  const picked = player.state.selectedVideoTrack
+
+  // Act
+  session.open(other)[0].end({ code: 'TRACK_ENDED', reason: '' })
+  await flushEnvironment(environment)
+
+  // Assert
+  expect([picked, player.state.selectedVideoTrack]).toEqual([other, playing])
+  await player.dispose()
+})
+
 class LevelReviewSession extends AudioOnlySession {
   override async fetch(_namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
     this.mediaFetches.push(`${track} ${start.groupId}-${end.groupId}`)

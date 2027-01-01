@@ -279,6 +279,10 @@ export class LivePlayer {
           this.timeline.groups.reset()
         }
       },
+      incomingEnded: () => {
+        this.abandonVideoSwitch()
+        this.changed()
+      },
       log: (level, message) => this.context.log(level, message)
     })
     this.stallWatch = new StallWatch(() => this.changed())
