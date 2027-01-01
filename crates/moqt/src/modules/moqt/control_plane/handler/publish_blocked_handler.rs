@@ -10,17 +10,3 @@ pub struct PublishBlockedHandler {
     pub track_namespace: TrackNamespace,
     pub track_name: TrackName,
 }
-
-impl PublishBlockedHandler {
-    pub(crate) fn new(
-        prefix: &TrackNamespace,
-        suffix: &TrackNamespace,
-        track_name: &TrackName,
-    ) -> Self {
-        Self {
-            track_namespace_prefix: prefix.clone(),
-            track_namespace: prefix.concat(suffix),
-            track_name: track_name.clone(),
-        }
-    }
-}

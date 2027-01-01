@@ -488,7 +488,7 @@ mod tests {
                 spawn_connected_draft18_sessions_following_go_away,
                 spawn_connected_native_sessions, spawn_connected_native_sessions_following_go_away,
                 stream_open_gate::in_memory_draft18_sessions_gating_open_uni,
-                wait_for_control_delivery, within,
+                subscribe_namespace_accepted, wait_for_control_delivery, within,
             },
         },
         object::{ContentExists, Location, Object, StreamPriority},
@@ -727,20 +727,13 @@ mod tests {
         // Arrange
         let (client, server) =
             spawn_connected_native_sessions_following_go_away("carried-subscribed-namespace").await;
-        let subscriber = server.subscriber();
-        let subscribed = tokio::spawn(async move {
-            subscriber
-                .subscribe_namespace(
-                    TrackNamespace::from(["live"]),
-                    crate::namespace::NamespaceInterest::Namespaces,
-                )
-                .await
-        });
-        let SessionEvent::SubscribeNameSpace(handler) = next_event(&client).await else {
-            panic!("expected SUBSCRIBE_NAMESPACE from the server");
-        };
-        handler.ok().await.unwrap();
-        within(subscribed).await.unwrap().unwrap();
+        subscribe_namespace_accepted(
+            &server,
+            &client,
+            &["live"],
+            crate::namespace::NamespaceInterest::Namespaces,
+        )
+        .await;
         let publisher = client.publisher();
 
         // Act

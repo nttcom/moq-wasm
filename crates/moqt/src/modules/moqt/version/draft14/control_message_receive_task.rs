@@ -305,8 +305,10 @@ impl ControlMessageReceiveTask {
                 ControlChannel::of(connection).peer_requests().end_matching(
                     &PeerRequest::PublishNamespace(publish_namespace_done.track_namespace.clone()),
                 );
-                let publish_namespace_done_handler =
-                    PublishNamespaceDoneHandler::new(publish_namespace_done, None);
+                let publish_namespace_done_handler = PublishNamespaceDoneHandler {
+                    track_namespace: publish_namespace_done.track_namespace,
+                    request_id: None,
+                };
                 DepacketizeResult::SessionEvent(SessionEvent::PublishNamespaceDone(
                     publish_namespace_done_handler,
                 ))
@@ -346,11 +348,11 @@ impl ControlMessageReceiveTask {
                         unsubscribe_namespace.track_namespace_prefix.clone(),
                     ),
                 );
-                let unsubscribe_namespace_handler = UnsubscribeNamespaceHandler::new(
-                    unsubscribe_namespace,
-                    NamespaceInterest::NamespacesAndTracks,
-                    None,
-                );
+                let unsubscribe_namespace_handler = UnsubscribeNamespaceHandler {
+                    track_namespace_prefix: unsubscribe_namespace.track_namespace_prefix,
+                    interest: NamespaceInterest::NamespacesAndTracks,
+                    request_id: None,
+                };
                 DepacketizeResult::SessionEvent(SessionEvent::UnsubscribeNamespace(
                     unsubscribe_namespace_handler,
                 ))

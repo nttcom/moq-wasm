@@ -2,7 +2,12 @@ use crate::modules::moqt::names::{TrackName, TrackNamespace};
 
 /// Where a REDIRECT sends a request (draft-ietf-moq-transport-18 §10.6.1):
 /// the requester should connect to `connect_uri` and send the request again
-/// for the Full Track Name given. draft-14 has no REDIRECT.
+/// for the Full Track Name given.
+///
+/// A handler's `redirect` answers INTERNAL_ERROR instead on draft-14, which
+/// has no REDIRECT. It does so too, and returns
+/// `TransportSendError::Unencodable`, for a redirect the requester would close
+/// the session over or one too long to encode.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Redirect {
     /// The URI to connect to; when empty the requester should use the

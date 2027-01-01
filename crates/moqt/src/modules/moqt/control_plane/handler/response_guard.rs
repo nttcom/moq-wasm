@@ -120,10 +120,7 @@ impl ResponseGuard {
         }
     }
 
-    /// Answers REDIRECT, INTERNAL_ERROR on draft-14, at most once like
-    /// `reject`. A `redirect` the requester would close the session over
-    /// (draft-18 §10.6.1) or that its draft cannot carry is answered with
-    /// INTERNAL_ERROR instead, and the returned `Unencodable` says so.
+    /// Answers as [`Redirect`] documents, at most once like `reject`.
     pub(crate) async fn redirect(
         &self,
         redirect: Redirect,

@@ -147,11 +147,9 @@ impl FetchHandler {
         self.guard.reject(code, reason_phrase).await
     }
 
-    /// Rejects the FETCH with REDIRECT (draft-18 §10.6.1), sending the
-    /// requester to `redirect`; draft-14 has no REDIRECT and gets
-    /// INTERNAL_ERROR. Answers at most once like `error`. A `redirect` this
-    /// side may not send (see [`Redirect`]) or too long to encode is answered
-    /// with INTERNAL_ERROR instead, returning `TransportSendError::Unencodable`.
+    /// Rejects the FETCH with REDIRECT, sending the requester to `redirect`;
+    /// see [`Redirect`] for when INTERNAL_ERROR goes out instead. Answers at
+    /// most once like `error`.
     pub async fn redirect(
         &self,
         redirect: Redirect,
