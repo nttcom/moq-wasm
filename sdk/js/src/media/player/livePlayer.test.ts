@@ -13,11 +13,13 @@ import type {
 import { settle } from '../../testing/settle'
 import { CATALOG_TRACK_NAME } from '../catalog'
 import { buildLocHeader } from '../internal/testing/locHeader'
+import { fmp4Fragment, fmp4InitSegment } from '../testing/fmp4Fixtures'
 import { BroadcastCatalog } from './broadcastCatalog'
 import { UNOBSERVED_DELIVERIES } from './deliveryObserver'
 import { LivePlayer } from './livePlayer'
 import { PlaybackGroup } from './playbackGroup'
 import { FakeMediaEnvironment, fakeAudioData } from './testing/fakeMediaEnvironment'
+import { FakeSession, receivedObject } from './testing/fakeSession'
 import { FakePictureContainer, installFakePictureDocument } from './testing/fakePictureDocument'
 import { FakeTextTrackSession, textObject } from './testing/fakeTextTrackSession'
 import { collectFakeWorkers } from './testing/fakeWorker'
@@ -45,6 +47,8 @@ test.beforeEach(() => {
     disconnect(): void {}
   }
   globals.HTMLMediaElement = class {}
+  // Node 22, which CI runs, has no `Uint8Array.fromBase64`.
+  Uint8Array.fromBase64 ??= (text) => Uint8Array.from(atob(text), (char) => char.charCodeAt(0))
 })
 test.afterEach(() => {
   uninstallDocument()
@@ -1637,6 +1641,72 @@ test('a CMAF player loading in a PlaybackGroup does not hold the group at its an
   // Assert: the clock ran 650 ms minus the 150 ms lead without waiting for a frame
   expect(player.state).toMatchObject({ mode: 'review', packaging: 'cmaf' })
   expect(group.state.positionMicros).toBe(startMicros + 500 * MICROS_PER_MILLI)
+  void player.dispose()
+})
+
+test('a CMAF rewind fetches the groups of another broadcast’s audio by their decode times', async () => {
+  // Arrange: audio group 500 starts with video group 100, and so on every 2 s, fragments stamped with capture times
+  const audioTimescale = 48_000
+  const audioObjects = Array.from({ length: 10 }, (_, index) => {
+    const captureMs = FIRST_ENCODED_AT_MS + index * 2_000
+    const fragment = fmp4Fragment((BigInt(captureMs) * BigInt(audioTimescale)) / 1_000n)
+    return { ...receivedObject(BigInt(500 + index), 0n), objectPayload: fragment, objectPayloadLength: fragment.length }
+  })
+  class OtherAudioSession extends FakeTextTrackSession {
+    readonly mediaFetches: string[] = []
+    override subscribe(namespace: string[], track: string): Promise<MoqSubscription> {
+      if (track === 'audio_cmaf') {
+        return new FakeSession(undefined, audioObjects).subscribe(namespace, track)
+      }
+      return super.subscribe(namespace, track)
+    }
+    async trackStatus(): Promise<MoqLocation | undefined> {
+      return undefined
+    }
+    async fetch(_namespace: string[], track: string, start: MoqLocation, end: MoqLocation): Promise<MoqFetch> {
+      this.mediaFetches.push(`${track} ${start.groupId}-${end.groupId}`)
+      return {
+        async *[Symbol.asyncIterator]() {
+          await new Promise(() => {})
+        }
+      } as unknown as MoqFetch
+    }
+  }
+  const environment = installEnvironment()
+  const session = new OtherAudioSession()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'])
+  await player.setPackaging('cmaf')
+  const track = (name: string, role: string, namespace?: string) => ({
+    name,
+    namespace,
+    role,
+    isLive: true,
+    packaging: name.endsWith('_cmaf') ? 'cmaf' : 'loc',
+    ...(name === 'audio_cmaf' && { codec: 'mp4a.40.2', initRef: 'audio' })
+  })
+  const catalogText = JSON.stringify({
+    version: 'draft-02',
+    tracks: [
+      track('video', 'video'),
+      track('video_cmaf', 'video'),
+      track('audio', 'audio', 'room/other'),
+      track('audio_cmaf', 'audio', 'room/other'),
+      timeline('timeline', ['video', 'video_cmaf'])
+    ],
+    initDataList: [{ id: 'audio', type: 'inline', data: btoa(String.fromCharCode(...fmp4InitSegment(audioTimescale))) }]
+  })
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, catalogText)
+  await flushEnvironment(environment)
+  session.open('timeline')[0].deliver(1n, timelineObject(100, 109))
+  await flushEnvironment(environment)
+
+  // Act
+  player.seek((FIRST_ENCODED_AT_MS + 6_000) * MICROS_PER_MILLI)
+  await flushEnvironment(environment)
+
+  // Assert
+  expect(session.mediaFetches).toContain('audio_cmaf 503-503')
   void player.dispose()
 })
 
