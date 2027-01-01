@@ -144,6 +144,37 @@ mod tests {
     use anyhow::Context;
 
     use super::*;
+    use crate::modules::{
+        test_support::connection_wrapper::SendStreamWrapper,
+        transport::transport_connection::BoxedSendStream,
+    };
+
+    /// Keeps the trait's `send_chunks`, as the browser and QMux streams do.
+    #[derive(Debug)]
+    struct DefaultSendChunks(BoxedSendStream);
+
+    impl SendStreamWrapper for DefaultSendChunks {
+        fn inner_mut(&mut self) -> &mut BoxedSendStream {
+            &mut self.0
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lone_chunk_nothing_else_holds_is_sent_without_a_copy() {
+        // Arrange
+        let chunk = BytesMut::zeroed(64).freeze();
+        let address = chunk.as_ptr() as usize;
+        let mut inner = MockTransportSendStream::new();
+        inner
+            .expect_send()
+            .once()
+            .withf(move |buffer| buffer.as_ptr() as usize == address)
+            .returning(|_| Ok(()));
+        let mut stream = DefaultSendChunks(Box::new(inner));
+
+        // Act / Assert: the mock accepts only the chunk's own memory
+        stream.send_chunks(&mut [chunk]).await.unwrap();
+    }
 
     #[test]
     fn detects_stop_sending_through_context_layers() {

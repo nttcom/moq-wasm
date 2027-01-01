@@ -49,3 +49,26 @@ impl LiveConnections {
         .await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use futures::FutureExt;
+
+    use super::*;
+    use crate::modules::test_support::within;
+
+    #[tokio::test]
+    async fn wait_idle_ends_only_once_a_tracked_transport_has_ended() {
+        // Arrange
+        let live = Arc::new(LiveConnections::default());
+        let (ended_sender, ended) = watch::channel(false);
+        live.track(ended);
+
+        // Act / Assert: pending while the transport is up
+        assert!(live.wait_idle().now_or_never().is_none());
+
+        // Act / Assert
+        ended_sender.send_replace(true);
+        within(live.wait_idle()).await;
+    }
+}

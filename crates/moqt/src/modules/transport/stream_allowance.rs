@@ -65,6 +65,7 @@ mod tests {
         transport::{
             DEFAULT_MAX_CONCURRENT_BIDI_STREAMS, MAX_CONCURRENT_UNI_STREAMS,
             native::native_connection_creator::NativeConnectionCreator,
+            qmux::in_memory::read_to_end,
             quic::quic_connection_creator::QUICConnectionCreator,
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
         },
@@ -211,6 +212,78 @@ mod tests {
             assert_eq!(
                 (uni.len(), bi.len()),
                 (expected, expected),
+                "{server_kind:?}"
+            );
+        }
+    }
+
+    /// Returns once the client has read what the server wrote now, and with it
+    /// any MAX_STREAMS frame the server queued before.
+    async fn hear_from(server: &BoxedConnection, client: &BoxedConnection) {
+        within(async {
+            let mut sent = server.open_uni().await.unwrap();
+            sent.send(&BytesMut::zeroed(1)).await.unwrap();
+            sent.close().unwrap();
+            let mut received = client.accept_uni().await.unwrap();
+            read_to_end(&mut received).await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_limit_is_raised_when_half_of_the_handshake_allowance_is_accepted_and_not_before() {
+        for server_kind in SERVERS {
+            // Arrange: one stream of each direction short of 64
+            let config = self_signed_server_config("allowance-threshold");
+            let (client, server) = server_kind.connect(&config).await;
+            let taken = server_kind.http3_streams();
+            let _held_uni = hold_uni(&client, &server, 63).await;
+            let _held_bi = hold_bi(&client, &server, 63).await;
+            hear_from(&server, &client).await;
+
+            // Act: open every stream the client has credit for
+            let mut uni = Vec::new();
+            while let Some(stream) = client.open_uni().now_or_never() {
+                uni.push(stream.unwrap());
+            }
+            let mut bi = Vec::new();
+            while let Some(stream) = client.try_open_bi().await.unwrap() {
+                bi.push(stream);
+            }
+
+            // Assert
+            let left = (128 - taken - 63) as usize;
+            assert_eq!((uni.len(), bi.len()), (left, left), "{server_kind:?}");
+
+            // Act: the server accepts the 64th of each
+            uni[0].send(&BytesMut::zeroed(1)).await.unwrap();
+            bi[0].0.send(&BytesMut::zeroed(1)).await.unwrap();
+            let _accepted = within(async {
+                (
+                    server.accept_uni().await.unwrap(),
+                    server.accept_bi().await.unwrap(),
+                )
+            })
+            .await;
+
+            // Assert: both limits are now the configured ones
+            within(async {
+                uni.push(client.open_uni().await.unwrap());
+                bi.push(client.open_bi().await.unwrap());
+            })
+            .await;
+            while let Some(stream) = client.open_uni().now_or_never() {
+                uni.push(stream.unwrap());
+            }
+            while let Some(stream) = client.try_open_bi().await.unwrap() {
+                bi.push(stream);
+            }
+            assert_eq!(
+                (uni.len() + 63, bi.len() + 63),
+                (
+                    (MAX_CONCURRENT_UNI_STREAMS - taken) as usize,
+                    (DEFAULT_MAX_CONCURRENT_BIDI_STREAMS - taken) as usize
+                ),
                 "{server_kind:?}"
             );
         }

@@ -68,6 +68,21 @@ mod tests {
         test_support::{capture_telemetry, connect_transports},
     };
 
+    #[test]
+    fn reports_the_receive_buffer_the_os_granted() {
+        // Arrange: a size below every system's cap
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        SockRef::from(&socket)
+            .set_recv_buffer_size(64 * 1024)
+            .unwrap();
+
+        // Act
+        let granted = granted_receive_buffer(SockRef::from(&socket)).unwrap();
+
+        // Assert
+        assert_eq!(granted, 64 * 1024);
+    }
+
     #[tokio::test]
     async fn both_endpoints_of_a_connection_get_a_larger_receive_buffer_than_the_default() {
         // Arrange

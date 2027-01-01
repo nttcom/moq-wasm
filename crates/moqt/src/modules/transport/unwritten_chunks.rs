@@ -103,6 +103,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_rest_under_16_kib_is_copied_although_it_is_over_a_quarter_of_its_chunk() {
+        // Arrange: a piece of a session's read buffer
+        let read_buffer = Bytes::from(vec![0; 64 * 1024]);
+        let mut chunks = [read_buffer.slice(..20_000)];
+        let mut unwritten = UnwrittenChunks::new(&mut chunks);
+
+        // Act: a write leaves 8 000 bytes
+        drop(unwritten.rest().unwrap()[0].split_to(12_000));
+        unwritten.advance(0);
+
+        // Assert: nothing of the stream's holds the read buffer any more
+        assert!(read_buffer.is_unique());
+    }
+
     const HEAD: &[u8] = b"object head";
 
     #[derive(Clone, Copy, Debug)]

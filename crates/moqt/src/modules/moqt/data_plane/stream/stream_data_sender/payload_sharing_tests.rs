@@ -261,7 +261,7 @@ async fn a_payload_of_1_kib_or_more_is_shared_by_every_stream_and_a_shorter_one_
 #[tokio::test]
 async fn a_payload_piece_is_shared_only_from_16_kib() {
     // Arrange
-    let mut payload = object(0, 2 * SHARED_PIECE_MIN_LEN - 1).payload;
+    let mut payload = object(0, 2 * 16 * 1024 - 1).payload;
     let calls = Calls::default();
     let stream = wire_stream(Version::Draft14, Box::new(ChunkSendStream(calls.clone())));
     let mut sender = StreamDataSender::on_streams(vec![stream])
@@ -272,7 +272,7 @@ async fn a_payload_piece_is_shared_only_from_16_kib() {
         .begin_object(&object(0, 0), payload.len())
         .await
         .unwrap();
-    let shared = payload.split_to(SHARED_PIECE_MIN_LEN);
+    let shared = payload.split_to(16 * 1024);
 
     // Act
     sender.send_payload(&shared).await.unwrap();
