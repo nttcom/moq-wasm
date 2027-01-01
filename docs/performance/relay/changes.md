@@ -2,7 +2,7 @@
 
 This log lists the changes to moq-wasm's relay that were made for performance, and which metric each one moved. [README.md](README.md) has the comparison with other relays, the method, and the limits.
 
-Each step contains all steps above it. Its numbers compare it with the step before it, as medians of 5 runs. "Within noise" means that the lowest-to-highest ranges of the two steps overlap. A hash names the commit that was measured. Merging can change a hash, so search `master` for the subject.
+Each step contains all steps above it. Its numbers compare it with the step before it, as medians of 5 runs. "Within noise" means that the lowest-to-highest ranges of the two steps overlap. A hash names the commit that was measured. The measured commits are in [pull request #3450](https://github.com/nttcom/moq-wasm/pull/3450/commits), because merging can change a hash on `master`.
 
 ## 2027-01-01
 

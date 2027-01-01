@@ -105,7 +105,7 @@ Each file records the host, compiler, revisions, build commands, binary hashes, 
 
 ## Reproduce
 
-You need Linux, Python 3.11 or newer, a Rust toolchain, and a machine with nothing else running. Check out the moq-wasm revision above, then run:
+You need Linux, Python 3.11 or newer, a Rust toolchain, and a machine with nothing else running. Check out the moq-wasm revision above (`git fetch origin pull/3450/head` if `master` lacks it), then run:
 
 ```shell
 python3 tests/relay-bench/bench.py build moq-wasm moq-dev
