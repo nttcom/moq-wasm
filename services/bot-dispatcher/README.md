@@ -99,7 +99,7 @@ Content-Type: application/json
 }
 ```
 
-While a bot's latest heartbeat reports a type-specific JSON object as `output`, `GET` responses include `"output"` (absent otherwise, so `201` never has it); a bot that wants it shown sends it with every heartbeat. For example, a running recorder returns `"output": {"recording_id": "1795007144545-a1b2c3"}`.
+While a bot's latest heartbeat reports a type-specific JSON object as `output`, `GET` responses include `"output"` (absent otherwise, so a `201` has it only when the launcher failed after the bot reported); a bot that wants it shown sends it with every heartbeat. For example, a running recorder returns `"output": {"recording_id": "1795007144545-a1b2c3"}`.
 
 | Status | `error` | Meaning |
 | --- | --- | --- |
@@ -115,7 +115,7 @@ While a bot's latest heartbeat reports a type-specific JSON object as `output`, 
 | `410` | `ended` | `/token` or `/heartbeat` for a bot that has ended; `/token` also once a bot that has reported was asked to stop or reached its longest run (it still reports `finished` to free its room) |
 | `409` | `conflict` | A bot of this type is already active in the room |
 | `503` | `full` | This type's `max_running` limit, or the caller's app's `max_running_per_app` limit, is reached |
-| `500` | `internal_error` | Launch or store failure (query `GET /bots/{type}?namespace_prefix=` before retrying; only a launcher error attempts to mark the bot `failed`) |
+| `500` | `internal_error` | Launch or store failure (query `GET /bots/{type}?namespace_prefix=` before retrying; only a launcher error before the bot called in attempts to mark it `failed`; after it called in, the launch answers `201`) |
 | `503` | `vts_unavailable` | VTS unreachable; retry |
 
 ## Bot states

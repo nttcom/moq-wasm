@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use auth_token::{is_within, key_digest, key_matches, random_hex};
 use futures_util::{StreamExt, TryStreamExt, stream};
 use google_cloud::IdTokenVerifier;
@@ -153,17 +153,44 @@ impl Bots {
         self.reserve(kind, &record, holder, now_ms).await?;
         let args = self.bot_args(kind, &record, request);
         let env = vec![(key_env.to_string(), key)];
-        if let Err(error) = kind.launcher.launch(&record.id, args, env).await {
-            let failed = BotRecord {
-                state: BotState::Failed,
-                error: Some(format!("cannot launch the bot: {error:#}")),
-                ..record
-            };
-            self.store.write(&failed).await?;
-            self.store.remove_active(&failed).await?;
-            return Err(StartError::Internal(error));
-        }
+        let record = match kind.launcher.launch(&record.id, args, env).await {
+            Ok(()) => record,
+            Err(error) => self.after_failed_launch(record, error).await?,
+        };
         Ok(self.view(&record, now_ms).await?)
+    }
+
+    /// A launcher can fail after it created its job. Cancels the start, so that
+    /// such a job is never admitted, and fails `record`; a job that was admitted
+    /// first is running and keeps the room, and its current record is returned.
+    async fn after_failed_launch(
+        &self,
+        record: BotRecord,
+        error: anyhow::Error,
+    ) -> Result<BotRecord, StartError> {
+        let outcome = self
+            .store
+            .settle_start(&record.id, StartOutcome::Cancelled)
+            .await
+            .with_context(|| format!("cannot cancel the start of a failed launch: {error:#}"))?;
+        if outcome == StartOutcome::Admitted {
+            tracing::warn!(
+                bot_id = %record.id,
+                bot_type = %record.bot_type,
+                app_id = %record.app_id,
+                error = format!("{error:#}"),
+                "bot launcher failed after the bot was admitted"
+            );
+            return Ok(self.store.read(&record.id).await?.unwrap_or(record));
+        }
+        let failed = BotRecord {
+            state: BotState::Failed,
+            error: Some(format!("cannot launch the bot: {error:#}")),
+            ..record
+        };
+        self.store.write(&failed).await?;
+        self.store.remove_active(&failed).await?;
+        Err(StartError::Internal(error))
     }
 
     /// Writes `record`, gives it the room and counts it as running, unless its
@@ -525,7 +552,9 @@ mod tests {
     use super::*;
     use crate::{
         store::BotAuth,
-        test_support::{TestBots, TestIdTokens, parse_types, test_bots, test_bots_with_id_tokens},
+        test_support::{
+            TestBots, TestIdTokens, give_bot_key, parse_types, test_bots, test_bots_with_id_tokens,
+        },
     };
 
     const NOW: u64 = 1_800_000_000_000;
@@ -625,6 +654,85 @@ mod tests {
         // Assert
         assert!(matches!(same_room, Err(StartError::Conflict)));
         assert!(matches!(third, Err(StartError::Full)));
+    }
+
+    /// Bots of one `broken` type, whose launcher always fails, over a store
+    /// whose writes take a second.
+    fn bots_with_a_failing_launcher() -> TestBots {
+        let mut test = test_bots();
+        test.bots.types = parse_types(
+            r#"{"broken": {"launcher": {"kind": "local", "program": "/no/such/bot"},
+                           "grace_seconds": 30, "max_seconds": 60, "max_running": 2}}"#,
+        )
+        .unwrap();
+        let store = throttled_store(ThrottleConfig {
+            wait_put_per_call: Duration::from_secs(1),
+            ..ThrottleConfig::default()
+        });
+        test.store = store.clone();
+        test.bots.store = store;
+        test
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_bot_admitted_while_its_launch_fails_keeps_the_room() {
+        // Arrange: the job takes its token before the launcher reports its failure
+        let test = bots_with_a_failing_launcher();
+        let request = launch("app/a");
+        let job = async {
+            let id = loop {
+                if let Some(id) = test.store.record_ids().await.unwrap().pop() {
+                    break id;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            };
+            give_bot_key(&test.store, &id, KEY).await;
+            test.bots
+                .token("broken", &id, Some(KEY), None, NOW)
+                .await
+                .unwrap()
+        };
+
+        // Act
+        let (started, token) = tokio::join!(test.bots.start("app", "broken", &request, NOW), job);
+        let second = test.bots.start("app", "broken", &request, NOW).await;
+
+        // Assert
+        assert!(token.is_some());
+        assert_eq!(started.unwrap().state, BotState::Starting);
+        assert!(matches!(second, Err(StartError::Conflict)), "{second:?}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_launch_cancels_the_start_and_frees_the_room() {
+        // Arrange
+        let test = bots_with_a_failing_launcher();
+
+        // Act
+        let started = test
+            .bots
+            .start("app", "broken", &launch("app/a"), NOW)
+            .await;
+
+        // Assert: a job the launcher did create is never admitted
+        assert!(matches!(started, Err(StartError::Internal(_))));
+        let id = test.store.record_ids().await.unwrap().pop().unwrap();
+        let record = test.store.read(&id).await.unwrap().unwrap();
+        assert_eq!(record.state, BotState::Failed);
+        assert_eq!(
+            test.store
+                .settle_start(&id, StartOutcome::Admitted)
+                .await
+                .unwrap(),
+            StartOutcome::Cancelled
+        );
+        assert!(
+            test.store
+                .active_ids("broken", None)
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
