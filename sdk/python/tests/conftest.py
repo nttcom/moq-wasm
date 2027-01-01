@@ -15,6 +15,7 @@ import pytest
 from moq_wasm import _native, _token
 from moq_wasm.media import _remote_broadcast
 
+from tests.fake_native import FakeRelay, open_session
 from tests.virtual_time import VirtualTimeLoop
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -98,6 +99,23 @@ async def virtual_clock(monkeypatch) -> VirtualTimeLoop:
     assert isinstance(loop, VirtualTimeLoop)
     monkeypatch.setattr(_token, "unix_time", loop.unix_time)
     return loop
+
+
+@pytest.fixture
+def relay() -> FakeRelay:
+    return FakeRelay()
+
+
+@pytest.fixture
+async def session(relay):
+    session = await open_session(relay)
+    yield session
+    await session.close()
+
+
+@pytest.fixture
+def native(relay, session):
+    return relay.sessions[0]
 
 
 @pytest.fixture

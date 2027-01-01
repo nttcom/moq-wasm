@@ -91,11 +91,7 @@ def test_init_data_resolves_a_tracks_init_ref_in_the_catalogs_init_data_list():
     assert [catalog.init_data(track) for track in catalog.tracks] == [bytes([0x11, 0x88]), None, None]
 
 
-async def test_a_broadcast_registers_its_tracks_before_it_publishes_and_withdraws_them_on_exit():
-    # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-
+async def test_a_broadcast_registers_its_tracks_before_it_publishes_and_withdraws_them_on_exit(session, native):
     # Act
     async with create_broadcast(session, BOT) as bot:
         bot.publish_track("status")
@@ -103,7 +99,7 @@ async def test_a_broadcast_registers_its_tracks_before_it_publishes_and_withdraw
         await bot.published()
 
     # Assert
-    assert relay.sessions[0].calls == [
+    assert native.calls == [
         ("publish_track", "status"),
         ("publish_track", "transcript"),
         ("announce", BOT),
@@ -111,13 +107,10 @@ async def test_a_broadcast_registers_its_tracks_before_it_publishes_and_withdraw
         ("end_track", "status"),
         ("end_track", "transcript"),
     ]
-    await session.close()
 
 
-async def test_changing_the_list_a_broadcast_was_given_does_not_change_what_leaving_withdraws():
+async def test_changing_the_list_a_broadcast_was_given_does_not_change_what_leaving_withdraws(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     namespace = list(BOT)
     bot = create_broadcast(session, namespace)
     await bot.__aenter__()
@@ -129,17 +122,13 @@ async def test_changing_the_list_a_broadcast_was_given_does_not_change_what_leav
     await bot.__aexit__(None, None, None)
 
     # Assert
-    assert relay.sessions[0].calls[-2] == ("unannounce", BOT)
-    assert relay.sessions[0].ended == [(BOT, "status")]
+    assert native.calls[-2] == ("unannounce", BOT)
+    assert native.ended == [(BOT, "status")]
     await session.announce(BOT)
-    await session.close()
 
 
-async def test_changing_the_namespace_a_handle_returns_does_not_change_what_it_withdraws():
+async def test_changing_the_namespace_a_handle_returns_does_not_change_what_it_withdraws(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     announcement = await session.announce(ROOM)
     writer = await session.publish_track(ROOM, "chat")
     bot = create_broadcast(session, BOT)
@@ -158,13 +147,10 @@ async def test_changing_the_namespace_a_handle_returns_does_not_change_what_it_w
     assert native.calls[-3:] == [("unannounce", ROOM), ("end_track", "chat"), ("unannounce", BOT)]
     assert native.ended == [(ROOM, "chat")]
     assert (announcement.namespace, writer.namespace, bot.namespace) == (ROOM, ROOM, BOT)
-    await session.close()
 
 
-async def test_a_writer_kept_past_its_broadcast_cannot_write_into_the_next_one():
+async def test_a_writer_kept_past_its_broadcast_cannot_write_into_the_next_one(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     async with create_broadcast(session, BOT) as first:
         old_writer = first.publish_track("status")
         await first.published()
@@ -174,17 +160,14 @@ async def test_a_writer_kept_past_its_broadcast_cannot_write_into_the_next_one()
     with pytest.raises(RuntimeError, match="closed"):
         await old_writer.write(b"stale")
     await first._publishing.result().close()
-    assert ("unannounce", BOT) not in relay.sessions[0].calls[-1:]
+    assert ("unannounce", BOT) not in native.calls[-1:]
     await old_announcement.close()
-    assert relay.sessions[0].calls[-1] == ("unannounce", BOT)
-    await session.close()
+    assert native.calls[-1] == ("unannounce", BOT)
 
 
 @pytest.mark.parametrize("add", ["publish_track", "event_timeline", "add_media_source"])
-async def test_nothing_can_be_added_to_a_broadcast_once_it_was_left(add):
+async def test_nothing_can_be_added_to_a_broadcast_once_it_was_left(add, session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     async with create_broadcast(session, BOT) as bot:
         await bot.published()
 
@@ -194,14 +177,11 @@ async def test_nothing_can_be_added_to_a_broadcast_once_it_was_left(add):
             bot.add_media_source(label="bot")
         else:
             getattr(bot, add)("late")
-    assert ("publish_track", "late") not in relay.sessions[0].calls
-    await session.close()
+    assert ("publish_track", "late") not in native.calls
 
 
-async def test_a_broadcast_keeps_no_writer_whose_close_finished():
+async def test_a_broadcast_keeps_no_writer_whose_close_finished(session):
     # Arrange: a long-lived broadcast replaces a track again and again
-    relay = FakeRelay()
-    session = await open_session(relay)
     async with create_broadcast(session, BOT) as bot:
         await bot.published()
         kept = bot.publish_track("kept")
@@ -214,20 +194,17 @@ async def test_a_broadcast_keeps_no_writer_whose_close_finished():
 
         # Assert
         assert bot._writers == [kept]
-    await session.close()
 
 
-async def test_a_broadcast_keeps_no_writer_whose_late_registration_was_refused():
+async def test_a_broadcast_keeps_no_writer_whose_late_registration_was_refused(session, native):
     # Arrange: the relay refuses every late registration
-    relay = FakeRelay()
-    session = await open_session(relay)
     async with create_broadcast(session, BOT) as bot:
         await bot.published()
 
         async def refuse(namespace, name, **options):
             raise RuntimeError("PUBLISH refused")
 
-        relay.sessions[0].publish_track = refuse
+        native.publish_track = refuse
 
         # Act
         for attempt in range(24):
@@ -238,13 +215,10 @@ async def test_a_broadcast_keeps_no_writer_whose_late_registration_was_refused()
 
         # Assert
         assert bot._writers == []
-    await session.close()
 
 
-async def test_a_track_closed_while_its_late_registration_is_refused_closes_and_is_forgotten():
+async def test_a_track_closed_while_its_late_registration_is_refused_closes_and_is_forgotten(session, native):
     # Arrange: the relay refuses the late registration once the track's close started
-    relay = FakeRelay()
-    session = await open_session(relay)
     started = asyncio.Event()
     gate = asyncio.Event()
 
@@ -255,7 +229,7 @@ async def test_a_track_closed_while_its_late_registration_is_refused_closes_and_
 
     async with create_broadcast(session, BOT) as bot:
         await bot.published()
-        relay.sessions[0].publish_track = refuse
+        native.publish_track = refuse
         late = bot.publish_track("late")
         await within(started.wait())
         closing = asyncio.create_task(late.close())
@@ -267,13 +241,10 @@ async def test_a_track_closed_while_its_late_registration_is_refused_closes_and_
 
         # Assert
         assert bot._writers == []
-    await session.close()
 
 
-async def test_a_broadcast_not_entered_keeps_no_writer_whose_close_finished():
+async def test_a_broadcast_not_entered_keeps_no_writer_whose_close_finished(session):
     # Arrange: a broadcast the app holds without entering it
-    relay = FakeRelay()
-    session = await open_session(relay)
     broadcast = create_broadcast(session, BOT)
 
     # Act: a track is declared on it and closed again and again
@@ -282,13 +253,10 @@ async def test_a_broadcast_not_entered_keeps_no_writer_whose_close_finished():
 
     # Assert
     assert (broadcast._pending, broadcast._writers) == ([], [])
-    await session.close()
 
 
-async def test_a_broadcast_left_at_once_keeps_none_of_the_tracks_it_had_not_registered():
+async def test_a_broadcast_left_at_once_keeps_none_of_the_tracks_it_had_not_registered(session):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     broadcast = create_broadcast(session, BOT)
 
     # Act: the block exits before the batch registration started
@@ -299,14 +267,10 @@ async def test_a_broadcast_left_at_once_keeps_none_of_the_tracks_it_had_not_regi
     with pytest.raises(RuntimeError, match="not registered"):
         await within(status.registered())
     assert (broadcast._pending, broadcast._writers) == ([], [])
-    await session.close()
 
 
-async def test_leaving_closes_every_track_even_when_withdrawing_the_namespace_fails():
+async def test_leaving_closes_every_track_even_when_withdrawing_the_namespace_fails(session, native):
     # Arrange: the PUBLISH_NAMESPACE_DONE fails
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
 
     async def refuse(namespace):
         raise RuntimeError("PUBLISH_NAMESPACE_DONE failed")
@@ -326,14 +290,10 @@ async def test_leaving_closes_every_track_even_when_withdrawing_the_namespace_fa
     assert native.calls[-2:] == [("end_track", "status"), ("end_track", "transcript")]
     with pytest.raises(RuntimeError, match="closed"):
         await status.write(b"stale")
-    await session.close()
 
 
-async def test_a_refused_registration_of_the_batch_settles_the_tracks_after_it():
+async def test_a_refused_registration_of_the_batch_settles_the_tracks_after_it(session, native):
     # Arrange: the relay refuses the second track of the batch
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     refused = RuntimeError("PUBLISH refused")
     registering = native.publish_track
 
@@ -357,7 +317,6 @@ async def test_a_refused_registration_of_the_batch_settles_the_tracks_after_it()
             await within(chat.registered())
         with pytest.raises(RuntimeError, match="PUBLISH refused"):
             await within(bot.publish_track("late").registered())
-    await session.close()
 
 
 def refuse_announce(relay: FakeRelay) -> None:
@@ -367,10 +326,8 @@ def refuse_announce(relay: FakeRelay) -> None:
     relay.sessions[0].announce = refuse
 
 
-async def test_a_track_registered_before_a_refused_namespace_raises_the_refusal_from_its_writes():
+async def test_a_track_registered_before_a_refused_namespace_raises_the_refusal_from_its_writes(relay, session):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     refuse_announce(relay)
     async with create_broadcast(session, BOT) as bot:
         status = bot.publish_track("status")
@@ -381,13 +338,10 @@ async def test_a_track_registered_before_a_refused_namespace_raises_the_refusal_
         with pytest.raises(RuntimeError, match="PUBLISH_NAMESPACE refused"):
             await within(status.write(b"ready", new_group=True))
     assert relay.sessions[0].writers["status"].objects == []
-    await session.close()
 
 
-async def test_leaving_a_refused_broadcast_whose_refusal_was_never_raised_raises_it():
+async def test_leaving_a_refused_broadcast_whose_refusal_was_never_raised_raises_it(relay, session):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     refuse_announce(relay)
 
     # Act / Assert: the block exits normally once the relay refused the namespace, so leaving it
@@ -396,15 +350,11 @@ async def test_leaving_a_refused_broadcast_whose_refusal_was_never_raised_raises
         async with create_broadcast(session, BOT) as bot:
             bot.publish_track("status")
             await within(until(lambda: bot._failure is not None))
-    await session.close()
 
 
 @pytest.mark.parametrize("request_kind", ["keyframe_request", "demand_change"])
-async def test_a_refused_media_announce_settles_the_media_sources_waits(request_kind):
+async def test_a_refused_media_announce_settles_the_media_sources_waits(request_kind, session, native):
     # Arrange: the relay refuses the media broadcast's PUBLISH_NAMESPACE
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     building = native.media_broadcast
 
     def refusing_broadcast(namespace):
@@ -428,18 +378,14 @@ async def test_a_refused_media_announce_settles_the_media_sources_waits(request_
         # Assert
         with pytest.raises(RuntimeError, match="PUBLISH_NAMESPACE refused"):
             await within(waiting)
-    await session.close()
 
 
-async def test_a_track_added_after_publishing_reports_why_it_was_not_registered():
+async def test_a_track_added_after_publishing_reports_why_it_was_not_registered(session, native):
     # Arrange: the relay refuses the late track's registration
-    relay = FakeRelay()
-    session = await open_session(relay)
     refused = RuntimeError("PUBLISH refused")
 
     async with create_broadcast(session, BOT) as bot:
         await bot.published()
-        native = relay.sessions[0]
 
         async def refuse(namespace, name, **options):
             raise refused
@@ -452,20 +398,17 @@ async def test_a_track_added_after_publishing_reports_why_it_was_not_registered(
         # Assert
         with pytest.raises(RuntimeError, match="PUBLISH refused"):
             await within(late.registered())
-    await session.close()
 
 
-async def test_writes_to_a_track_whose_late_registration_was_refused_raise_the_refusal():
+async def test_writes_to_a_track_whose_late_registration_was_refused_raise_the_refusal(session, native):
     # Arrange: the relay refuses the late track's registration
-    relay = FakeRelay()
-    session = await open_session(relay)
     async with create_broadcast(session, BOT) as bot:
         await bot.published()
 
         async def refuse(namespace, name, **options):
             raise RuntimeError("PUBLISH refused")
 
-        relay.sessions[0].publish_track = refuse
+        native.publish_track = refuse
         late = bot.publish_track("late")
         with pytest.raises(RuntimeError, match="PUBLISH refused"):
             await within(late.registered())
@@ -475,14 +418,10 @@ async def test_writes_to_a_track_whose_late_registration_was_refused_raise_the_r
             await within(late.write(b"status", new_group=True))
         with pytest.raises(RuntimeError, match="PUBLISH refused"):
             await within(late.write_group(b"status"))
-    await session.close()
 
 
-async def test_a_track_closed_while_it_is_being_registered_ends_once_registered():
+async def test_a_track_closed_while_it_is_being_registered_ends_once_registered(session, native):
     # Arrange: the late track's registration waits on a gate
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     async with create_broadcast(session, BOT) as bot:
         await bot.published()
         gate = asyncio.Event()
@@ -506,14 +445,12 @@ async def test_a_track_closed_while_it_is_being_registered_ends_once_registered(
         with pytest.raises(RuntimeError, match="closed"):
             await within(late.registered())
         assert native.calls[-2:] == [("publish_track", "late"), ("end_track", "late")]
-    await session.close()
 
 
-async def test_leaving_while_a_late_track_is_being_registered_fails_its_observers_without_cancelling_them():
+async def test_leaving_while_a_late_track_is_being_registered_fails_its_observers_without_cancelling_them(
+    session, native,
+):
     # Arrange: the late track's registration waits for the relay, and another task waits for it
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     started = asyncio.Event()
     gate = asyncio.Event()
     registering = native.publish_track
@@ -538,14 +475,10 @@ async def test_leaving_while_a_late_track_is_being_registered_fails_its_observer
         await within(waiting)
     with pytest.raises(RuntimeError, match="not registered"):
         await within(late.write(b"status"))
-    await session.close()
 
 
-async def test_a_track_added_while_the_namespace_is_being_published_is_registered():
+async def test_a_track_added_while_the_namespace_is_being_published_is_registered(session, native):
     # Arrange: the relay has not answered the PUBLISH_NAMESPACE yet
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.announce_gate = asyncio.Event()
     async with create_broadcast(session, BOT) as bot:
         bot.publish_track("status")
@@ -560,14 +493,10 @@ async def test_a_track_added_while_the_namespace_is_being_published_is_registere
 
     # Assert
     assert ("publish_track", "late") in native.calls
-    await session.close()
 
 
-async def test_leaving_before_the_relay_answered_the_namespace_withdraws_it_once_answered():
+async def test_leaving_before_the_relay_answered_the_namespace_withdraws_it_once_answered(session, native):
     # Arrange: the relay has not answered the PUBLISH_NAMESPACE yet
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.announce_gate = asyncio.Event()
     bot = create_broadcast(session, BOT)
     await bot.__aenter__()
@@ -582,14 +511,10 @@ async def test_leaving_before_the_relay_answered_the_namespace_withdraws_it_once
 
     # Assert
     assert native.calls[-1] == ("unannounce", BOT)
-    await session.close()
 
 
-async def test_a_namespace_is_published_again_only_once_its_broadcast_finished_leaving():
+async def test_a_namespace_is_published_again_only_once_its_broadcast_finished_leaving(session, native):
     # Arrange: leaving the first broadcast waits while it ends its tracks
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     gate = asyncio.Event()
     ending = native.end_track
 
@@ -615,14 +540,10 @@ async def test_a_namespace_is_published_again_only_once_its_broadcast_finished_l
     await within(leaving)
     async with create_broadcast(session, BOT) as second:
         await within(second.published())
-    await session.close()
 
 
-async def test_a_cancelled_leave_keeps_the_namespace_until_its_withdrawal_finished():
+async def test_a_cancelled_leave_keeps_the_namespace_until_its_withdrawal_finished(session, native):
     # Arrange: leaving the first broadcast waits while it ends its track
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     gate = asyncio.Event()
     ending_started = asyncio.Event()
     ending = native.end_track
@@ -653,13 +574,10 @@ async def test_a_cancelled_leave_keeps_the_namespace_until_its_withdrawal_finish
     assert native.ended == [(BOT, "status")]
     async with create_broadcast(session, BOT) as second:
         await within(second.published())
-    await session.close()
 
 
-async def test_a_broadcast_that_was_left_cannot_be_entered_again():
+async def test_a_broadcast_that_was_left_cannot_be_entered_again(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     bot = create_broadcast(session, BOT)
     async with bot:
         bot.publish_track("status")
@@ -668,14 +586,11 @@ async def test_a_broadcast_that_was_left_cannot_be_entered_again():
     # Act / Assert
     with pytest.raises(RuntimeError, match="entered before"):
         await bot.__aenter__()
-    assert relay.sessions[0].calls.count(("announce", BOT)) == 1
-    await session.close()
+    assert native.calls.count(("announce", BOT)) == 1
 
 
-async def test_a_track_declared_on_a_broadcast_that_could_not_be_entered_stays_free_for_the_session():
+async def test_a_track_declared_on_a_broadcast_that_could_not_be_entered_stays_free_for_the_session(session, native):
     # Arrange: an announcement of the session publishes the namespace
-    relay = FakeRelay()
-    session = await open_session(relay)
     await session.announce(BOT)
     bot = create_broadcast(session, BOT)
     bot.publish_track("status")
@@ -686,15 +601,12 @@ async def test_a_track_declared_on_a_broadcast_that_could_not_be_entered_stays_f
     writer = await within(session.publish_track(BOT, "status"))
 
     # Assert
-    assert relay.sessions[0].calls[-1] == ("publish_track", "status")
+    assert native.calls[-1] == ("publish_track", "status")
     await writer.close()
-    await session.close()
 
 
-async def test_the_session_keeps_no_broadcast_that_could_not_be_entered():
+async def test_the_session_keeps_no_broadcast_that_could_not_be_entered(session):
     # Arrange: an announcement of the session publishes the namespace
-    relay = FakeRelay()
-    session = await open_session(relay)
     await session.announce(BOT)
     refused = []
     for _ in range(3):
@@ -711,7 +623,6 @@ async def test_the_session_keeps_no_broadcast_that_could_not_be_entered():
 
     # Assert
     assert [ref() for ref in refused] == [None] * 3
-    await session.close()
 
 
 async def test_the_handles_of_a_broadcast_that_could_not_be_entered_end_with_the_session():
@@ -741,10 +652,10 @@ async def test_the_handles_of_a_broadcast_that_could_not_be_entered_end_with_the
         await within(status.write(b"late"))
 
 
-async def test_entering_a_broadcast_with_a_track_another_writer_publishes_is_refused_and_frees_its_namespace():
+async def test_entering_a_broadcast_with_a_track_another_writer_publishes_is_refused_and_frees_its_namespace(
+    session, native,
+):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     await session.publish_track(BOT, "status")
     bot = create_broadcast(session, BOT)
     bot.publish_track("status")
@@ -754,15 +665,12 @@ async def test_entering_a_broadcast_with_a_track_another_writer_publishes_is_ref
         await bot.__aenter__()
 
     # Assert: nothing was published, and the namespace may be published
-    assert ("announce", BOT) not in relay.sessions[0].calls
+    assert ("announce", BOT) not in native.calls
     await within(session.announce(BOT))
-    await session.close()
 
 
-async def test_an_event_timeline_opens_one_group_with_no_record_and_adds_one_object_per_record():
+async def test_an_event_timeline_opens_one_group_with_no_record_and_adds_one_object_per_record(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     async with create_broadcast(session, BOT) as bot:
         timeline = bot.event_timeline("verdicts")
         await bot.published()
@@ -771,15 +679,12 @@ async def test_an_event_timeline_opens_one_group_with_no_record_and_adds_one_obj
         await timeline.append({"L": [0, 0], "data": "ok"})
 
     # Assert
-    assert relay.sessions[0].writers["verdicts"].objects == [(b"[]", True), (b'[{"L":[0,0],"data":"ok"}]', False)]
-    await session.close()
+    assert native.writers["verdicts"].objects == [(b"[]", True), (b'[{"L":[0,0],"data":"ok"}]', False)]
 
 
 @pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
-async def test_a_record_json_cannot_carry_raises_value_error_without_being_written(value):
+async def test_a_record_json_cannot_carry_raises_value_error_without_being_written(value, session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     async with create_broadcast(session, BOT) as bot:
         timeline = bot.event_timeline("verdicts")
         await bot.published()
@@ -790,14 +695,11 @@ async def test_a_record_json_cannot_carry_raises_value_error_without_being_writt
         await within(timeline.append({"T": 2, "data": "ok"}))
 
     # Assert
-    assert relay.sessions[0].writers["verdicts"].objects == [(b"[]", True), (b'[{"T":2,"data":"ok"}]', False)]
-    await session.close()
+    assert native.writers["verdicts"].objects == [(b"[]", True), (b'[{"T":2,"data":"ok"}]', False)]
 
 
-async def test_a_record_appended_as_its_timeline_is_added_to_a_published_broadcast_follows_the_opening():
+async def test_a_record_appended_as_its_timeline_is_added_to_a_published_broadcast_follows_the_opening(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     async with create_broadcast(session, BOT) as bot:
         await bot.published()
         timeline = bot.event_timeline("verdicts")
@@ -806,31 +708,27 @@ async def test_a_record_appended_as_its_timeline_is_added_to_a_published_broadca
         await within(timeline.append({"L": [0, 0], "data": "ok"}))
 
     # Assert
-    assert relay.sessions[0].writers["verdicts"].objects == [(b"[]", True), (b'[{"L":[0,0],"data":"ok"}]', False)]
-    await session.close()
+    assert native.writers["verdicts"].objects == [(b"[]", True), (b'[{"L":[0,0],"data":"ok"}]', False)]
 
 
-async def test_an_event_timeline_on_a_registered_writer_opens_before_its_first_record():
+async def test_an_event_timeline_on_a_registered_writer_opens_before_its_first_record(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     writer = await within(session.publish_track(BOT, "verdicts"))
 
     # Act
     EventTimeline(writer)
-    await within(until(lambda: relay.sessions[0].writers["verdicts"].objects))
+    await within(until(lambda: native.writers["verdicts"].objects))
 
     # Assert
-    assert relay.sessions[0].writers["verdicts"].objects == [(b"[]", True)]
-    await session.close()
+    assert native.writers["verdicts"].objects == [(b"[]", True)]
 
 
-async def test_an_event_timeline_whose_opening_fails_on_a_registered_writer_closes_the_writer_with_the_failure():
+async def test_an_event_timeline_whose_opening_fails_on_a_registered_writer_closes_the_writer_with_the_failure(
+    session, native,
+):
     # Arrange: the native writer refuses every write
-    relay = FakeRelay()
-    session = await open_session(relay)
     refused = RuntimeError("write refused")
-    relay.sessions[0].writers.setdefault("verdicts", FakeWriter()).failure = refused
+    native.writers.setdefault("verdicts", FakeWriter()).failure = refused
     writer = await within(session.publish_track(BOT, "verdicts"))
 
     # Act
@@ -840,17 +738,13 @@ async def test_an_event_timeline_whose_opening_fails_on_a_registered_writer_clos
     # Assert
     with pytest.raises(RuntimeError, match="write refused"):
         await within(writer.write(b"late"))
-    await session.close()
 
 
-async def test_append_raises_what_failed_the_opening_write():
+async def test_append_raises_what_failed_the_opening_write(session, native):
     # Arrange: the native writer refuses every write
-    relay = FakeRelay()
-    session = await open_session(relay)
     refused = RuntimeError("write refused")
     async with create_broadcast(session, BOT) as bot:
         await bot.published()
-        native = relay.sessions[0]
         writer = native.writers.setdefault("verdicts", FakeWriter())
         writer.failure = refused
         timeline = bot.event_timeline("verdicts")
@@ -858,14 +752,11 @@ async def test_append_raises_what_failed_the_opening_write():
         # Act / Assert
         with pytest.raises(RuntimeError, match="write refused"):
             await within(timeline.append({"L": [0, 0], "data": "ok"}))
-    await session.close()
 
 
-async def test_a_timeline_left_while_its_opening_write_is_sent_is_closed_with_its_broadcast():
+async def test_a_timeline_left_while_its_opening_write_is_sent_is_closed_with_its_broadcast(session, native):
     # Arrange: the timeline's opening write is under way as the broadcast is left
-    relay = FakeRelay()
-    session = await open_session(relay)
-    writer = relay.sessions[0].writers.setdefault("verdicts", FakeWriter())
+    writer = native.writers.setdefault("verdicts", FakeWriter())
     writer.send_gate = asyncio.Event()
     bot = create_broadcast(session, BOT)
     await bot.__aenter__()
@@ -885,13 +776,10 @@ async def test_a_timeline_left_while_its_opening_write_is_sent_is_closed_with_it
         await within(timeline.append({"L": [0, 0], "data": "late"}))
     assert writer.objects == [(b"[]", True)]
     await within(session.publish_track(BOT, "verdicts"))
-    await session.close()
 
 
-async def test_watch_broadcasts_runs_a_handler_per_broadcast_until_it_is_withdrawn():
+async def test_watch_broadcasts_runs_a_handler_per_broadcast_until_it_is_withdrawn(session, native):
     # Arrange: the session's own broadcast and one the filter refuses are skipped
-    relay = FakeRelay()
-    session = await open_session(relay)
     await session.announce(BOT)
     started: list[list[str]] = []
     cancelled: list[list[str]] = []
@@ -906,7 +794,6 @@ async def test_watch_broadcasts_runs_a_handler_per_broadcast_until_it_is_withdra
 
     watching = asyncio.create_task(watch_broadcasts(session, ROOM, handler, filter=lambda namespace: len(namespace) == 3))
     await asyncio.sleep(0)
-    native = relay.sessions[0]
 
     # Act
     for namespace in (BOT, [*ROOM, "bots", "other"], [*ROOM, "alice"]):
@@ -919,14 +806,10 @@ async def test_watch_broadcasts_runs_a_handler_per_broadcast_until_it_is_withdra
     assert (started, cancelled) == ([[*ROOM, "alice"]], [[*ROOM, "alice"]])
     watching.cancel()
     await asyncio.gather(watching, return_exceptions=True)
-    await session.close()
 
 
-async def test_watch_broadcasts_skips_a_namespace_this_session_is_still_publishing():
+async def test_watch_broadcasts_skips_a_namespace_this_session_is_still_publishing(session, native):
     # Arrange: the relay forwards the broadcast's namespace before it answered its PUBLISH_NAMESPACE
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.announce_gate = asyncio.Event()
     handled: list[list[str]] = []
 
@@ -950,13 +833,10 @@ async def test_watch_broadcasts_skips_a_namespace_this_session_is_still_publishi
     await asyncio.gather(watching, return_exceptions=True)
     native.announce_gate.set()
     await bot.__aexit__(None, None, None)
-    await session.close()
 
 
-async def test_a_republished_broadcasts_handler_starts_after_the_previous_one_finished():
+async def test_a_republished_broadcasts_handler_starts_after_the_previous_one_finished(session, native):
     # Arrange: the handler's teardown takes a while
-    relay = FakeRelay()
-    session = await open_session(relay)
     steps: list[str] = []
 
     async def handler(broadcast: RemoteBroadcast) -> None:
@@ -968,7 +848,6 @@ async def test_a_republished_broadcasts_handler_starts_after_the_previous_one_fi
             steps.append("end")
 
     watching = asyncio.create_task(watch_broadcasts(session, ROOM, handler))
-    native = relay.sessions[0]
     native.publish([*ROOM, "alice"])
     await asyncio.sleep(0.01)
 
@@ -981,13 +860,10 @@ async def test_a_republished_broadcasts_handler_starts_after_the_previous_one_fi
     assert steps == ["start", "end", "start"]
     watching.cancel()
     await asyncio.gather(watching, return_exceptions=True)
-    await session.close()
 
 
-async def test_a_handlers_teardown_survives_its_successor_leaving_and_the_watch_waits_for_it():
+async def test_a_handlers_teardown_survives_its_successor_leaving_and_the_watch_waits_for_it(session, native):
     # Arrange: alice leaves while her handler is set up, and her next handler waits for its teardown
-    relay = FakeRelay()
-    session = await open_session(relay)
     steps: list[str] = []
 
     async def handler(broadcast: RemoteBroadcast) -> None:
@@ -999,7 +875,6 @@ async def test_a_handlers_teardown_survives_its_successor_leaving_and_the_watch_
             steps.append("end")
 
     watching = asyncio.create_task(watch_broadcasts(session, ROOM, handler))
-    native = relay.sessions[0]
     native.publish([*ROOM, "alice"])
     await asyncio.sleep(0.01)
     native.publish([*ROOM, "alice"], active=False)
@@ -1014,13 +889,11 @@ async def test_a_handlers_teardown_survives_its_successor_leaving_and_the_watch_
 
     # Assert: the first handler's teardown ran to its end before the watch returned
     assert steps == ["start", "end"]
-    await session.close()
 
 
-async def test_a_cancelled_watch_returns_once_its_handlers_finished(virtual_clock):
+@pytest.mark.usefixtures("virtual_clock")
+async def test_a_cancelled_watch_returns_once_its_handlers_finished(session, native):
     # Arrange: the handler's teardown takes a while
-    relay = FakeRelay()
-    session = await open_session(relay)
     steps: list[str] = []
 
     async def handler(broadcast: RemoteBroadcast) -> None:
@@ -1031,7 +904,7 @@ async def test_a_cancelled_watch_returns_once_its_handlers_finished(virtual_cloc
             steps.append("end")
 
     watching = asyncio.create_task(watch_broadcasts(session, ROOM, handler))
-    relay.sessions[0].publish([*ROOM, "alice"])
+    native.publish([*ROOM, "alice"])
     await asyncio.sleep(0.01)
 
     # Act
@@ -1040,32 +913,21 @@ async def test_a_cancelled_watch_returns_once_its_handlers_finished(virtual_cloc
 
     # Assert
     assert steps == ["end"]
-    await session.close()
 
 
-async def test_watch_broadcasts_returns_once_the_room_stays_empty():
-    # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-
+async def test_watch_broadcasts_returns_once_the_room_stays_empty(session):
     async def handler(broadcast: RemoteBroadcast) -> None:
         await asyncio.Event().wait()
 
     # Act / Assert
     await within(watch_broadcasts(session, ROOM, handler, empty_timeout=0.05))
-    await session.close()
 
 
-async def test_watch_broadcasts_waits_the_empty_timeout_again_after_the_last_broadcast_left():
-    # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-
+async def test_watch_broadcasts_waits_the_empty_timeout_again_after_the_last_broadcast_left(session, native):
     async def handler(broadcast: RemoteBroadcast) -> None:
         await asyncio.Event().wait()
 
     watching = asyncio.create_task(watch_broadcasts(session, ROOM, handler, empty_timeout=0.2))
-    native = relay.sessions[0]
     native.publish([*ROOM, "alice"])
     await asyncio.sleep(0.3)
 
@@ -1076,13 +938,10 @@ async def test_watch_broadcasts_waits_the_empty_timeout_again_after_the_last_bro
     # Assert: still watching 0.1 s after alice left, and done after 0.2 s
     assert not watching.done()
     await within(watching)
-    await session.close()
 
 
-async def test_a_withdrawal_ends_the_handler_the_filter_admitted_after_the_filter_changed():
+async def test_a_withdrawal_ends_the_handler_the_filter_admitted_after_the_filter_changed(session, native):
     # Arrange: an allowlist admits alice, then drops her from the list
-    relay = FakeRelay()
-    session = await open_session(relay)
     allowed = {"alice"}
     cancelled: list[list[str]] = []
 
@@ -1096,7 +955,6 @@ async def test_a_withdrawal_ends_the_handler_the_filter_admitted_after_the_filte
     watching = asyncio.create_task(
         watch_broadcasts(session, ROOM, handler, filter=lambda namespace: namespace[-1] in allowed, empty_timeout=0.05)
     )
-    native = relay.sessions[0]
     native.publish([*ROOM, "alice"])
     await asyncio.sleep(0.1)
     allowed.clear()
@@ -1107,7 +965,6 @@ async def test_a_withdrawal_ends_the_handler_the_filter_admitted_after_the_filte
     # Assert: alice's handler ends and the watch returns once the room stayed empty
     await within(watching)
     assert cancelled == [[*ROOM, "alice"]]
-    await session.close()
 
 
 async def test_watch_broadcasts_raises_connection_lost_once_the_connection_was_lost():
@@ -1134,11 +991,9 @@ async def test_watch_broadcasts_raises_connection_lost_once_the_connection_was_l
     [b"not json", b'{"version":"draft-02","tracks":null}', b'{"version":"draft-02"}', b'{"version":"draft-03","tracks":[]}'],
     ids=["not json", "null tracks", "no tracks", "other version"],
 )
-async def test_catalogs_fails_on_a_refused_catalog_and_unsubscribes(bad_catalog):
+async def test_catalogs_fails_on_a_refused_catalog_and_unsubscribes(bad_catalog, session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    relay.sessions[0].tracks["catalog"] = [[bad_catalog, catalog_payload({"name": "audio", "packaging": "loc", "isLive": True})]]
+    native.tracks["catalog"] = [[bad_catalog, catalog_payload({"name": "audio", "packaging": "loc", "isLive": True})]]
 
     # Act
     catalogs = RemoteBroadcast(session, [*ROOM, "alice"]).catalogs()
@@ -1146,15 +1001,12 @@ async def test_catalogs_fails_on_a_refused_catalog_and_unsubscribes(bad_catalog)
         await within(anext(catalogs))
 
     # Assert
-    assert relay.sessions[0].subscriptions[0].closed
-    await session.close()
+    assert native.subscriptions[0].closed
 
 
-async def test_catalogs_skips_a_catalog_of_a_group_older_than_the_one_yielded_before():
+async def test_catalogs_skips_a_catalog_of_a_group_older_than_the_one_yielded_before(session, native):
     # Arrange: group 41's catalog arrives after group 42's
-    relay = FakeRelay()
-    session = await open_session(relay)
-    relay.sessions[0].tracks["catalog"] = [
+    native.tracks["catalog"] = [
         [
             (42, catalog_payload({"name": "video-new", "packaging": "loc", "isLive": True})),
             (41, catalog_payload({"name": "video-retired", "packaging": "loc", "isLive": True})),
@@ -1167,14 +1019,11 @@ async def test_catalogs_skips_a_catalog_of_a_group_older_than_the_one_yielded_be
 
     # Assert: an update before the latest group's first object is ignored (draft-ietf-moq-msf-02 §5)
     assert [catalog.tracks[0].name for catalog in catalogs] == ["video-new", "video-newest"]
-    await session.close()
 
 
-async def test_catalogs_read_again_skips_a_catalog_older_than_the_one_an_earlier_read_yielded():
+async def test_catalogs_read_again_skips_a_catalog_older_than_the_one_an_earlier_read_yielded(session, native):
     # Arrange: the relay replays group 41's catalog to the second subscription
-    relay = FakeRelay()
-    session = await open_session(relay)
-    relay.sessions[0].tracks["catalog"] = [
+    native.tracks["catalog"] = [
         [(42, catalog_payload({"name": "video-new", "packaging": "loc", "isLive": True}))],
         [
             (41, catalog_payload({"name": "video-retired", "packaging": "loc", "isLive": True})),
@@ -1190,14 +1039,10 @@ async def test_catalogs_read_again_skips_a_catalog_older_than_the_one_an_earlier
     # Assert
     assert [catalog.tracks[0].name for catalog in first] == ["video-new"]
     assert [catalog.tracks[0].name for catalog in second] == ["video-newest"]
-    await session.close()
 
 
-async def test_follow_subscribes_again_after_the_track_ends_and_after_a_refused_subscribe():
+async def test_follow_subscribes_again_after_the_track_ends_and_after_a_refused_subscribe(session, native):
     # Arrange: the second SUBSCRIBE is refused once, then a third succeeds
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[b"one"]]
     following = RemoteBroadcast(session, [*ROOM, "alice"]).follow("chat")
 
@@ -1211,14 +1056,10 @@ async def test_follow_subscribes_again_after_the_track_ends_and_after_a_refused_
     # Assert
     assert (first.payload, second.payload) == (b"one", b"two")
     await following.aclose()
-    await session.close()
 
 
-async def test_follow_sends_a_two_second_delivery_timeout_unless_told_otherwise():
+async def test_follow_sends_a_two_second_delivery_timeout_unless_told_otherwise(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["video"] = [[b"frame"]]
     native.tracks["chat"] = [[b"hello"]]
     broadcast = RemoteBroadcast(session, [*ROOM, "alice"])
@@ -1233,18 +1074,16 @@ async def test_follow_sends_a_two_second_delivery_timeout_unless_told_otherwise(
     assert [options["delivery_timeout"] for options in native.subscribe_options] == [2.0, None]
     await video.aclose()
     await chat.aclose()
-    await session.close()
 
 
 def records_payload(*records: dict) -> bytes:
     return json.dumps(list(records)).encode()
 
 
-async def test_event_timeline_yields_each_record_once_across_subscriptions_and_skips_a_malformed_object():
+async def test_event_timeline_yields_each_record_once_across_subscriptions_and_skips_a_malformed_object(
+    session, native,
+):
     # Arrange: the second SUBSCRIBE's joining FETCH brings the two objects read before again
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     first, second, third = ({"T": t, "data": t} for t in (1, 2, 3))
     native.tracks["chat"] = [
         [records_payload(first), b"not json"],
@@ -1258,14 +1097,10 @@ async def test_event_timeline_yields_each_record_once_across_subscriptions_and_s
     # Assert
     assert records == [first, second, third]
     await timeline.aclose()
-    await session.close()
 
 
-async def test_event_timeline_sends_its_priority_and_no_delivery_timeout_unless_told_otherwise():
+async def test_event_timeline_sends_its_priority_and_no_delivery_timeout_unless_told_otherwise(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[records_payload({"T": 1, "data": "hi"})]]
     native.tracks["intent"] = [[records_payload({"T": 1, "data": {"take": True}})]]
     broadcast = RemoteBroadcast(session, [*ROOM, "alice"])
@@ -1283,15 +1118,11 @@ async def test_event_timeline_sends_its_priority_and_no_delivery_timeout_unless_
     ]
     await chat.aclose()
     await intent.aclose()
-    await session.close()
 
 
 @pytest.mark.parametrize("iterator", ["follow", "catalogs", "subscriptions"])
-async def test_a_read_that_timed_out_leaves_the_iteration_to_the_next_read(iterator):
+async def test_a_read_that_timed_out_leaves_the_iteration_to_the_next_read(iterator, session, native):
     # Arrange: the track's object is held back until the gate opens
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     gate = asyncio.Event()
     payload = catalog_payload({"name": "audio", "packaging": "loc", "isLive": True})
     native.tracks["catalog"] = [[gate, payload, STAY_OPEN]]
@@ -1316,14 +1147,10 @@ async def test_a_read_that_timed_out_leaves_the_iteration_to_the_next_read(itera
     else:
         assert received.payload == payload
     await following.aclose()
-    await session.close()
 
 
-async def test_closing_a_follow_while_a_read_is_in_flight_unsubscribes_and_ends_its_reads():
+async def test_closing_a_follow_while_a_read_is_in_flight_unsubscribes_and_ends_its_reads(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[STAY_OPEN]]
     following = RemoteBroadcast(session, [*ROOM, "alice"]).follow("chat")
     with pytest.raises(TimeoutError):
@@ -1336,17 +1163,13 @@ async def test_closing_a_follow_while_a_read_is_in_flight_unsubscribes_and_ends_
     assert native.subscriptions[0].closed
     with pytest.raises(StopAsyncIteration):
         await within(anext(following))
-    await session.close()
 
 
 @pytest.mark.parametrize("iterator", ["follow", "catalogs"])
 async def test_closing_a_follow_whose_subscribe_is_unanswered_ends_once_the_accepted_track_was_unsubscribed(
-    iterator,
+    iterator, session, native,
 ):
     # Arrange: the relay holds the answer to the SUBSCRIBE back until the gate opens
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[STAY_OPEN]]
     gate = native.subscribe_gate = asyncio.Event()
     remote = RemoteBroadcast(session, [*ROOM, "alice"])
@@ -1366,14 +1189,10 @@ async def test_closing_a_follow_whose_subscribe_is_unanswered_ends_once_the_acce
     assert native.subscriptions[0].closed
     with pytest.raises(StopAsyncIteration):
         await within(reading)
-    await session.close()
 
 
-async def test_a_follow_dropped_while_a_read_is_in_flight_unsubscribes():
+async def test_a_follow_dropped_while_a_read_is_in_flight_unsubscribes(session, native):
     # Arrange: a read timed out, so its read is in flight as the follow is dropped
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[STAY_OPEN]]
     following = RemoteBroadcast(session, [*ROOM, "alice"]).follow("chat")
     with pytest.raises(TimeoutError):
@@ -1385,14 +1204,10 @@ async def test_a_follow_dropped_while_a_read_is_in_flight_unsubscribes():
 
     # Assert
     await within(until(lambda: native.subscriptions[0].closed))
-    await session.close()
 
 
-async def test_a_follow_collected_on_another_thread_unsubscribes_on_its_loop():
+async def test_a_follow_collected_on_another_thread_unsubscribes_on_its_loop(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[b"one", STAY_OPEN]]
     held = [RemoteBroadcast(session, [*ROOM, "alice"]).follow("chat")]
     await within(anext(held[0]))
@@ -1409,14 +1224,10 @@ async def test_a_follow_collected_on_another_thread_unsubscribes_on_its_loop():
     # Assert
     await within(until(lambda: native.subscriptions[0].closed))
     assert [str(warning.message) for warning in caught] == []
-    await session.close()
 
 
-async def test_a_subscription_dropped_unread_with_its_subscriptions_unsubscribes():
+async def test_a_subscription_dropped_unread_with_its_subscriptions_unsubscribes(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[STAY_OPEN]]
     subscriptions = RemoteBroadcast(session, [*ROOM, "alice"]).subscriptions("chat")
     objects = await within(anext(subscriptions))
@@ -1427,7 +1238,6 @@ async def test_a_subscription_dropped_unread_with_its_subscriptions_unsubscribes
 
     # Assert
     await within(until(lambda: native.subscriptions[0].closed))
-    await session.close()
 
 
 def follow_holding_itself(remote: RemoteBroadcast, name: str):
@@ -1440,11 +1250,8 @@ def follow_holding_itself(remote: RemoteBroadcast, name: str):
     return held["following"]
 
 
-async def test_a_follow_whose_callback_holds_it_unsubscribes_once_dropped():
+async def test_a_follow_whose_callback_holds_it_unsubscribes_once_dropped(session, native):
     # Arrange: the callback reaches the follow through what it captures
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[b"one", STAY_OPEN]]
     following = follow_holding_itself(RemoteBroadcast(session, [*ROOM, "alice"]), "chat")
     await within(anext(following))
@@ -1455,14 +1262,12 @@ async def test_a_follow_whose_callback_holds_it_unsubscribes_once_dropped():
 
     # Assert
     await within(until(lambda: native.subscriptions[0].closed))
-    await session.close()
 
 
-async def test_a_read_of_subscriptions_that_timed_out_leaves_the_unsubscribe_of_the_one_before_to_the_next_read():
+async def test_a_read_of_subscriptions_that_timed_out_leaves_the_unsubscribe_of_the_one_before_to_the_next_read(
+    session, native,
+):
     # Arrange: the relay holds the UNSUBSCRIBE of the first subscription back until the gate opens
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[STAY_OPEN], [b"two", STAY_OPEN]]
     gate = native.unsubscribe_gates["chat"] = asyncio.Event()
     subscriptions = RemoteBroadcast(session, [*ROOM, "alice"]).subscriptions("chat")
@@ -1482,15 +1287,13 @@ async def test_a_read_of_subscriptions_that_timed_out_leaves_the_unsubscribe_of_
     assert native.subscriptions[0].closed
     assert (await within(anext(second))).payload == b"two"
     await subscriptions.aclose()
-    await session.close()
 
 
-async def test_a_read_of_follow_that_timed_out_as_the_ended_track_is_unsubscribed_leaves_that_to_the_next_read():
+async def test_a_read_of_follow_that_timed_out_as_the_ended_track_is_unsubscribed_leaves_that_to_the_next_read(
+    session, native,
+):
     # Arrange: the first subscription ends after its object; the relay holds its UNSUBSCRIBE back
     # until the gate opens
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[b"one"], [b"two", STAY_OPEN]]
     gate = native.unsubscribe_gates["chat"] = asyncio.Event()
     following = RemoteBroadcast(session, [*ROOM, "alice"]).follow("chat")
@@ -1509,14 +1312,12 @@ async def test_a_read_of_follow_that_timed_out_as_the_ended_track_is_unsubscribe
     assert timed_out_in_time
     assert received.payload == b"two"
     await following.aclose()
-    await session.close()
 
 
-async def test_a_second_read_of_subscriptions_while_one_waits_is_refused_and_the_first_gets_the_next_one():
+async def test_a_second_read_of_subscriptions_while_one_waits_is_refused_and_the_first_gets_the_next_one(
+    session, native,
+):
     # Arrange: the first read waits for the UNSUBSCRIBE of the subscription yielded before
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[b"one", STAY_OPEN], [b"two", STAY_OPEN]]
     gate = native.unsubscribe_gates["chat"] = asyncio.Event()
     subscriptions = RemoteBroadcast(session, [*ROOM, "alice"]).subscriptions("chat")
@@ -1532,14 +1333,10 @@ async def test_a_second_read_of_subscriptions_while_one_waits_is_refused_and_the
     assert (await within(anext(second))).payload == b"two"
     assert len(native.subscriptions) == 2
     await subscriptions.aclose()
-    await session.close()
 
 
-async def test_follow_raises_what_on_subscribed_raised_once_it_unsubscribed():
+async def test_follow_raises_what_on_subscribed_raised_once_it_unsubscribed(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[b"one", STAY_OPEN]]
 
     async def on_subscribed() -> None:
@@ -1552,16 +1349,14 @@ async def test_follow_raises_what_on_subscribed_raised_once_it_unsubscribed():
         await within(anext(following))
     assert native.subscriptions[0].closed
     assert native.calls.count(("subscribe", "chat")) == 1
-    await session.close()
 
 
 @pytest.mark.parametrize("iterator", ["follow", "subscriptions"])
-async def test_a_read_that_timed_out_while_a_failed_on_subscribed_unsubscribes_leaves_its_error_to_the_next_read(iterator):
+async def test_a_read_that_timed_out_while_a_failed_on_subscribed_unsubscribes_leaves_its_error_to_the_next_read(
+    iterator, session, native,
+):
     # Arrange: the callback fails; the relay answers the UNSUBSCRIBE of the subscription 250 ms
     # later, after the read timed out; the relay would accept a second SUBSCRIBE
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[b"one", STAY_OPEN], [b"two", STAY_OPEN]]
     gate = native.unsubscribe_gates["chat"] = asyncio.Event()
     calls = 0
@@ -1585,14 +1380,10 @@ async def test_a_read_that_timed_out_while_a_failed_on_subscribed_unsubscribes_l
     assert calls == 1
     assert native.calls.count(("subscribe", "chat")) == 1
     assert native.subscriptions[0].closed
-    await session.close()
 
 
-async def test_follow_raises_the_cancellation_on_subscribed_raised_once_it_unsubscribed():
+async def test_follow_raises_the_cancellation_on_subscribed_raised_once_it_unsubscribed(session, native):
     # Arrange: the callback awaits a future someone else cancelled
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[b"one", STAY_OPEN]]
 
     async def on_subscribed() -> None:
@@ -1606,15 +1397,11 @@ async def test_follow_raises_the_cancellation_on_subscribed_raised_once_it_unsub
     with pytest.raises(asyncio.CancelledError):
         await within(anext(following))
     assert native.subscriptions[0].closed
-    await session.close()
 
 
 @pytest.mark.parametrize("iterator", ["follow", "follow_pictures"])
-async def test_closing_a_follow_from_its_on_subscribed_callback_ends_it_once_it_unsubscribed(iterator):
+async def test_closing_a_follow_from_its_on_subscribed_callback_ends_it_once_it_unsubscribed(iterator, session, native):
     # Arrange: follow_pictures runs the callback in a read of the subscriptions its read awaits
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["camera"] = [[STAY_OPEN]]
     remote = RemoteBroadcast(session, [*ROOM, "alice"])
     following = None
@@ -1632,14 +1419,10 @@ async def test_closing_a_follow_from_its_on_subscribed_callback_ends_it_once_it_
     with pytest.raises(StopAsyncIteration):
         await within(anext(following))
     assert native.subscriptions[0].closed
-    await session.close()
 
 
-async def test_closing_subscriptions_from_its_on_subscribed_callback_ends_it_without_a_subscription():
+async def test_closing_subscriptions_from_its_on_subscribed_callback_ends_it_without_a_subscription(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[STAY_OPEN]]
     subscriptions = None
 
@@ -1653,15 +1436,13 @@ async def test_closing_subscriptions_from_its_on_subscribed_callback_ends_it_wit
     with pytest.raises(StopAsyncIteration):
         await within(anext(subscriptions))
     assert native.subscriptions[0].closed
-    await session.close()
 
 
 @pytest.mark.parametrize("iterator", ["follow", "follow_pictures"])
-async def test_a_task_the_on_subscribed_callback_starts_closes_the_follow_once_it_unsubscribed(iterator):
+async def test_a_task_the_on_subscribed_callback_starts_closes_the_follow_once_it_unsubscribed(
+    iterator, session, native,
+):
     # Arrange: the callback starts a task closing the follow and returns
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["camera"] = [[STAY_OPEN]]
     remote = RemoteBroadcast(session, [*ROOM, "alice"])
     closing: list[asyncio.Future[bool]] = []
@@ -1684,14 +1465,12 @@ async def test_a_task_the_on_subscribed_callback_starts_closes_the_follow_once_i
 
     # Assert: the close returned once the UNSUBSCRIBE was sent
     assert await within(closing[0])
-    await session.close()
 
 
-async def test_a_reader_of_follow_cancelled_again_while_it_unsubscribes_ends_once_the_unsubscribe_was_sent():
+async def test_a_reader_of_follow_cancelled_again_while_it_unsubscribes_ends_once_the_unsubscribe_was_sent(
+    session, native,
+):
     # Arrange: the relay holds the UNSUBSCRIBE back until the gate opens
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[b"one", STAY_OPEN]]
     gate = native.unsubscribe_gates["chat"] = asyncio.Event()
     received = asyncio.Event()
@@ -1719,7 +1498,6 @@ async def test_a_reader_of_follow_cancelled_again_while_it_unsubscribes_ends_onc
         await within(reading)
     assert not finished_early
     assert native.subscriptions[0].closed
-    await session.close()
 
 
 async def test_follow_stops_with_session_closed_once_the_session_was_closed():
@@ -1919,11 +1697,7 @@ async def test_next_subscriber_is_false_once_the_session_ends_before_the_track_i
     assert await within(waiting) is False
 
 
-async def test_next_subscriber_is_false_for_a_track_its_broadcast_left_unregistered():
-    # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-
+async def test_next_subscriber_is_false_for_a_track_its_broadcast_left_unregistered(session, native):
     # Act: leaving before the first await leaves the batch unregistered
     async with create_broadcast(session, BOT) as bot:
         status = bot.publish_track("status")
@@ -1931,14 +1705,11 @@ async def test_next_subscriber_is_false_for_a_track_its_broadcast_left_unregiste
 
     # Assert
     assert subscribed is False
-    assert ("publish_track", "status") not in relay.sessions[0].calls
-    await session.close()
+    assert ("publish_track", "status") not in native.calls
 
 
-async def test_next_subscriber_is_false_once_the_broadcast_of_its_registered_track_was_left():
+async def test_next_subscriber_is_false_once_the_broadcast_of_its_registered_track_was_left(session):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     bot = create_broadcast(session, BOT)
     await bot.__aenter__()
     status = bot.publish_track("status")
@@ -1951,4 +1722,3 @@ async def test_next_subscriber_is_false_once_the_broadcast_of_its_registered_tra
 
     # Assert
     assert await within(waiting) is False
-    await session.close()
