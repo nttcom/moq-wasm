@@ -107,6 +107,16 @@ pub enum WriteOutcome {
 pub struct OriginalPublisher {
     state: Arc<Mutex<OriginState>>,
     publishing: Arc<Mutex<()>>,
+    /// The PUBLISH `publish` awaits the answer to.
+    unanswered: Arc<watch::Sender<Option<RequestKey>>>,
+}
+
+struct ClearOnDrop<'a>(&'a watch::Sender<Option<RequestKey>>);
+
+impl Drop for ClearOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.send_replace(None);
+    }
 }
 
 #[derive(Default)]
@@ -742,6 +752,8 @@ impl OriginalPublisher {
             .publish_withdrawals
             .subscribe();
         let _publishing = self.publishing.lock().await;
+        // Clears `unanswered` once the subscription is in `state` or failed.
+        let _answered = ClearOnDrop(&self.unanswered);
         let (option, largest) = {
             let mut state = self.state.lock().await;
             let track = state.track_mut(&key).map_err(PublishTrackError::Other)?;
@@ -777,6 +789,10 @@ impl OriginalPublisher {
                 track_name.clone(),
                 option,
                 Some(largest),
+                |request_id| {
+                    self.unanswered
+                        .send_replace(Some((key_of_session, request_id)));
+                },
             ) => published,
         };
         let subscription = match published {
@@ -1119,13 +1135,14 @@ impl OriginalPublisher {
             .any(|(session, _)| *session == key)
     }
 
+    /// The state once `publish` no longer awaits the answer to `request`.
     async fn lock_state_knowing(&self, request: RequestKey) -> MutexGuard<'_, OriginState> {
-        let state = self.state.lock().await;
-        if state.subscriptions.contains_key(&request) {
-            return state;
-        }
-        drop(state);
-        let _publishing = self.publishing.lock().await;
+        // Never an error: `self` holds the sender.
+        let _ = self
+            .unanswered
+            .subscribe()
+            .wait_for(|unanswered| *unanswered != Some(request))
+            .await;
         self.state.lock().await
     }
 
@@ -1650,6 +1667,72 @@ mod tests {
             panic!("expected UNSUBSCRIBE from the relay");
         };
         handler
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_of_an_ended_publish_does_not_wait_for_another_publish() {
+        for version in DRAFTS {
+            // Arrange: another track's PUBLISH stays unanswered
+            let peers = origin_with_track("origin-unsubscribe-ended", RETENTION, version).await;
+            let other = TrackName::from("other");
+            peers
+                .origin
+                .ensure_track(&NAMESPACE, &other, 0, RETENTION)
+                .await
+                .unwrap();
+            let accepted = publish(&peers).await;
+            let handler = unsubscribe_unreleased(&peers, &accepted).await;
+            peers.origin.end_track(&NAMESPACE, &TRACK).await.unwrap();
+            let mut publishing =
+                std::pin::pin!(peers.origin.publish(&peers.client, &NAMESPACE, &other));
+            let _unanswered = within(async {
+                tokio::select! {
+                    event = next_event(&peers.server) => event,
+                    _ = &mut publishing => panic!("{version:?}: answered"),
+                }
+            })
+            .await;
+
+            // Act
+            let released = within(peers.origin.release(&handler)).await;
+
+            // Assert
+            assert_eq!(released, None, "{version:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unsubscribe_waits_for_the_publish_it_names() {
+        for version in DRAFTS {
+            // Arrange: `publish` is not polled again once the PUBLISH is sent
+            let peers =
+                origin_with_track("origin-unsubscribe-unanswered", RETENTION, version).await;
+            let mut publishing =
+                std::pin::pin!(peers.origin.publish(&peers.client, &NAMESPACE, &TRACK));
+            let event = within(async {
+                tokio::select! {
+                    event = next_event(&peers.server) => event,
+                    _ = &mut publishing => panic!("{version:?}: answered"),
+                }
+            })
+            .await;
+            let SessionEvent::Publish(publish) = event else {
+                panic!("{version:?}: expected PUBLISH, got {event:?}");
+            };
+            let accepted = publish
+                .ok(128, FilterType::LargestObject, true)
+                .await
+                .unwrap();
+            let handler = unsubscribe_unreleased(&peers, &accepted).await;
+
+            // Act
+            let (released, published) =
+                within(async { tokio::join!(peers.origin.release(&handler), publishing) }).await;
+
+            // Assert
+            published.unwrap();
+            assert!(released.is_some(), "{version:?}");
+        }
     }
 
     /// A client that follows GOAWAY, its track subscribed by a server that

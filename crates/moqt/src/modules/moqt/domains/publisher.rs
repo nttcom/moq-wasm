@@ -294,7 +294,7 @@ impl Publisher {
         track_name: TrackName,
         option: PublishOption,
     ) -> Result<Subscription, RequestFailure> {
-        self.publish_reporting(track_namespace, track_name, option, None)
+        self.publish_reporting(track_namespace, track_name, option, None, |_| {})
             .await
     }
 
@@ -317,9 +317,10 @@ impl Publisher {
         track_name: TrackName,
         option: PublishOption,
         largest: Option<watch::Receiver<ContentExists>>,
+        reserved: impl FnMut(LogicalRequestId),
     ) -> Result<Subscription, RequestFailure> {
         record_outcome(
-            self.publish_answered(track_namespace, track_name, option, largest)
+            self.publish_answered(track_namespace, track_name, option, largest, reserved)
                 .await,
         )
     }
@@ -330,6 +331,7 @@ impl Publisher {
         track_name: TrackName,
         option: PublishOption,
         largest: Option<watch::Receiver<ContentExists>>,
+        mut reserved: impl FnMut(LogicalRequestId),
     ) -> Result<Subscription, RequestFailure> {
         let (_carried, connection, publish_ok, track_alias, unanswered) = loop {
             let carried = self.session.read_carried().await;
@@ -341,10 +343,12 @@ impl Publisher {
                 &track_name,
                 &option,
                 |request_id| {
-                    unanswered = self.session.follows_go_away().then(|| {
-                        self.session
-                            .unanswered_publish(connection.logical_request_id(request_id))
-                    });
+                    let request_id = connection.logical_request_id(request_id);
+                    reserved(request_id);
+                    unanswered = self
+                        .session
+                        .follows_go_away()
+                        .then(|| self.session.unanswered_publish(request_id));
                 },
             )
             .await;
