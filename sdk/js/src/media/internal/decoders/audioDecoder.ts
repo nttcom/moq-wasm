@@ -4,6 +4,7 @@ import { ObjectOrderGate } from '../objectOrderGate'
 import type { SubgroupObjectWithLoc } from '../jitterBufferTypes'
 import { readLocHeader } from '../loc'
 import { isOpusSilence } from '../opusSilence'
+import { audioDecoderConfig } from './audioDecoderConfig'
 import { DredDecoder, loadDredDecoderModule } from '../opusDred'
 import { DredPlayout, type DredRecovery } from './dredPlayout'
 import { workerLog } from '../../../core/log'
@@ -11,16 +12,9 @@ import type { AudioDecoderInput, AudioDecoderOutput } from './decoderMessages'
 
 const TARGET = 'moq-wasm::media::audio_decoder'
 
-type AudioConfig = {
-  codec: string
-  sampleRate: number
-  channels: number
-  descriptionBase64?: string
-}
-
 const RELEASE_MARGIN_MS = 50
 
-const audioConfig: AudioConfig = { codec: 'opus', sampleRate: 48000, channels: 1 }
+let audioConfig = audioDecoderConfig({})
 let audioDecoder: AudioDecoder | undefined
 /// The decoder stamps its outputs from the sample count it has produced, not
 /// from the chunk timestamps, so a hole in the source would shift every later
@@ -71,13 +65,10 @@ self.onmessage = (event: MessageEvent<AudioDecoderInput>) => {
   const data = event.data
   switch (data.type) {
     case 'catalog':
-      audioConfig.codec = data.codec || audioConfig.codec
-      audioConfig.sampleRate = data.sampleRate ?? audioConfig.sampleRate
-      audioConfig.channels = data.channels ?? audioConfig.channels
-      audioConfig.descriptionBase64 = data.descriptionBase64 || audioConfig.descriptionBase64
+      audioConfig = data.config
       datagram = data.datagram === true
       objectOrder.reset()
-      configureDred(data.dred === true ? audioConfig.channels : undefined)
+      configureDred(data.dred === true ? audioConfig.numberOfChannels : undefined)
       return
     case 'timeline':
       groupOrder.setTimeline(
@@ -145,7 +136,7 @@ async function decode(payload: Uint8Array, captureTimestampMicros: number | unde
   const timestamp = captureTimestampMicros ?? 0
   if (isPcmAlawCodec(audioConfig.codec)) {
     try {
-      const audioData = alawToAudioData(payload, audioConfig.sampleRate, audioConfig.channels, timestamp)
+      const audioData = alawToAudioData(payload, audioConfig.sampleRate, audioConfig.numberOfChannels, timestamp)
       if (audioData) {
         postAudioData(audioData, captureTimestampMicros)
       }
@@ -159,13 +150,13 @@ async function decode(payload: Uint8Array, captureTimestampMicros: number | unde
     return
   }
 
-  const desiredSignature = buildSignature(audioConfig)
+  const desiredSignature = JSON.stringify(audioConfig)
   if (!audioDecoder || audioDecoder.state === 'closed' || decoderSignature !== desiredSignature) {
     try {
       if (audioDecoder && audioDecoder.state !== 'closed') {
         audioDecoder.close()
       }
-      audioDecoder = await createAudioDecoder(buildDecoderConfig(audioConfig), desiredSignature)
+      audioDecoder = await createAudioDecoder(audioConfig, desiredSignature)
     } catch (e) {
       workerLog('error', TARGET, 'decoder configure failed', { error: e })
       return
@@ -174,21 +165,4 @@ async function decode(payload: Uint8Array, captureTimestampMicros: number | unde
 
   audioDecoder.decode(new EncodedAudioChunk({ type: 'key', timestamp, data: payload }))
   pendingOutputs.push({ captureTimestampMicros, silent: isOpusSilence(audioConfig.codec, payload.byteLength) })
-}
-
-function buildDecoderConfig(config: AudioConfig): AudioDecoderConfig {
-  const description =
-    config.codec.startsWith('mp4a') && config.descriptionBase64
-      ? Uint8Array.fromBase64(config.descriptionBase64)
-      : undefined
-  return {
-    codec: config.codec,
-    sampleRate: config.sampleRate,
-    numberOfChannels: config.channels,
-    description
-  }
-}
-
-function buildSignature(config: AudioConfig): string {
-  return `${config.codec}:${config.sampleRate}:${config.channels}:${config.descriptionBase64 ?? ''}`
 }

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { readTestFile } from '../../../testing/readTestFile'
+import { settle } from '../../../testing/settle'
 import { loadWorkerModule } from '../../../testing/workerModule'
 import { DredEncoder, instantiateOpus, loadDredDecoderModule } from '../opusDred'
 
@@ -53,9 +54,7 @@ async function startAudioWorker(label: string, fetchImpl: (url: URL) => Promise<
 
 const catalogMessage = () => ({
   type: 'catalog' as const,
-  codec: 'opus',
-  sampleRate: 48_000,
-  channels: 1,
+  config: { codec: 'opus', sampleRate: 48_000, numberOfChannels: 1 },
   datagram: false,
   dred: true
 })
@@ -120,6 +119,47 @@ test('a catalog message resets the DRED playout clock for the next track', async
 
     // Assert: the packet from the new track plays instead of being dropped as late
     expect(worker.audioDataTimestamps()).toEqual([T0 + 1_000_000, T0])
+  } finally {
+    worker.restore()
+  }
+})
+
+test('the decoder is recreated only when a catalog message changes its config', async () => {
+  // Arrange: a worker whose WebCodecs decoder records what it is configured with
+  const configured: AudioDecoderConfig[] = []
+  const worker = await loadWorkerModule(new URL('./audioDecoder.ts', import.meta.url), 'reconfigure', {
+    AudioDecoder: class {
+      state = 'configured'
+
+      configure(config: AudioDecoderConfig) {
+        configured.push(config)
+      }
+
+      decode() {}
+
+      close() {}
+    },
+    EncodedAudioChunk: class {}
+  })
+  const config = (setup: number) => ({
+    codec: 'mp4a.40.2',
+    sampleRate: 48_000,
+    numberOfChannels: 1,
+    description: Uint8Array.of(0x12, setup)
+  })
+  const decodeUnder = async (setup: number, captureMicros: number) => {
+    worker.send({ type: 'catalog', config: config(setup) })
+    worker.send(objectMessage(Uint8Array.of(1, 2, 3), captureMicros))
+    await settle()
+  }
+  try {
+    // Act: the same config again, then one with another description
+    await decodeUnder(0x10, T0)
+    await decodeUnder(0x10, T0 + 20_000)
+    await decodeUnder(0x08, T0 + 40_000)
+
+    // Assert
+    expect(configured).toEqual([config(0x10), config(0x08)])
   } finally {
     worker.restore()
   }
