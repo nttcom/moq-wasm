@@ -36,11 +36,7 @@ use crate::modules::{
             datagram_sender::DatagramSender, fetch_sender::FetchSender,
             stream_sender_factory::StreamSenderFactory,
         },
-        handler::{
-            fetch::FetchHandler, publish::PublishHandler,
-            publish_namespace::PublishNamespaceHandler, subscribe::SubscribeHandler,
-            subscribe_namespace::SubscribeNamespaceHandler,
-        },
+        handler::{fetch::FetchHandler, subscribe::SubscribeHandler},
         moqt_session_event::MoqtSessionEvent,
         publisher::{PublishNamespaceResponse, Publisher},
         session_repository::NewSession,
@@ -48,10 +44,14 @@ use crate::modules::{
         subscription::{DownstreamSubscription, UpstreamSubscription},
     },
     test_support::{
-        mock_session::{MockSubscribeUpdateHandler, UpdateDraft},
+        mock_session::{
+            MockPublishHandler, MockPublishNamespaceHandler, MockSubscribeNamespaceHandler,
+            MockSubscribeNamespaceUpdateHandler, MockSubscribeUpdateHandler, UpdateDraft,
+        },
         ns, ns_path,
         relay_harness::{
             UpstreamTrack,
+            fixtures::subscription::{publisher_initiated, subscriber_initiated},
             mocks::downstream_client::{self as data, MockPublisher, SentPublishDone},
         },
     },
@@ -389,13 +389,21 @@ impl ScriptedPeer {
     }
 
     pub(crate) fn publish_namespace(&self, track_namespace: &str) {
-        self.send(MoqtSessionEvent::PublishNamespace(Box::new(
-            ScriptedPublishNamespace {
-                state: self.state.clone(),
-                request_id: self.request_id(),
-                track_namespace: ns(track_namespace),
-            },
-        )));
+        let (state, request_id) = (self.state.clone(), self.request_id());
+        let path = ns_path(&ns(track_namespace));
+        let mut handler =
+            MockPublishNamespaceHandler::new(track_namespace).with_request_id(request_id);
+        handler.on_answer = Arc::new(move |answer| {
+            let track_namespace = path.clone();
+            state.log(match answer {
+                Ok(()) => Sent::PublishNamespaceOk {
+                    request_id,
+                    track_namespace,
+                },
+                Err(_) => Sent::PublishNamespaceError(track_namespace),
+            });
+        });
+        self.send(MoqtSessionEvent::PublishNamespace(Box::new(handler)));
     }
 
     /// Withdraws the PUBLISH_NAMESPACE `request_id`, as a draft-18 peer does.
@@ -417,12 +425,23 @@ impl ScriptedPeer {
             .lock()
             .unwrap()
             .push((ns(prefix), interest, request_id));
+        let (state, path) = (self.state.clone(), ns(prefix));
+        let on_answer = Arc::new(move |answer: Result<(), RequestErrorCode>| {
+            let prefix = ns_path(&path);
+            match answer {
+                Ok(()) => state.log(Sent::SubscribeNamespaceOk { prefix, interest }),
+                Err(_) => {
+                    state.forget_namespace_subscription(&path, interest, request_id);
+                    state.log(Sent::SubscribeNamespaceError { prefix, interest });
+                }
+            }
+        });
         self.send(MoqtSessionEvent::SubscribeNamespace(Box::new(
-            ScriptedSubscribeNamespace {
-                state: self.state.clone(),
-                prefix: ns(prefix),
+            MockSubscribeNamespaceHandler {
                 interest,
                 request_id,
+                on_answer,
+                ..MockSubscribeNamespaceHandler::new(prefix)
             },
         )));
     }
@@ -454,14 +473,35 @@ impl ScriptedPeer {
             .state
             .namespace_subscription_id(&ns(prefix), interest)
             .expect("the peer updates a namespace subscription it sent");
+        let (state, old, new) = (self.state.clone(), ns(prefix), ns(new_prefix));
+        let on_answer = Arc::new(move |answer: Result<(), RequestErrorCode>| {
+            let (prefix, new_prefix) = (ns_path(&old), ns_path(&new));
+            match answer {
+                Ok(()) => {
+                    state.forget_namespace_subscription(&old, interest, request_id);
+                    let moved = (new.clone(), interest, request_id);
+                    state.namespace_subscriptions.lock().unwrap().push(moved);
+                    state.log(Sent::SubscribeNamespaceUpdateOk {
+                        prefix,
+                        new_prefix,
+                        interest,
+                    });
+                }
+                Err(code) => state.log(Sent::SubscribeNamespaceUpdateError {
+                    prefix,
+                    new_prefix,
+                    interest,
+                    code,
+                }),
+            }
+        });
+        let handler = MockSubscribeNamespaceUpdateHandler {
+            on_answer,
+            ..MockSubscribeNamespaceUpdateHandler::new(prefix, new_prefix, interest)
+                .with_request_id(request_id)
+        };
         self.send(MoqtSessionEvent::SubscribeNamespaceUpdate(Box::new(
-            ScriptedSubscribeNamespaceUpdate {
-                request_id,
-                state: self.state.clone(),
-                prefix: ns(prefix),
-                new_prefix: ns(new_prefix),
-                interest,
-            },
+            handler,
         )));
     }
 
@@ -502,13 +542,28 @@ impl ScriptedPeer {
         content_exists: ContentExists,
     ) -> u64 {
         let request_id = self.request_id();
-        self.send(MoqtSessionEvent::Publish(Box::new(ScriptedPublish {
-            state: self.state.clone(),
+        let state = self.state.clone();
+        let subscription = publisher_initiated(
             request_id,
-            track_key: track_key.clone(),
-            forward,
-            content_exists,
-        })));
+            track_key.track_namespace.clone(),
+            track_key.track_name.clone(),
+        );
+        let handler = MockPublishHandler {
+            subscription: moqt::PublisherInitiatedSubscription {
+                track_alias: request_id,
+                content_exists,
+                subscriber_priority: 0,
+                forward,
+                ..subscription
+            },
+            on_answer: Arc::new(move |answer| {
+                state.log(match answer {
+                    Ok(()) => Sent::PublishOk { request_id },
+                    Err(_) => Sent::PublishError { request_id },
+                });
+            }),
+        };
+        self.send(MoqtSessionEvent::Publish(Box::new(handler)));
         request_id
     }
 
@@ -747,20 +802,10 @@ impl Publisher for Arc<PeerState> {
             };
             Ok(DownstreamSubscription::from(
                 moqt::Subscription::PublisherInitiated(moqt::PublisherInitiatedSubscription {
-                    request_id,
-                    track_namespace,
-                    track_name,
                     track_alias: request_id,
-                    group_order: GroupOrder::Ascending,
                     content_exists,
-                    subscriber_priority: 128,
                     forward,
-                    filter_type: FilterType::LargestObject,
-                    delivery_timeout: None,
-                    new_group_request: None,
-                    track_properties: TrackProperties::default(),
-                    last_update: moqt::LastSubscribeUpdate::default(),
-                    end: moqt::SubscriptionEnd::default(),
+                    ..publisher_initiated(request_id, track_namespace, track_name)
                 }),
             ))
         })
@@ -835,19 +880,8 @@ impl Subscriber for Arc<PeerState> {
                 Ok(SubscribeAnswer::Accept) => Ok(UpstreamSubscription::from(
                     moqt::Subscription::SubscriberInitiated(
                         moqt::SubscriberInitiatedSubscription {
-                            request_id,
-                            track_namespace,
-                            track_name,
                             track_alias: request_id,
-                            expires: Duration::ZERO,
-                            group_order: GroupOrder::Ascending,
-                            subscriber_priority: 128,
-                            forward: true,
-                            content_exists: ContentExists::False,
-                            filter_type: FilterType::LargestObject,
-                            track_properties: TrackProperties::default(),
-                            last_update: moqt::LastSubscribeUpdate::default(),
-                            end: moqt::SubscriptionEnd::default(),
+                            ..subscriber_initiated(request_id, track_namespace, track_name)
                         },
                     ),
                 )),
@@ -981,186 +1015,6 @@ impl DataReceiver for NoData {
     }
 }
 
-struct ScriptedPublishNamespace {
-    state: Arc<PeerState>,
-    request_id: u64,
-    track_namespace: TrackNamespace,
-}
-
-impl PublishNamespaceHandler for ScriptedPublishNamespace {
-    fn trace_context(&self) -> Option<&moqt::TraceContext> {
-        None
-    }
-
-    fn request_id(&self) -> u64 {
-        self.request_id
-    }
-
-    fn track_namespace(&self) -> &TrackNamespace {
-        &self.track_namespace
-    }
-
-    fn ok(&self) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
-        Box::pin(async move {
-            self.state.log(Sent::PublishNamespaceOk {
-                request_id: self.request_id,
-                track_namespace: ns_path(&self.track_namespace),
-            });
-            Ok(())
-        })
-    }
-
-    fn error(
-        &self,
-        _code: RequestErrorCode,
-        _reason_phrase: String,
-    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
-        Box::pin(async move {
-            self.state
-                .log(Sent::PublishNamespaceError(ns_path(&self.track_namespace)));
-            Ok(())
-        })
-    }
-}
-
-struct ScriptedSubscribeNamespace {
-    state: Arc<PeerState>,
-    prefix: TrackNamespace,
-    interest: NamespaceInterest,
-    request_id: u64,
-}
-
-impl SubscribeNamespaceHandler for ScriptedSubscribeNamespace {
-    fn trace_context(&self) -> Option<&moqt::TraceContext> {
-        None
-    }
-
-    fn request_id(&self) -> u64 {
-        self.request_id
-    }
-
-    fn track_namespace_prefix(&self) -> &TrackNamespace {
-        &self.prefix
-    }
-
-    fn interest(&self) -> NamespaceInterest {
-        self.interest
-    }
-
-    fn forward(&self) -> bool {
-        true
-    }
-
-    fn ok(&self) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
-        Box::pin(async move {
-            self.state.log(Sent::SubscribeNamespaceOk {
-                prefix: ns_path(&self.prefix),
-                interest: self.interest,
-            });
-            Ok(())
-        })
-    }
-
-    fn error(
-        &self,
-        _code: RequestErrorCode,
-        _reason_phrase: String,
-    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
-        Box::pin(async move {
-            self.state
-                .forget_namespace_subscription(&self.prefix, self.interest, self.request_id);
-            self.state.log(Sent::SubscribeNamespaceError {
-                prefix: ns_path(&self.prefix),
-                interest: self.interest,
-            });
-            Ok(())
-        })
-    }
-}
-
-struct ScriptedPublish {
-    state: Arc<PeerState>,
-    request_id: u64,
-    track_key: TrackKey,
-    forward: bool,
-    content_exists: ContentExists,
-}
-
-impl PublishHandler for ScriptedPublish {
-    fn trace_context(&self) -> Option<&moqt::TraceContext> {
-        None
-    }
-
-    fn track_namespace(&self) -> &TrackNamespace {
-        &self.track_key.track_namespace
-    }
-
-    fn track_name(&self) -> &TrackName {
-        &self.track_key.track_name
-    }
-
-    fn track_alias(&self) -> u64 {
-        self.request_id
-    }
-
-    fn _group_order(&self) -> GroupOrder {
-        GroupOrder::Ascending
-    }
-
-    fn _content_exists(&self) -> ContentExists {
-        self.content_exists
-    }
-
-    fn _forward(&self) -> bool {
-        self.forward
-    }
-
-    fn subscription(&self) -> UpstreamSubscription {
-        UpstreamSubscription::from(moqt::PublisherInitiatedSubscription {
-            request_id: self.request_id,
-            track_namespace: self.track_key.track_namespace.clone(),
-            track_name: self.track_key.track_name.clone(),
-            track_alias: self.request_id,
-            group_order: GroupOrder::Ascending,
-            content_exists: self.content_exists,
-            subscriber_priority: 0,
-            forward: true,
-            filter_type: FilterType::LargestObject,
-            delivery_timeout: None,
-            new_group_request: None,
-            track_properties: TrackProperties::default(),
-            last_update: moqt::LastSubscribeUpdate::default(),
-            end: moqt::SubscriptionEnd::default(),
-        })
-    }
-
-    fn accept_data_receiver(&self) -> BoxFuture<'_, ()> {
-        Box::pin(async move {})
-    }
-
-    fn ok(&self, _forward: bool) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
-        Box::pin(async move {
-            self.state.log(Sent::PublishOk {
-                request_id: self.request_id,
-            });
-            Ok(())
-        })
-    }
-
-    fn error(
-        &self,
-        _code: RequestErrorCode,
-        _reason_phrase: String,
-    ) -> BoxFuture<'_, Result<(), moqt::TransportSendError>> {
-        Box::pin(async move {
-            self.state.log(Sent::PublishError {
-                request_id: self.request_id,
-            });
-            Ok(())
-        })
-    }
-}
-
 struct ScriptedSubscribe {
     state: Arc<PeerState>,
     request_id: u64,
@@ -1265,19 +1119,12 @@ impl SubscribeHandler for ScriptedSubscribe {
     fn to_downstream_subscription(&self, track_alias: u64) -> DownstreamSubscription {
         DownstreamSubscription::from(moqt::Subscription::SubscriberInitiated(
             moqt::SubscriberInitiatedSubscription {
-                request_id: self.request_id,
-                track_namespace: self.track_key.track_namespace.clone(),
-                track_name: self.track_key.track_name.clone(),
                 track_alias,
-                expires: Duration::ZERO,
-                group_order: GroupOrder::Ascending,
-                subscriber_priority: 128,
-                forward: true,
-                content_exists: ContentExists::False,
-                filter_type: FilterType::LargestObject,
-                track_properties: TrackProperties::default(),
-                last_update: moqt::LastSubscribeUpdate::default(),
-                end: moqt::SubscriptionEnd::default(),
+                ..subscriber_initiated(
+                    self.request_id,
+                    self.track_key.track_namespace.clone(),
+                    self.track_key.track_name.clone(),
+                )
             },
         ))
     }
@@ -1402,63 +1249,6 @@ impl crate::modules::session::handler::track_status::TrackStatusHandler for Scri
                 code,
             });
             Ok(())
-        })
-    }
-}
-
-struct ScriptedSubscribeNamespaceUpdate {
-    request_id: u64,
-    state: Arc<PeerState>,
-    prefix: TrackNamespace,
-    new_prefix: TrackNamespace,
-    interest: NamespaceInterest,
-}
-
-impl crate::modules::session::handler::subscribe_namespace_update::SubscribeNamespaceUpdateHandler
-    for ScriptedSubscribeNamespaceUpdate
-{
-    fn request_id(&self) -> u64 {
-        self.request_id
-    }
-
-    fn track_namespace_prefix(&self) -> &TrackNamespace {
-        &self.prefix
-    }
-
-    fn new_track_namespace_prefix(&self) -> &TrackNamespace {
-        &self.new_prefix
-    }
-
-    fn interest(&self) -> NamespaceInterest {
-        self.interest
-    }
-
-    fn ok(&self) -> BoxFuture<'_, moqt::namespace::PrefixUpdateAnswer> {
-        Box::pin(async move {
-            self.state
-                .forget_namespace_subscription(&self.prefix, self.interest, self.request_id);
-            self.state.namespace_subscriptions.lock().unwrap().push((
-                self.new_prefix.clone(),
-                self.interest,
-                self.request_id,
-            ));
-            self.state.log(Sent::SubscribeNamespaceUpdateOk {
-                prefix: ns_path(&self.prefix),
-                new_prefix: ns_path(&self.new_prefix),
-                interest: self.interest,
-            });
-            moqt::namespace::PrefixUpdateAnswer::Accepted
-        })
-    }
-
-    fn error(&self, code: RequestErrorCode, _reason_phrase: String) -> BoxFuture<'_, ()> {
-        Box::pin(async move {
-            self.state.log(Sent::SubscribeNamespaceUpdateError {
-                prefix: ns_path(&self.prefix),
-                new_prefix: ns_path(&self.new_prefix),
-                interest: self.interest,
-                code,
-            });
         })
     }
 }

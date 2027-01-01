@@ -794,6 +794,7 @@ mod tests {
     use crate::modules::data_plane::cache::track_cache::OpenSubgroupGuard;
     use crate::modules::directory::track::{DownstreamSubscription, ProducerState};
     use crate::modules::namespace_registry::NamespaceRegistry;
+    use crate::modules::test_support::directory_fixtures::VIEWER;
     use crate::modules::test_support::directory_fixtures::delivery_control;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use crate::modules::test_support::ns;
@@ -814,8 +815,8 @@ mod tests {
             directory_fixtures::{
                 NAMESPACE_SUBSCRIBER_SESSION, PUBLISHER_SESSION, active_upstream,
                 downstream_publish_context, producer, producer_caching, producer_with,
-                register_downstream, standalone_fetch_params, table_with_upstream, track_key,
-                upstream_carrying,
+                register_downstream, register_viewer, standalone_fetch_params, table_with_upstream,
+                track_key, upstream_carrying,
             },
             mock_session::{
                 FetchAnswer, MockFetchHandler, MockUpstreamSession, PUBLISH_REQUEST_ID,
@@ -926,21 +927,9 @@ mod tests {
             PUBLISHER_SESSION,
             producer(SubscriptionInitiator::Subscriber),
         );
-        let signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key(), joining_location),
-            delivery_control(true),
-        )
-        .unwrap();
+        let signals = register_viewer(&table, track_key(), joining_location).unwrap();
         table.remove_session(PUBLISHER_SESSION);
-        assert!(
-            table
-                .get_downstream_subscription(DownstreamRequestKey::new(SessionId::new(2), 100))
-                .is_none()
-        );
+        assert!(table.get_downstream_subscription(VIEWER).is_none());
         (table, signals)
     }
 
@@ -951,7 +940,7 @@ mod tests {
     ) {
         let repository = session_repository_with_sessions(
             vec![(
-                SessionId::new(2),
+                VIEWER.session_id,
                 Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
             )],
             VerifiedToken::full_access(),
@@ -964,7 +953,7 @@ mod tests {
                     cache_store,
                     ..RelayContext::for_test(repository)
                 },
-                SessionId::new(2),
+                VIEWER.session_id,
                 Box::new(handler),
                 &Arc::new(RunningFetches::default()),
             )
@@ -977,7 +966,7 @@ mod tests {
         let (table, _signals) = table_with_ended_client_subscription(Some(location(0, 0)));
         let cache_store = Arc::new(TrackCacheStore::new());
         insert_closed_group(&cache_store.get_or_create(&track_key()), 0, &[0]);
-        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(VIEWER.request_id));
         let oks = handler.oks.clone();
         let errors = handler.errors.clone();
 
@@ -995,7 +984,7 @@ mod tests {
         let (table, _signals) = table_with_ended_client_subscription(Some(location(0, 0)));
         let cache_store = Arc::new(TrackCacheStore::new());
         insert_closed_group(&cache_store.get_or_create(&track_key()), 1, &[0]);
-        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(VIEWER.request_id));
         let oks = handler.oks.clone();
         let errors = handler.errors.clone();
 
@@ -1022,20 +1011,12 @@ mod tests {
             PUBLISHER_SESSION,
             producer(SubscriptionInitiator::Subscriber),
         );
-        let _signals = register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key(), Some(location(0, 0))),
-            delivery_control(true),
-        )
-        .unwrap();
+        let _signals = register_viewer(&table, track_key(), Some(location(0, 0))).unwrap();
         let cache_store = Arc::new(TrackCacheStore::new());
         cache_store.get_or_create(&track_key()).mark_malformed();
         let repository = session_repository_with_sessions(
             vec![(
-                SessionId::new(2),
+                VIEWER.session_id,
                 Box::new(MockUpstreamSession::new(RecordedControlMessages::default())),
             )],
             VerifiedToken::full_access(),
@@ -1049,12 +1030,12 @@ mod tests {
         MalformedTrackCleanup.handle(&ctx, &track_key()).await;
 
         // Act
-        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(VIEWER.request_id));
         let errors = handler.errors.clone();
         Fetch
             .handle(
                 &ctx,
-                SessionId::new(2),
+                VIEWER.session_id,
                 Box::new(handler),
                 &Arc::new(RunningFetches::default()),
             )
@@ -1112,41 +1093,24 @@ mod tests {
         assert_eq!(publishers, [3, 1].map(SessionId::new));
     }
 
-    #[tokio::test]
-    async fn fetch_goes_to_an_unsubscribed_publisher_after_the_subscribed_ones_refuse() {
-        // Arrange
-        const SUBSCRIBED_PUBLISHER: SessionId = SessionId::new(3);
-        const OTHER_PUBLISHER: SessionId = SessionId::new(5);
-        let table = InMemoryLocalPubSubDirectory::new();
+    /// Announces `publishers` in order, then returns the one a client's FETCH
+    /// through `table` went to.
+    async fn publisher_that_serves(
+        table: InMemoryLocalPubSubDirectory,
+        publishers: [(SessionId, FetchAnswer); 2],
+    ) -> SessionId {
         let namespaces = Arc::new(NamespaceRegistry::default());
-        for publisher_session_id in [SUBSCRIBED_PUBLISHER, OTHER_PUBLISHER] {
+        let mut sessions = Vec::new();
+        for (publisher_session_id, answer) in publishers {
             namespaces.state().publish(
                 UpstreamRequestKey::new(publisher_session_id, 0),
                 SessionPeer::Client,
                 &ns("ns"),
             );
+            sessions.push((publisher_session_id, mock_session_answering_fetch(answer)));
         }
-        table.register_upstream_subscription(
-            TrackKey::new(ns("ns"), "track"),
-            SUBSCRIBED_PUBLISHER,
-            producer(SubscriptionInitiator::Subscriber),
-        );
-        let repository = session_repository_with_sessions(
-            vec![
-                (
-                    SUBSCRIBED_PUBLISHER,
-                    mock_session_answering_fetch(FetchAnswer::Refuse(
-                        RequestErrorCode::TrackDoesNotExist,
-                    )),
-                ),
-                (
-                    OTHER_PUBLISHER,
-                    mock_session_answering_fetch(FetchAnswer::FetchOk),
-                ),
-            ],
-            VerifiedToken::full_access(),
-        )
-        .await;
+        let repository =
+            session_repository_with_sessions(sessions, VerifiedToken::full_access()).await;
         let target = Fetch
             .resolve_fetch_target(
                 SessionId::new(2),
@@ -1158,8 +1122,6 @@ mod tests {
                 &TrackCacheStore::new(),
             )
             .unwrap();
-
-        // Act
         let prepared = Fetch::create_upstream_fetch(
             &RelayContext {
                 directory: Arc::new(table),
@@ -1170,12 +1132,34 @@ mod tests {
             &target,
         )
         .await;
+        prepared.unwrap().upstream_publisher_session_id
+    }
+
+    #[tokio::test]
+    async fn fetch_goes_to_an_unsubscribed_publisher_after_the_subscribed_ones_refuse() {
+        // Arrange
+        const SUBSCRIBED_PUBLISHER: SessionId = SessionId::new(3);
+        const OTHER_PUBLISHER: SessionId = SessionId::new(5);
+        let table = InMemoryLocalPubSubDirectory::new();
+        table.register_upstream_subscription(
+            TrackKey::new(ns("ns"), "track"),
+            SUBSCRIBED_PUBLISHER,
+            producer(SubscriptionInitiator::Subscriber),
+        );
+        let refusal = FetchAnswer::Refuse(RequestErrorCode::TrackDoesNotExist);
+
+        // Act
+        let served_by = publisher_that_serves(
+            table,
+            [
+                (SUBSCRIBED_PUBLISHER, refusal),
+                (OTHER_PUBLISHER, FetchAnswer::FetchOk),
+            ],
+        )
+        .await;
 
         // Assert
-        assert_eq!(
-            prepared.unwrap().upstream_publisher_session_id,
-            OTHER_PUBLISHER
-        );
+        assert_eq!(served_by, OTHER_PUBLISHER);
     }
 
     #[tokio::test]
@@ -1184,59 +1168,20 @@ mod tests {
         const REFUSING_PUBLISHER: SessionId = SessionId::new(5);
         const ANSWERING_PUBLISHER: SessionId = SessionId::new(3);
         let table = InMemoryLocalPubSubDirectory::new();
-        let namespaces = Arc::new(NamespaceRegistry::default());
-        for publisher_session_id in [ANSWERING_PUBLISHER, REFUSING_PUBLISHER] {
-            namespaces.state().publish(
-                UpstreamRequestKey::new(publisher_session_id, 0),
-                SessionPeer::Client,
-                &ns("ns"),
-            );
-        }
-        let repository = session_repository_with_sessions(
-            vec![
-                (
-                    REFUSING_PUBLISHER,
-                    mock_session_answering_fetch(FetchAnswer::Refuse(
-                        RequestErrorCode::TrackDoesNotExist,
-                    )),
-                ),
-                (
-                    ANSWERING_PUBLISHER,
-                    mock_session_answering_fetch(FetchAnswer::FetchOk),
-                ),
-            ],
-            VerifiedToken::full_access(),
-        )
-        .await;
-        let target = Fetch
-            .resolve_fetch_target(
-                SessionId::new(2),
-                &MockFetchHandler::fetching(standalone_fetch_params(
-                    location(0, 0),
-                    location(1, 0),
-                )),
-                &table,
-                &TrackCacheStore::new(),
-            )
-            .unwrap();
+        let refusal = FetchAnswer::Refuse(RequestErrorCode::TrackDoesNotExist);
 
         // Act
-        let prepared = Fetch::create_upstream_fetch(
-            &RelayContext {
-                directory: Arc::new(table),
-                namespaces,
-                ..RelayContext::for_test(repository)
-            },
-            SessionPeer::Client,
-            &target,
+        let served_by = publisher_that_serves(
+            table,
+            [
+                (ANSWERING_PUBLISHER, FetchAnswer::FetchOk),
+                (REFUSING_PUBLISHER, refusal),
+            ],
         )
         .await;
 
         // Assert
-        assert_eq!(
-            prepared.unwrap().upstream_publisher_session_id,
-            ANSWERING_PUBLISHER
-        );
+        assert_eq!(served_by, ANSWERING_PUBLISHER);
     }
 
     struct HandledFetch {
@@ -2054,19 +1999,12 @@ mod tests {
     async fn resolve_joining_target_no_objects_published() {
         // Arrange
         let (table, key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(key, None),
-            delivery_control(true),
-        );
+        register_viewer(&table, key, None);
 
         // Act
         let result = Fetch.resolve_fetch_target(
-            SessionId::new(2),
-            &MockFetchHandler::fetching(relative_joining_fetch_params(100)),
+            VIEWER.session_id,
+            &MockFetchHandler::fetching(relative_joining_fetch_params(VIEWER.request_id)),
             &table,
             &TrackCacheStore::new(),
         );
@@ -2090,7 +2028,7 @@ mod tests {
     fn draft18_joining_fetch() -> MockFetchHandler {
         MockFetchHandler {
             joining_rule: draft18_joining_rule,
-            ..MockFetchHandler::fetching(relative_joining_fetch_params(100))
+            ..MockFetchHandler::fetching(relative_joining_fetch_params(VIEWER.request_id))
         }
     }
 
@@ -2101,8 +2039,8 @@ mod tests {
     ) {
         register_downstream(
             table,
-            SessionId::new(2),
-            100,
+            VIEWER.session_id,
+            VIEWER.request_id,
             SessionPeer::Client,
             subscription,
             delivery_control(forward),
@@ -2121,7 +2059,7 @@ mod tests {
 
         // Act
         let result = Fetch.resolve_fetch_target(
-            SessionId::new(2),
+            VIEWER.session_id,
             &draft18_joining_fetch(),
             &table,
             &TrackCacheStore::new(),
@@ -2151,7 +2089,7 @@ mod tests {
         // Act
         let target = Fetch
             .resolve_fetch_target(
-                SessionId::new(2),
+                VIEWER.session_id,
                 &draft18_joining_fetch(),
                 &table,
                 &TrackCacheStore::new(),
@@ -2170,7 +2108,7 @@ mod tests {
 
         // Act
         let result = Fetch.resolve_fetch_target(
-            SessionId::new(2),
+            VIEWER.session_id,
             &draft18_joining_fetch(),
             &table,
             &TrackCacheStore::new(),
@@ -2261,20 +2199,13 @@ mod tests {
         // Arrange
         let largest = location(10, 5);
         let (table, key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(key, Some(largest)),
-            delivery_control(true),
-        );
+        register_viewer(&table, key, Some(largest));
 
         // Act
         let target = Fetch
             .resolve_fetch_target(
-                SessionId::new(2),
-                &MockFetchHandler::fetching(relative_joining_fetch_params(100)),
+                VIEWER.session_id,
+                &MockFetchHandler::fetching(relative_joining_fetch_params(VIEWER.request_id)),
                 &table,
                 &TrackCacheStore::new(),
             )
@@ -2292,22 +2223,15 @@ mod tests {
         let track_key = TrackKey::new(ns("ns"), "track");
         let cache = cache_store.get_or_create(&track_key);
         let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(upstream_key, Some(location(1, 1))),
-            delivery_control(true),
-        );
+        register_viewer(&table, upstream_key, Some(location(1, 1)));
         let _open_g1 = open_group(&cache, 1, &[0, 1]);
 
         // Act
         let (target, source) = Fetch
             .resolve_target_and_source(
-                SessionId::new(2),
+                VIEWER.session_id,
                 &MockFetchHandler::fetching(FetchParams::RelativeJoining {
-                    joining_request_id: 100,
+                    joining_request_id: VIEWER.request_id,
                     joining_start: 1,
                 }),
                 &table,
@@ -2333,21 +2257,14 @@ mod tests {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
         let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(upstream_key, Some(location(2, 3))),
-            delivery_control(true),
-        );
+        register_viewer(&table, upstream_key, Some(location(2, 3)));
 
         // Act
         let (target, source) = Fetch
             .resolve_target_and_source(
-                SessionId::new(2),
+                VIEWER.session_id,
                 &MockFetchHandler::fetching(FetchParams::AbsoluteJoining {
-                    joining_request_id: 100,
+                    joining_request_id: VIEWER.request_id,
                     joining_start: 1,
                 }),
                 &table,
@@ -2370,21 +2287,14 @@ mod tests {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
         let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(upstream_key, Some(location(1, 1))),
-            delivery_control(true),
-        );
+        register_viewer(&table, upstream_key, Some(location(1, 1)));
 
         // Act
         let (target, source) = Fetch
             .resolve_target_and_source(
-                SessionId::new(2),
+                VIEWER.session_id,
                 &MockFetchHandler::fetching(FetchParams::RelativeJoining {
-                    joining_request_id: 100,
+                    joining_request_id: VIEWER.request_id,
                     joining_start: 5,
                 }),
                 &table,
@@ -2407,20 +2317,13 @@ mod tests {
         // Arrange
         let cache_store = Arc::new(TrackCacheStore::new());
         let (table, upstream_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(upstream_key, Some(location(1, 1))),
-            delivery_control(true),
-        );
+        register_viewer(&table, upstream_key, Some(location(1, 1)));
 
         // Act
         let result = Fetch.resolve_target_and_source(
-            SessionId::new(2),
+            VIEWER.session_id,
             &MockFetchHandler::fetching(FetchParams::AbsoluteJoining {
-                joining_request_id: 100,
+                joining_request_id: VIEWER.request_id,
                 joining_start: 2,
             }),
             &table,
@@ -2595,7 +2498,7 @@ mod tests {
         let (table, _signals) = table_with_ended_client_subscription(Some(location(0, 3)));
         let cache_store = Arc::new(TrackCacheStore::new());
         insert_aborted_group(&cache_store.get_or_create(&track_key()), 0, &[0, 1]);
-        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(100));
+        let handler = MockFetchHandler::fetching(relative_joining_fetch_params(VIEWER.request_id));
         let oks = handler.oks.clone();
         let errors = handler.errors.clone();
 

@@ -226,8 +226,6 @@ mod tests {
     };
 
     use super::*;
-    use crate::modules::test_support::directory_fixtures::delivery_control;
-    use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use crate::modules::test_support::ns;
     use crate::modules::{
         auth::{
@@ -241,7 +239,7 @@ mod tests {
         directory::{InMemoryLocalPubSubDirectory, track::SubscriptionInitiator},
         domain::track_key::TrackKey,
         test_support::{
-            directory_fixtures::{PUBLISHER_SESSION, register_downstream, table_with_upstream},
+            directory_fixtures::{PUBLISHER_SESSION, register_viewer, table_with_upstream},
             mock_session::{
                 MockPublishNamespaceHandler, RecordedControlMessages,
                 recorded_session_answering_subscribe, session_repository_with_session, wait_until,
@@ -283,15 +281,7 @@ mod tests {
         // Arrange
         let (table, track_key) = table_with_upstream(SubscriptionInitiator::Subscriber);
         let table = Arc::new(table);
-        register_downstream(
-            &table,
-            SessionId::new(2),
-            100,
-            SessionPeer::Client,
-            downstream_subscription(track_key.clone(), None),
-            delivery_control(true),
-        )
-        .unwrap();
+        register_viewer(&table, track_key.clone(), None).unwrap();
 
         // Act
         let recorded = announce(&table).await;
