@@ -6,7 +6,8 @@ import { audioDecoderConfig } from '../internal/decoders/audioDecoderConfig'
 import { callPage } from '../internal/callPage'
 import { monotonicUnixMicros } from '../internal/clock'
 import { OBJECT_STATUS_END_OF_GROUP } from '../internal/groupOrderGate'
-import { type AudioLevel, readLocHeader } from '../internal/loc'
+import { fragmentCaptureMicros, mediaTimescale } from '../internal/fmp4'
+import { type AudioLevel, TIMESTAMP_ID, readLocHeader } from '../internal/loc'
 import { isAtOrBefore } from '../internal/location'
 import { AddedAudioTrack, type AddedAudioTrackListener } from './addedAudioTrack'
 import { AddedTextTrack, type AddedTextTrackListener } from './addedTextTrack'
@@ -1455,14 +1456,19 @@ export class LivePlayer {
     if (!cmaf) {
       this.locLive.configureTrack(kind, track)
     }
+    const source = cmaf && kind === 'audio' ? this.cmafSourceOf({ name, track }) : undefined
+    const audioTimescale = source && mediaTimescale(source.initSegment)
     await this.subscriptions.subscribe(
       kind,
       name,
       track,
-      (groupId, object, cached) =>
-        cmaf
-          ? this.handleCmafObject(kind, name, groupId, object)
-          : this.handleLocObject(kind, name, groupId, object, cached),
+      (groupId, object, cached) => {
+        if (cmaf) {
+          this.handleCmafObject(kind, name, groupId, object, cached, audioTimescale)
+        } else {
+          this.handleLocObject(kind, name, groupId, object, cached)
+        }
+      },
       kind === 'video'
     )
   }
@@ -1553,7 +1559,14 @@ export class LivePlayer {
     this.locLive.push(kind, groupId, object, codec, cached)
   }
 
-  private handleCmafObject(kind: MediaKind, trackName: string, groupId: bigint, object: ReceivedObject): void {
+  private handleCmafObject(
+    kind: MediaKind,
+    trackName: string,
+    groupId: bigint,
+    object: ReceivedObject,
+    cached: boolean,
+    audioTimescale: number | undefined
+  ): void {
     if (object.objectStatus != null) {
       return
     }
@@ -1561,7 +1574,10 @@ export class LivePlayer {
       this.videoObjectCount += 1
       this.notePlaying(trackName)
     } else {
-      this.timeline.audio.record(groupId, undefined)
+      // CMAF objects carry no LOC header; their capture time is the fragment's decode time.
+      const captureMicros = audioTimescale && fragmentCaptureMicros(object.objectPayload, audioTimescale)
+      const locHeader = captureMicros ? [{ id: TIMESTAMP_ID, value: { varint: captureMicros } }] : undefined
+      this.timeline.audio.record(groupId, locHeader, cached)
     }
     this.cmafLive.append(kind, object)
   }

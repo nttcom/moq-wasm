@@ -331,8 +331,8 @@ export class ReviewSession {
   /// audio whose groups are numbered apart from the video's, the groups at the
   /// video's capture times. Audio of another broadcast than the video is taken
   /// to be numbered apart until a group ID known in both tracks shows otherwise.
-  /// When no audio start is known (CMAF, a recording), the video's group IDs are
-  /// used.
+  /// When no audio start is known (a recording, CMAF whose decode times are not
+  /// wall-clock), the video's group IDs are used.
   private async awaitAudioRange(
     sound: PlayedTrack,
     start: bigint,
