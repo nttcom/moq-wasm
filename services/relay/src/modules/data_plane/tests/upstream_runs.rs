@@ -418,3 +418,44 @@ async fn a_gap_one_upstream_stream_skipped_stays_on_the_downstream_stream() {
     // Assert
     assert_eq!(sent_until_quiet(&mut egress).await, ["2"]);
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_resumed_reader_gets_no_fin_past_a_stream_reset_before_its_first_object() {
+    // A stream reset before its header arrives is unknown to the relay.
+    for header_read in [false, true] {
+        // Arrange: a subscriber got objects 0 and 1, paused and resumed, and
+        // the stream that carries objects 2 and 3 is reset
+        let harness = RelayHarness::new();
+        let mut egress = harness.start_egress(None).await;
+        let mut old_stream = harness.open_upstream_stream();
+        old_stream.header(0);
+        old_stream.objects(&[0, 1]);
+        assert_eq!(sent_until_quiet(&mut egress).await, ["0", "1"]);
+        egress.pause();
+        assert_eq!(sent_until_quiet(&mut egress).await, ["reset"]);
+        egress.resume(Some(location(0, 1)));
+        let mut lost_stream = harness.open_upstream_stream();
+        if header_read {
+            lost_stream.header(0);
+        }
+        lost_stream.reset();
+        lost_stream.wait_reader_end().await;
+
+        // Act: the publisher goes on at object 4, and the old stream is reset
+        let mut new_stream = harness.open_upstream_stream();
+        new_stream.header(0);
+        new_stream.objects(&[4]);
+        assert_eq!(sent_until_quiet(&mut egress).await, ["4"]);
+        old_stream.reset();
+        old_stream.wait_reader_end().await;
+        new_stream.fin();
+        new_stream.wait_reader_end().await;
+
+        // Assert
+        assert_eq!(
+            sent_until_quiet(&mut egress).await,
+            ["reset"],
+            "header read: {header_read}"
+        );
+    }
+}
