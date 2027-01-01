@@ -8,7 +8,7 @@ use moqt::{
 use std::{ops::Range, pin::pin, sync::Arc, time::Duration};
 
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
     task::JoinSet,
     time::Instant,
 };
@@ -82,6 +82,8 @@ pub(crate) struct GroupSender {
     upstream_end_receiver: watch::Receiver<bool>,
     group_positions: GroupPositions,
     schedule_over_sender: watch::Sender<bool>,
+    /// A permit for each send task that may run, `MAX_CONCURRENT_SEND_TASKS`.
+    send_slots: Arc<Semaphore>,
     unencodable: Unencodable,
 }
 
@@ -175,6 +177,9 @@ struct SubgroupSource {
     schedule_over_receiver: watch::Receiver<bool>,
     position: Option<Arc<GroupPosition>>,
     _group_runs: GroupRunsToken,
+    send_slots: Arc<Semaphore>,
+    /// The task's share of `send_slots`.
+    send_slot: Option<OwnedSemaphorePermit>,
     #[cfg(test)]
     steps: Arc<SendTaskSteps>,
 }
@@ -202,6 +207,8 @@ enum SubgroupNext {
 enum DatagramNext {
     Cache(NextDatagram),
     End,
+    /// The group lies at or past the End Group.
+    PastEnd,
     Held,
 }
 
@@ -452,7 +459,7 @@ impl SubgroupSource {
         );
         tokio::select! {
             biased;
-            () = past_end => DatagramNext::End,
+            () = past_end => DatagramNext::PastEnd,
             next = next => {
                 match next {
                     Ok(next) => match interruption(
@@ -461,7 +468,7 @@ impl SubgroupSource {
                         resumes,
                         None,
                     ) {
-                        Some(SubgroupNext::PastEnd) => DatagramNext::End,
+                        Some(SubgroupNext::PastEnd) => DatagramNext::PastEnd,
                         Some(SubgroupNext::Held) => DatagramNext::Held,
                         _ => DatagramNext::Cache(next),
                     },
@@ -511,11 +518,45 @@ impl SubgroupSource {
         };
         let control =
             released.or_else(|| Some(*self.delivery_control_receiver.borrow()).filter(releases))?;
-        if control.is_past_end(group_id) {
-            return None;
+        // Past the End Group the task reads on, to be told `PastEnd`, and
+        // follows the resume only once an update takes the group back.
+        if !control.is_past_end(group_id) {
+            self.resumes = control.resumes;
         }
-        self.resumes = control.resumes;
         Some(control)
+    }
+
+    /// An update can take a group back in that an End Group left out before
+    /// the scheduler saw that End Group, and the scheduler takes no run twice.
+    /// Waits for such an update, or for the end of the schedule, which the End
+    /// Group brings once the scheduler sees it, and returns whether the group
+    /// is back.
+    async fn back_within_end_group(&mut self) -> bool {
+        #[cfg(test)]
+        self.steps.before(SendTaskStep::LeftOut).await;
+        // A waiting task gives its slot up: these tasks would otherwise stop
+        // the next one, and with it the end of the schedule, from being taken.
+        let had_slot = self.send_slot.take().is_some();
+        let group_id = self.key.group_id();
+        let within =
+            move |control: &DeliveryControl| !control.resuming && !control.is_past_end(group_id);
+        let mut back = tokio::select! {
+            biased;
+            control = self.delivery_control_receiver.wait_for(within) => control.is_ok(),
+            _ = self.schedule_over_receiver.wait_for(|over| *over) => false,
+        };
+        if !back {
+            // An update not yet applied may still take the group back.
+            back = self
+                .delivery_control_receiver
+                .wait_for(|control| !control.resuming)
+                .await
+                .is_ok_and(|control| within(&control));
+        }
+        if back && had_slot {
+            self.send_slot = self.send_slots.clone().acquire_owned().await.ok();
+        }
+        back
     }
 
     async fn held_datagram(&mut self) -> Option<Option<moqt::object::Location>> {
@@ -547,9 +588,13 @@ impl SubgroupSource {
                 };
             }
         };
-        self.released(subgroup_ended)
-            .await?
-            .resume_object_id(self.key.group_id(), unsent)
+        let control = self.released(subgroup_ended).await?;
+        let group_id = self.key.group_id();
+        if control.is_past_end(group_id) {
+            return Some(unsent);
+        }
+        control
+            .resume_object_id(group_id, unsent)
             .map(ObjectCursor::At)
     }
 }
@@ -605,6 +650,11 @@ impl ArrivingDatagrams {
                 }
                 DatagramNext::Cache(NextDatagram::Finished | NextDatagram::Aborted)
                 | DatagramNext::End => return None,
+                DatagramNext::PastEnd => {
+                    if !self.source.back_within_end_group().await {
+                        return None;
+                    }
+                }
                 DatagramNext::Held => match self.source.held_datagram().await {
                     Some(largest) => {
                         if let Some(largest) = largest {
@@ -677,6 +727,7 @@ impl GroupSender {
             delivery_control_receiver,
             upstream_end_receiver,
             schedule_over_sender: watch::channel(false).0,
+            send_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_SEND_TASKS)),
         }
     }
 
@@ -694,6 +745,8 @@ impl GroupSender {
             schedule_over_receiver: self.schedule_over_sender.subscribe(),
             position,
             _group_runs: self.cache.hold_group_runs(task.key.group_id()),
+            send_slots: self.send_slots.clone(),
+            send_slot: None,
             #[cfg(test)]
             steps: Arc::default(),
         }
@@ -727,11 +780,17 @@ impl GroupSender {
             .publisher
             .mixes_forwarding_preferences();
         let mut single_preference: Option<SinglePreference> = None;
+        let send_slots = self.send_slots.clone();
 
         loop {
             tokio::select! {
-                task = self.receiver.recv(),
-                    if !*self.schedule_over_sender.borrow() && joinset.len() < MAX_CONCURRENT_SEND_TASKS => {
+                task = async {
+                    // Only once a task may start. The slot is not held while
+                    // waiting, so that a task coming back within the End
+                    // Group can take it.
+                    drop(send_slots.acquire().await);
+                    self.receiver.recv().await
+                }, if !*self.schedule_over_sender.borrow() => {
                     let Some(task) = task else {
                         self.schedule_over_sender.send_replace(true);
                         continue;
@@ -751,8 +810,9 @@ impl GroupSender {
                     } else {
                         arrived_as_datagram
                     };
+                    let send_slot = send_slots.clone().acquire_owned().await.ok();
                     if as_datagram {
-                        let send = DatagramSendTask {
+                        let mut send = DatagramSendTask {
                             source: self.source(&task, None),
                             object_id: task.object_id,
                             egress: DatagramEgress {
@@ -766,6 +826,7 @@ impl GroupSender {
                                 unencodable: self.unencodable.clone(),
                             },
                         };
+                        send.source.send_slot = send_slot;
                         if arrived_as_datagram {
                             joinset.spawn(Self::send_arriving_datagrams(send));
                         } else {
@@ -775,7 +836,7 @@ impl GroupSender {
                     }
                     let factory = self.stream_factory(&mut stream_factory);
                     let position = Arc::new(self.group_positions.enter(task.key.group_id()));
-                    let send = StreamSendTask {
+                    let mut send = StreamSendTask {
                         source: self.source(&task, Some(position)),
                         object_id: task.object_id,
                         factory,
@@ -786,6 +847,7 @@ impl GroupSender {
                         unencodable: self.unencodable.clone(),
                         keeps_one_preference,
                     };
+                    send.source.send_slot = send_slot;
                     match task.key {
                         SubgroupKey::Stream { group_id, subgroup_id } => {
                             let span = tracing::debug_span!(
@@ -965,9 +1027,16 @@ impl GroupSender {
                     return sent;
                 }
                 SubgroupNext::PastEnd => {
-                    Self::reset(sender, &task.delivery_stats, DataStreamResetCode::Cancelled).await;
-                    sent.end_reason = "left_range";
-                    return sent;
+                    waited = None;
+                    stream_priority = None;
+                    last_deadline = None;
+                    Self::abandon_stream(&mut task, &mut sender, DataStreamResetCode::Cancelled)
+                        .await;
+                    if !task.source.back_within_end_group().await {
+                        sent.end_reason = "left_range";
+                        return sent;
+                    }
+                    continue;
                 }
                 SubgroupNext::Reprioritized => {
                     if let (Some(sender), Some(priority)) =
@@ -1609,6 +1678,12 @@ impl GroupSender {
                     cursor = ObjectCursor::after(object_id);
                     continue;
                 }
+                SubgroupNext::PastEnd => {
+                    if source.back_within_end_group().await {
+                        continue;
+                    }
+                    return;
+                }
                 SubgroupNext::Held => match source.held(cursor).await {
                     Some(object_id) => {
                         cursor = object_id;
@@ -1895,7 +1970,7 @@ mod tests {
         DeliverySignals, Downstream, GroupPositions, GroupSendTask, GroupSender,
         MAX_CONCURRENT_SEND_TASKS, NextObject, PIECE_BUFFER, PreemptibleStreams, RELAY_QUIET_TIME,
         STREAM_CREDIT_TIMEOUT, SendingBytes, SessionPeer, SharedStreamSenderFactory,
-        StreamSendTask, send_failure_reason,
+        SinglePreference, StreamSendTask, send_failure_reason,
     };
     use crate::modules::session::session_repository::SessionEgress;
     use crate::modules::test_support::ns;
@@ -2747,6 +2822,93 @@ mod tests {
                 .map(|end| end.status_code),
             None
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_group_an_update_takes_back_within_the_end_group_goes_on_a_new_stream() {
+        // Arrange: object 0 of the group went out
+        let cache = Arc::new(TrackCache::new());
+        let open = open_group(&cache, 0, &[0]);
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (task_sender, control_sender) = run_group_sender_controlled(
+            &cache,
+            publisher,
+            delivery_control(true),
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        task_sender.send(send_task(0)).await.unwrap();
+        assert_eq!(
+            next_events(&mut observers.sent, 2).await,
+            ["header 0", "0/0"]
+        );
+
+        // Act: the End Group moves before the group, which only the send task
+        // sees, and back
+        control_sender.send_modify(|control| control.end_group_exclusive = Some(0));
+        assert_eq!(
+            next_events(&mut observers.sent, 1).await,
+            ["reset Cancelled"]
+        );
+        control_sender.send_modify(|control| control.end_group_exclusive = None);
+        open.insert(stream_object(0, 1)).unwrap();
+        open.finish();
+
+        // Assert
+        assert_eq!(
+            next_events(&mut observers.sent, 3).await,
+            ["header 0", "0/1", "fin"]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn datagrams_an_update_takes_back_within_the_end_group_are_sent() {
+        // Both sources of datagrams: arriving ones, and a subgroup sent as them.
+        for arrives_as_datagrams in [true, false] {
+            // Arrange: object 0 of the group went out
+            let cache = Arc::new(TrackCache::new());
+            let (publisher, mut observers) = MockPublisher::channel_mixing(false);
+            let (key, object): (_, fn(u64, u64) -> CachedObject) = if arrives_as_datagrams {
+                (SubgroupKey::Datagram { group_id: 0 }, datagram_object)
+            } else {
+                cache.fix_single_preference(SessionId::new(2), SinglePreference::Datagrams);
+                (stream_key(0), stream_object)
+            };
+            let mut subgroup_opened_receiver = cache.subscribe_subgroup_opened();
+            let open = cache.open_subgroup(key);
+            let generation = subgroup_opened_receiver.try_recv().unwrap().generation;
+            open.insert(object(0, 0)).unwrap();
+            let (task_sender, control_sender) = run_group_sender_controlled(
+                &cache,
+                publisher,
+                delivery_control(true),
+                mpsc::channel(1).0,
+                Arc::default(),
+            );
+            task_sender
+                .send(GroupSendTask {
+                    key,
+                    ..send_task_in_generation(0, generation)
+                })
+                .await
+                .unwrap();
+            within(observers.sent.recv()).await;
+
+            // Act: the End Group moves before the group, which only the send
+            // task sees, and back
+            control_sender.send_modify(|control| control.end_group_exclusive = Some(0));
+            settle().await;
+            control_sender.send_modify(|control| control.end_group_exclusive = None);
+            settle().await;
+            open.insert(object(0, 1)).unwrap();
+
+            // Assert
+            let sent = within(observers.sent.recv()).await;
+            assert!(
+                matches!(&sent, Some(Sent::Datagram(object)) if object.location.object_id == 1),
+                "arrives as datagrams: {arrives_as_datagrams}, {sent:?}"
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]
@@ -3701,7 +3863,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_held_stream_whose_group_leaves_the_range_is_not_resumed() {
+    async fn a_held_stream_whose_group_leaves_the_range_ends_as_left_range() {
         // Arrange
         let cache = Arc::new(TrackCache::new());
         let _open = open_group(&cache, 0, &[0]);
@@ -3711,10 +3873,11 @@ mod tests {
         let (sent, ()) = tokio::join!(send_stream_of_group_0(&cache, control_receiver), async {
             tokio::task::yield_now().await;
             control_sender.send_modify(|control| control.end_group_exclusive = Some(0));
+            drop(control_sender);
         });
 
         // Assert
-        assert_eq!(sent, (0, "not_resumed"));
+        assert_eq!(sent, (0, "left_range"));
     }
 
     #[tokio::test]

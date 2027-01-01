@@ -13,6 +13,7 @@ pub(crate) enum SendTaskStep {
     #[default]
     Read,
     Held,
+    LeftOut,
 }
 
 /// Lets every step pass until `hold`.

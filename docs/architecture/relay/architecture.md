@@ -307,6 +307,7 @@ A consumer has a runner, which owns a scheduler and a group sender. The schedule
 - The Start Location is a lower bound. It need not exist, and the first cached group may lie above it.
 - The scheduler scans the cache again after it missed events, after every restart, and when an update moves the End Group out past cached groups, so a missed event loses nothing.
 - A subgroup is scheduled once. When an update leaves out an object that an open stream would send next, or pauses delivery, the stream is reset. The next object goes on a new stream, because a stream must not skip an object (draft-18 §11.4.3).
+- A send task whose group the End Group leaves out resets its stream and waits until the schedule ends, without counting against the 256: the scheduler gets no further while its tasks are not taken. An update may take the group back before the scheduler saw that End Group, and the scheduler does not schedule the run again.
 - While an update is taken and not yet applied, the scheduler ends the subscription neither for its End Group nor for the upstream's end. The update can still move the End Group and has objects to send. Nor does the End Group end it while an opened subgroup is unread, which can still be one to send.
 - Datagrams go out in arrival order, so reordered and late ones are each sent once.
 - A FIN never covers an object the stream passed: if one arrived in a skipped ID gap, the stream is reset.
