@@ -164,6 +164,14 @@ export function checkInteger(name: string, value: number | undefined, min: numbe
   }
 }
 
+/// `checkInteger` for an argument without a default: wasm takes a missing one as 0.
+function checkRequiredInteger(name: string, value: number, min: number, max: number): void {
+  if (value === undefined) {
+    throw new RangeError(`${name} is undefined`)
+  }
+  checkInteger(name, value, min, max)
+}
+
 export function checkDeliveryTimeout(timeout: number | undefined): void {
   checkInteger('delivery timeout', timeout, 1, 0xffff_ffff)
 }
@@ -322,7 +330,7 @@ export class MoqSession {
     options: MoqSubscribeGroupStartOptions = {}
   ): Promise<MoqSubscription> {
     checkSubscribeNumbers(options)
-    checkInteger('new group after', newGroupAfter, 0, 0xffff_ffff)
+    checkRequiredInteger('new group after', newGroupAfter, 0, 0xffff_ffff)
     const subscription = await request('SUBSCRIBE', () =>
       this.inner.subscribeGroupStart(
         namespace,
@@ -504,7 +512,7 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
   /// Changes the Subscriber Priority (draft-14 §7.1): the relay sends a lower
   /// value first, and orders what it has not sent yet by the new value.
   async setPriority(priority: number): Promise<void> {
-    checkInteger('subscriber priority', priority, 0, 0xff)
+    checkRequiredInteger('subscriber priority', priority, 0, 0xff)
     await this.call(() => this.inner.setPriority(priority))
   }
 

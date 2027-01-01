@@ -140,6 +140,26 @@ test('a request the relay rejects throws a RequestError with its code', async ()
   expect((error as RequestError).errorCode).toBe(0x4n)
 })
 
+test('a missing priority or new group threshold is refused instead of sent as 0', async () => {
+  // Arrange
+  const sent: unknown[] = []
+  const send = async (...args: unknown[]) => {
+    sent.push(args)
+    return wasmSubscription({})
+  }
+  const subscription = new MoqSubscription(wasmSubscription({ setPriority: send }))
+  const session = new MoqSession({
+    closed: new Promise(() => {}),
+    subscribeGroupStart: send
+  } as unknown as ConstructorParameters<typeof MoqSession>[0])
+  const missing = undefined as unknown as number
+
+  // Act / Assert
+  await expect(subscription.setPriority(missing)).rejects.toThrow('subscriber priority is undefined')
+  await expect(session.subscribeGroupStart(['live'], 'video', missing)).rejects.toThrow('new group after is undefined')
+  expect(sent).toEqual([])
+})
+
 test('a PUBLISH the relay rejects throws a RequestError with its code', async () => {
   // Arrange
   const rejection = Object.assign(new Error('unauthorized'), { code: 0x1n })
