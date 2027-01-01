@@ -97,7 +97,7 @@ The authorized `GET /api/*` reads of all clients together are capped at 10 per s
 Statistics requests of apps anyone can read as (`anon`, `temp-*`) share 16 permits, wait up to 5 s for one, and then answer `503 stats_busy`; registered and relay apps take no permit. ClickHouse runs every `SELECT` read-only, stops it after 20 s, and cancels it when the server's connection closes.
 
 ### Access & Privacy (`viewer::viewer_app`, `app_verifier::AppVerifier`)
-- **Auth**: No `Authorization` → `anon`. With Bearer token → VTS verify + `SignedToken::check` + require `subscribe == ""` (prevents room-scoped tokens reading whole app; wrong claim `403`, invalid `401`, missing/down VTS `503`). Verified tokens cache in memory (cleared at 1,024 entries) for up to 60 s, or until `check` fails, so a rotated secret or deleted app takes effect within a minute.
+- **Auth**: No `Authorization` → `anon`. With Bearer token → VTS verify + `SignedToken::check` + require `subscribe == ""` (prevents room-scoped tokens reading whole app; wrong claim `403 forbidden`, malformed header `401 unauthorized`, rejected token `401 invalid_token`, claims that fail `check` `401 invalid_token_lifetime`, missing/down VTS `503 vts_unavailable`). Verified tokens cache in memory (cleared at 1,024 entries) for up to 60 s, or until `check` fails, so a rotated secret or deleted app takes effect within a minute.
 - **Demo usage**: `/api/demo-usage` requires a relay app's token (`viewer_demos`: none `401`, a client app's `403`), because its namespaces reveal temporary `appId`s, which are meant to be unguessable.
 - **Snapshot scoping**: Keeps only the app's client sessions, tracks, and subscriptions. Inter-relay sessions stay only when referenced, stripped of counters (leaving only ID, peer, addresses); relay `process` figures are omitted.
 - **IP masking**: Client IPs are masked before leaving the server (`203.0.113.x:50123`, IPv6 keeps first 3 groups, port kept); relay IPs remain unmasked for link resolution; ClickHouse keeps raw IPs.
@@ -132,7 +132,7 @@ Exported as OTLP metrics every 10 s (`service.name=relay`, `relay.id`) for Hyper
 
 ## Client Telemetry
 
-VPC-isolated collectors cannot be reached directly by browsers, Python bots, Rust SDK apps, or `moq-cli`, so they `POST /api/client-telemetry` (`telemetry::client_report::ClientReport`) to `observability`, which forwards OTLP/JSON (`502` on collector or VTS error).
+VPC-isolated collectors cannot be reached directly by browsers, Python bots, Rust SDK apps, or `moq-cli`, so they `POST /api/client-telemetry` (`telemetry::client_report::ClientReport`) to `observability`, which forwards OTLP/JSON (`502 collector_unavailable` on collector error, `503 vts_unavailable` on VTS error).
 
 ### Request, Limits & Rate Limiting
 - **Body**: `{ token?, service?, clientId, page, logs, stats, publisherStats, spans }`. `service` must be `browser` (default), `moq-cli`, `python`, or `rust` (`400` otherwise). Ignores `Content-Type` so browsers can use `text/plain` with `navigator.sendBeacon` (no CORS preflight).

@@ -4,7 +4,7 @@ mod report;
 
 use std::{net::IpAddr, sync::Arc};
 
-use auth_token::{ANONYMOUS_APP_ID, VtsVerifyError, unix_now_ms};
+use auth_token::{ANONYMOUS_APP_ID, AuthorizeError, unix_now_ms};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
 use hyper::{HeaderMap, StatusCode, body::Incoming};
 
@@ -29,8 +29,7 @@ pub(crate) enum Rejection {
     RateLimited,
     TooLarge,
     Invalid(anyhow::Error),
-    Unauthorized,
-    VtsUnavailable,
+    Token(AuthorizeError),
     CollectorUnavailable,
 }
 
@@ -40,8 +39,8 @@ impl Rejection {
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Invalid(_) => StatusCode::BAD_REQUEST,
-            Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::VtsUnavailable | Self::CollectorUnavailable => StatusCode::BAD_GATEWAY,
+            Self::Token(error) => error.http_error().0,
+            Self::CollectorUnavailable => StatusCode::BAD_GATEWAY,
         }
     }
 
@@ -50,8 +49,7 @@ impl Rejection {
             Self::RateLimited => "rate_limited".to_string(),
             Self::TooLarge => "too_large".to_string(),
             Self::Invalid(error) => format!("invalid_report: {error:#}"),
-            Self::Unauthorized => "unauthorized".to_string(),
-            Self::VtsUnavailable => "vts_unavailable".to_string(),
+            Self::Token(error) => error.http_error().1.to_string(),
             Self::CollectorUnavailable => "collector_unavailable".to_string(),
         }
     }
@@ -105,16 +103,7 @@ impl ClientTelemetry {
         let (Some(verifier), Some(token)) = (&self.verifier, token) else {
             return Ok(ANONYMOUS_APP_ID.to_string());
         };
-        let verified = verifier.verify(token).await.map_err(|error| match error {
-            VtsVerifyError::Unauthorized(_) => {
-                tracing::debug!(%error, "client telemetry rejected");
-                Rejection::Unauthorized
-            }
-            _ => {
-                tracing::warn!(%error, "client telemetry was not verified");
-                Rejection::VtsUnavailable
-            }
-        })?;
+        let verified = verifier.verify(token).await.map_err(Rejection::Token)?;
         Ok(verified.app_id)
     }
 
@@ -156,7 +145,10 @@ impl ClientTelemetry {
 mod tests {
     use std::sync::Arc;
 
-    use http_server::{HttpServer, testing::StubServer};
+    use http_server::{
+        HttpServer,
+        testing::{REFUSED_URL, StubServer},
+    };
     use hyper::StatusCode;
     use serde_json::{Value, json};
 
@@ -240,7 +232,7 @@ mod tests {
         })
     }
 
-    async fn post(observability: &Observability, body: String) -> StatusCode {
+    async fn answer(observability: &Observability, body: String) -> reqwest::Response {
         reqwest::Client::new()
             .post(&observability.url)
             .header("content-type", "text/plain")
@@ -248,7 +240,10 @@ mod tests {
             .send()
             .await
             .unwrap()
-            .status()
+    }
+
+    async fn post(observability: &Observability, body: String) -> StatusCode {
+        answer(observability, body).await.status()
     }
 
     #[tokio::test]
@@ -295,10 +290,32 @@ mod tests {
         let observability = observability(&collector, Some(format!("{}/verify", vts.url()))).await;
 
         // Act
-        let status = post(&observability, report(Some("jwt")).to_string()).await;
+        let response = answer(&observability, report(Some("jwt")).to_string()).await;
 
         // Assert
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.text().await.unwrap(),
+            r#"{"error":"invalid_token"}"#
+        );
+        assert!(collector.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_token_that_cannot_be_verified_while_the_vts_is_down_forwards_nothing() {
+        // Arrange
+        let collector = collector().await;
+        let observability = observability(&collector, Some(format!("{REFUSED_URL}/verify"))).await;
+
+        // Act
+        let response = answer(&observability, report(Some("jwt")).to_string()).await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.text().await.unwrap(),
+            r#"{"error":"vts_unavailable"}"#
+        );
         assert!(collector.requests().is_empty());
     }
 

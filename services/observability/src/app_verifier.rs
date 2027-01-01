@@ -4,7 +4,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use auth_token::{ClaimPolicy, SignedToken, VtsClient, VtsVerifyError};
+use auth_token::{AuthorizeError, ClaimPolicy, SignedToken, VtsClient, VtsVerifyError};
 
 const MAX_CACHED_TOKENS: usize = 1024;
 const CACHE_TTL: Duration = Duration::from_secs(60);
@@ -22,7 +22,7 @@ impl AppVerifier {
         }
     }
 
-    pub(crate) async fn verify(&self, token: &str) -> Result<SignedToken, VtsVerifyError> {
+    pub(crate) async fn verify(&self, token: &str) -> Result<SignedToken, AuthorizeError> {
         if let Some(cached) = self.cached(token, SystemTime::now()) {
             return Ok(cached);
         }
@@ -63,26 +63,24 @@ impl AppVerifier {
         skip_all,
         fields(outcome = tracing::field::Empty)
     )]
-    async fn verify_with_vts(&self, token: &str) -> Result<SignedToken, VtsVerifyError> {
-        let result = self.request_verification(token).await;
-        tracing::Span::current().record("outcome", outcome(&result));
+    async fn verify_with_vts(&self, token: &str) -> Result<SignedToken, AuthorizeError> {
+        let result = self
+            .vts
+            .authenticate(Some(token), ClaimPolicy::default())
+            .await;
+        let outcome = match &result {
+            Ok(_) => "verified",
+            Err(error @ AuthorizeError::Verify(VtsVerifyError::Unavailable(_))) => {
+                tracing::warn!(%error, "token was not verified");
+                "unavailable"
+            }
+            Err(error) => {
+                tracing::debug!(%error, "token refused");
+                "unauthorized"
+            }
+        };
+        tracing::Span::current().record("outcome", outcome);
         result
-    }
-
-    async fn request_verification(&self, token: &str) -> Result<SignedToken, VtsVerifyError> {
-        let signed = self.vts.verify(token).await?;
-        signed
-            .check(ClaimPolicy::default(), SystemTime::now())
-            .map_err(|error| VtsVerifyError::Unauthorized(error.to_string()))?;
-        Ok(signed)
-    }
-}
-
-fn outcome(result: &Result<SignedToken, VtsVerifyError>) -> &'static str {
-    match result {
-        Ok(_) => "verified",
-        Err(VtsVerifyError::Unauthorized(_)) => "unauthorized",
-        Err(_) => "unavailable",
     }
 }
 
@@ -90,7 +88,7 @@ fn outcome(result: &Result<SignedToken, VtsVerifyError>) -> &'static str {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use auth_token::{VtsVerifyError, unix_now};
+    use auth_token::{AuthorizeError, unix_now};
     use http_server::testing::StubServer;
     use hyper::StatusCode;
 
@@ -142,7 +140,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_the_vts_signed_but_already_expired_is_unauthorized() {
+    async fn a_token_the_vts_signed_but_already_expired_has_invalid_claims() {
         // Arrange
         let vts = StubServer::run(StatusCode::OK, answer(940, 1_000)).await;
         let verifier = AppVerifier::new(format!("{}/verify", vts.url()));
@@ -151,6 +149,6 @@ mod tests {
         let result = verifier.verify("jwt").await;
 
         // Assert
-        assert!(matches!(result, Err(VtsVerifyError::Unauthorized(_))));
+        assert!(matches!(result, Err(AuthorizeError::InvalidClaims(_))));
     }
 }
