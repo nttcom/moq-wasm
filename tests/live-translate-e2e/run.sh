@@ -5,8 +5,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 source tests/compose-relays.sh
 
-export RELAY_STDOUT_FILTER="${RELAY_STDOUT_FILTER:-relay=info,moqt=info}"
-export RELAY_LOG_FILTER="${RELAY_LOG_FILTER:-relay=info,moqt=info}"
 LIVE_TRANSLATE_PID=""
 LIVE_TRANSLATE_PORT=18090
 # The VTS verifies a temporary app's token with this secret.

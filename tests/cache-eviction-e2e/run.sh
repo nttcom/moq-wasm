@@ -5,8 +5,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 source tests/compose-relays.sh
 
-export RELAY_STDOUT_FILTER="${RELAY_STDOUT_FILTER:-relay=info,moqt=info}"
-export RELAY_LOG_FILTER="${RELAY_LOG_FILTER:-relay=info,moqt=info}"
 # Shorten eviction so the client's before/after-TTL assertions run in seconds.
 # The client sleeps assume TTL=5s / interval=1s (see tests/cache-eviction-e2e).
 export RELAY_CACHE_TTL_SECS="${RELAY_CACHE_TTL_SECS:-5}"
