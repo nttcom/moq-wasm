@@ -1263,7 +1263,15 @@ impl FakePublisher {
                 };
                 let remaining = serving.handle(event).await;
                 if let Some((request_id, Some(track_name))) = subscribe {
-                    if remaining.is_none() {
+                    let served = remaining.is_none();
+                    // As a publisher answers for a track it does not have.
+                    if let Some(SessionEvent::Subscribe(handler)) = remaining {
+                        handler
+                            .error(RequestErrorCode::TrackDoesNotExist, "no such track".into())
+                            .await
+                            .unwrap();
+                    }
+                    if served {
                         active.insert(request_id, track_name.clone());
                         let count = counts.entry(track_name.clone()).or_default();
                         *count += 1;
@@ -1272,6 +1280,7 @@ impl FakePublisher {
                         *most = (*most).max(*count);
                     }
                     let _ = served_sender.send(track_name);
+                    continue;
                 }
                 if let Some(request_id) = unsubscribe
                     && remaining.is_none()

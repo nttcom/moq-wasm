@@ -132,19 +132,13 @@ async fn record_part(
                             if let Some(track) = video.take() {
                                 track.close().await;
                             }
-                            video = match video_name {
-                                Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::NextGroupStart, CurrentGroup::Skipped).await?),
-                                None => None,
-                            };
+                            video = subscribe_media(source, video_name, FilterType::NextGroupStart).await?;
                         }
                         if audio.as_ref().map(|t| t.name.as_str()) != audio_name {
                             if let Some(track) = audio.take() {
                                 track.close().await;
                             }
-                            audio = match audio_name {
-                                Some(name) => Some(ArchiveTrack::subscribe(source.session, source.namespace, name, FilterType::LargestObject, CurrentGroup::Skipped).await?),
-                                None => None,
-                            };
+                            audio = subscribe_media(source, audio_name, FilterType::LargestObject).await?;
                         }
                         selected = selection;
                     }
@@ -316,6 +310,51 @@ async fn next(track: &mut Option<ArchiveTrack>) -> Result<Option<Event>> {
     }
 }
 
+/// `None` for a track the publisher does not have, as when it changed its
+/// catalog and left at once, or has not created it yet.
+async fn subscribe_if_exists(
+    session: &Session,
+    namespace: &str,
+    name: &str,
+    filter_type: FilterType,
+    current_group: CurrentGroup,
+) -> Result<Option<ArchiveTrack>> {
+    match ArchiveTrack::subscribe(session, namespace, name, filter_type, current_group).await {
+        Ok(track) => Ok(Some(track)),
+        Err(moqt::RequestFailure::Rejected {
+            code: moqt::RequestErrorCode::TrackDoesNotExist,
+            ..
+        }) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+async fn subscribe_media(
+    source: &ArchiveSource<'_>,
+    name: Option<&str>,
+    filter_type: FilterType,
+) -> Result<Option<ArchiveTrack>> {
+    let Some(name) = name else {
+        return Ok(None);
+    };
+    let track = subscribe_if_exists(
+        source.session,
+        source.namespace,
+        name,
+        filter_type,
+        CurrentGroup::Skipped,
+    )
+    .await?;
+    if track.is_none() {
+        tracing::warn!(
+            track_namespace = source.namespace,
+            track_name = name,
+            "listed track does not exist; not recorded"
+        );
+    }
+    Ok(track)
+}
+
 async fn subscribe_event_timelines<'a>(
     session: &Session,
     namespace: &str,
@@ -326,27 +365,21 @@ async fn subscribe_event_timelines<'a>(
         if timelines.iter().any(|track| track.name == name) {
             continue;
         }
-        match ArchiveTrack::subscribe(
+        let track = subscribe_if_exists(
             session,
             namespace,
             name,
             FilterType::LargestObject,
             CurrentGroup::Required,
         )
-        .await
-        {
-            Ok(track) => timelines.push(track),
-            Err(moqt::RequestFailure::Rejected {
-                code: moqt::RequestErrorCode::TrackDoesNotExist,
-                ..
-            }) => {
-                tracing::debug!(
-                    track_namespace = namespace,
-                    track_name = name,
-                    "timeline track does not exist yet"
-                );
-            }
-            Err(error) => return Err(error.into()),
+        .await?;
+        match track {
+            Some(track) => timelines.push(track),
+            None => tracing::debug!(
+                track_namespace = namespace,
+                track_name = name,
+                "timeline track does not exist yet"
+            ),
         }
     }
     Ok(())
@@ -1511,6 +1544,30 @@ mod tests {
         // Assert
         for (name, count) in counts {
             assert_eq!(count, 1, "live subscriptions to {name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_listed_rendition_the_publisher_no_longer_has_does_not_fail_the_archive() {
+        // Arrange
+        let mut switch = RenditionSwitch::start().await;
+        switch.write_frame("video_480p", "archive.jsonl").await;
+
+        // Act: the next catalog names a track that cannot be subscribed, as when
+        // the publisher leaves during a switch
+        publish_rendition_catalog(&switch.publisher.origin, &[600]).await;
+        switch.served("video_600p").await;
+        let archives = switch.stop().await;
+
+        // Assert: the part of the gone rendition holds the catalog alone
+        let [first, next] = archives.as_slice() else {
+            panic!("expected two archives, got {}", archives.len());
+        };
+        assert!(first.contains("\"track\":\"video_480p\""));
+        assert!(next.contains("\"track\":\"catalog\""));
+        assert!(!next.contains("\"track\":\"video_600p\""));
+        for data in [first, next] {
+            assert!(data.lines().any(|line| line == "{\"complete\":true}"));
         }
     }
 
