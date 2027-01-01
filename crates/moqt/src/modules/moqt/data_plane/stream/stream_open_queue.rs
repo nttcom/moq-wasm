@@ -7,6 +7,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
+use tokio::sync::watch;
+
 use crate::modules::executor::BoxFuture;
 
 type Place = (Reverse<i32>, u64);
@@ -19,6 +21,10 @@ struct State<T> {
     waiting: BTreeMap<Place, Waker>,
     next_arrival: u64,
     in_flight: Option<BoxFuture<T>>,
+    /// Whether the transport keeps the in-flight open waiting, which it does
+    /// only while the peer grants no stream, or, over WebTransport, while flow
+    /// control holds back the stream's header.
+    out_of_credit: watch::Sender<bool>,
 }
 
 impl<T> Default for StreamOpenQueue<T> {
@@ -28,12 +34,20 @@ impl<T> Default for StreamOpenQueue<T> {
                 waiting: BTreeMap::new(),
                 next_arrival: 0,
                 in_flight: None,
+                out_of_credit: watch::Sender::new(false),
             })),
         }
     }
 }
 
 impl<T> StreamOpenQueue<T> {
+    /// `true` while an open waits for the peer to grant a stream, not only for
+    /// the opens ahead of it.
+    pub(crate) fn out_of_credit(&self) -> watch::Receiver<bool> {
+        let state = self.state.lock().expect("stream open queue poisoned");
+        state.out_of_credit.subscribe()
+    }
+
     pub(crate) fn open<F>(&self, rank: i32, open: F) -> RankedOpen<T, F>
     where
         F: FnMut() -> BoxFuture<T> + Unpin,
@@ -73,9 +87,11 @@ where
         }
         let in_flight = state.in_flight.get_or_insert_with(&mut this.open);
         let Poll::Ready(stream) = in_flight.as_mut().poll(cx) else {
+            set_out_of_credit(&state, true);
             return Poll::Pending;
         };
         state.in_flight = None;
+        set_out_of_credit(&state, false);
         state.waiting.remove(&this.place);
         this.done = true;
         wake_first(&state);
@@ -96,6 +112,7 @@ impl<T, F> Drop for RankedOpen<T, F> {
         state.waiting.remove(&self.place);
         if state.waiting.is_empty() {
             let in_flight = state.in_flight.take();
+            set_out_of_credit(&state, false);
             drop(state);
             drop(in_flight);
             return;
@@ -104,6 +121,12 @@ impl<T, F> Drop for RankedOpen<T, F> {
             wake_first(&state);
         }
     }
+}
+
+fn set_out_of_credit<T>(state: &State<T>, out_of_credit: bool) {
+    state
+        .out_of_credit
+        .send_if_modified(|current| std::mem::replace(current, out_of_credit) != out_of_credit);
 }
 
 fn wake_first<T>(state: &State<T>) {
@@ -188,6 +211,30 @@ mod tests {
         // Assert
         assert!(second_polled.is_pending());
         assert_eq!(first_polled, Poll::Ready(1));
+    }
+
+    #[test]
+    fn credit_is_lacking_only_while_the_first_waiter_waits_for_it() {
+        // Arrange
+        let (queue, credit) = (StreamOpenQueue::default(), Credit::default());
+        let out_of_credit = queue.out_of_credit();
+        credit.grant(2);
+        let mut first = enqueue(&queue, &credit, 0);
+        let mut second = enqueue(&queue, &credit, 0);
+
+        // Act: `second` waits behind `first` while there is credit, then none
+        // is left for the third
+        let behind = (poll(&mut second), *out_of_credit.borrow());
+        let opened = (poll(&mut first), poll(&mut second), *out_of_credit.borrow());
+        let mut third = enqueue(&queue, &credit, 0);
+        let waiting = (poll(&mut third), *out_of_credit.borrow());
+        drop(third);
+
+        // Assert
+        assert_eq!(behind, (Poll::Pending, false));
+        assert_eq!(opened, (Poll::Ready(1), Poll::Ready(2), false));
+        assert_eq!(waiting, (Poll::Pending, true));
+        assert!(!*out_of_credit.borrow());
     }
 
     #[test]
