@@ -103,7 +103,7 @@ let cachedVideoConfig: VideoDecoderConfig | null = null
 let catalogCodec: string | undefined
 let catalogDescription: Uint8Array | undefined
 let missingCatalogCodecWarned = false
-let directDecodeQueue: Promise<void> = Promise.resolve()
+let decodeQueue: Promise<void> = Promise.resolve()
 
 function clearOutputQueue(): void {
   outputPendingIds.clear()
@@ -135,8 +135,14 @@ function pumpJitterBuffer(): void {
   decodeBufferedEntry(head)
 }
 
+/// Runs the decodes, and the resets they have to see, one at a time in the order
+/// they were asked for: a decode can wait for the decoder to start.
+function enqueue(task: () => void | Promise<void>): void {
+  decodeQueue = decodeQueue.then(task).catch(logDecodeFailure)
+}
+
 function decodeBufferedEntry(entry: VideoJitterBufferEntry): void {
-  decode(entry).catch(logDecodeFailure)
+  enqueue(() => decode(entry))
   schedulePop(0)
 }
 
@@ -172,12 +178,16 @@ self.onmessage = (event: MessageEvent<VideoDecoderInput>) => {
       releaseMarginMs = data.releaseMarginMs
       holdTimeline = undefined
       playoutTimeline = undefined
-      newestKeyframeGroupId = undefined
-      clearOutputQueue()
+      enqueue(() => {
+        newestKeyframeGroupId = undefined
+        clearOutputQueue()
+      })
       return
     case 'catalog':
-      cutAboveMs = RESUME_LAG_MS
-      applyCatalogInfo(data.codec, data.descriptionBase64)
+      enqueue(() => {
+        cutAboveMs = RESUME_LAG_MS
+        applyCatalogInfo(data.codec, data.descriptionBase64)
+      })
       return
     case 'timeline':
       playoutTimeline =
@@ -206,17 +216,13 @@ self.onmessage = (event: MessageEvent<VideoDecoderInput>) => {
         })
       }
       if (holdMs === 0) {
-        enqueueDirectDecode(entry)
+        enqueue(() => decode(entry))
         return
       }
       jitterBuffer.push(entry)
       schedulePop(0)
     }
   }
-}
-
-function enqueueDirectDecode(entry: VideoJitterBufferEntry): void {
-  directDecodeQueue = directDecodeQueue.then(() => decode(entry)).catch(logDecodeFailure)
 }
 
 function logDecodeFailure(error: unknown): void {
