@@ -16,7 +16,9 @@
 //   to a group it left and skips to one it never opened; then
 //   `write_with_extension_headers`, which takes the pending gap. A write that
 //   ends its group goes `write_group_at` → `write_group`.
-// - Forward State 0: `LeaveGroup` → `abandon_group`.
+// - Forward State 0: `LeaveGroup` → `leave_group`: an open group older than
+//   the object not sent got every object of its own and is finished; the
+//   object's own group is left (`abandon_group`).
 // - `endGroup`: `OriginalPublisher::end_group` closes the group in
 //   `ObjectNumbering` and the outlet task's `writer.end_group` ends its open
 //   group with an End of Group status object. A later `Within` of the closed
@@ -194,6 +196,12 @@ module track_writer {
     | Group(_) => { ...w, group: NoGroup, abandoned: w.group }
   }
 
+  // `leave_group` for an object of group `g`.
+  pure def left(w: Writer, g: int): Writer = match w.group {
+    | NoGroup => w
+    | Group(open) => if (open < g) finishCurrent(w) else abandoned(w)
+  }
+
   pure def largestGroup(n: Numbered): int = match n {
     | NoObject => -1
     | Largest(l) => l._1
@@ -213,7 +221,7 @@ module track_writer {
     placed' = placed.union(Set(p.group)),
     forward' = forward,
     if (not(forward)) all {
-      writer' = abandoned(writer),
+      writer' = left(writer, p.group),
       receiver' = receiver,
     } else {
       val sent =
