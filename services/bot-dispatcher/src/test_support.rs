@@ -62,10 +62,13 @@ pub(crate) fn test_bots() -> TestBots {
 }
 
 pub(crate) fn test_bots_with_id_tokens(id_tokens: Option<IdTokenVerifier>) -> TestBots {
+    test_bots_over(temporary_store(), id_tokens)
+}
+
+pub(crate) fn test_bots_over(store: BotStore, id_tokens: Option<IdTokenVerifier>) -> TestBots {
     let types = parse_types(TEST_TYPES).unwrap();
     let registry = TemporaryRegistryFile::new();
     registry.put(&json!([{ "appId": "app", "secret": "app-secret", "isRelay": false }]));
-    let store = temporary_store();
     let bots = Bots::new(
         types,
         store.clone(),

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use auth_token::{Rejection, unix_now_ms};
 use http_server::{
@@ -7,7 +7,7 @@ use http_server::{
 };
 use hyper::{HeaderMap, Method, Request, StatusCode, body::Incoming};
 use serde_json::json;
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::RwLock, time::Instant};
 use tracing::Instrument;
 
 use crate::{
@@ -17,6 +17,10 @@ use crate::{
 };
 
 const BOT_BINDING_KEY_HEADER: &str = "x-bot-binding-key";
+
+/// How long a shutdown waits for the requests and launches under way. Cloud Run
+/// kills the process 10 s after `SIGTERM` and telemetry still has to flush.
+const DRAIN_LIMIT: Duration = Duration::from_secs(8);
 
 fn binding_key(headers: &HeaderMap) -> Option<&str> {
     headers
@@ -29,13 +33,42 @@ fn binding_key(headers: &HeaderMap) -> Option<&str> {
 struct ServerState {
     bots: Bots,
     launch_auth: LaunchAuth,
+    /// Read by each launch until its start has ended.
+    launching: Arc<RwLock<()>>,
 }
 
-pub(crate) fn run(listener: TcpListener, bots: Bots, launch_auth: LaunchAuth) -> HttpServer {
-    let state = Arc::new(ServerState { bots, launch_auth });
-    HttpServer::run(listener, move |request, _| {
-        handle(request, Arc::clone(&state))
-    })
+pub(crate) struct Server {
+    http: HttpServer,
+    state: Arc<ServerState>,
+}
+
+impl Server {
+    /// Drains the requests in progress, then waits for the launches whose
+    /// callers have gone.
+    pub(crate) async fn drain(self) {
+        let deadline = Instant::now() + DRAIN_LIMIT;
+        self.http.drain().await;
+        let launches_ended = self.state.launching.write();
+        if tokio::time::timeout_at(deadline, launches_ended)
+            .await
+            .is_err()
+        {
+            tracing::warn!("bot launch cut off by the shutdown");
+        }
+    }
+}
+
+pub(crate) fn run(listener: TcpListener, bots: Bots, launch_auth: LaunchAuth) -> Server {
+    let state = Arc::new(ServerState {
+        bots,
+        launch_auth,
+        launching: Arc::default(),
+    });
+    let handled = Arc::clone(&state);
+    let http = HttpServer::run(listener, move |request, _| {
+        handle(request, Arc::clone(&handled))
+    });
+    Server { http, state }
 }
 
 async fn handle(request: Request<Incoming>, state: Arc<ServerState>) -> JsonResponse {
@@ -107,7 +140,9 @@ async fn launch(
 ) -> JsonResponse {
     let task_app_id = app_id.clone();
     let task_bot_type = bot_type.clone();
+    let under_way = Arc::clone(&state.launching).read_owned().await;
     let started = async move {
+        let _under_way = under_way;
         let prefix = request.namespace_prefix.as_str();
         let result = state
             .bots
@@ -400,18 +435,25 @@ fn internal(error: &anyhow::Error) -> JsonResponse {
 #[cfg(test)]
 mod tests {
     use http_server::testing::StubServer;
+    use object_store::{
+        memory::InMemory,
+        throttle::{ThrottleConfig, ThrottledStore},
+    };
     use serde_json::Value;
 
     use super::*;
-    use crate::test_support::{give_bot_key, launch_token_answer, test_bots};
+    use crate::{
+        store::BotStore,
+        test_support::{give_bot_key, launch_token_answer, test_bots, test_bots_over},
+    };
 
-    async fn start_server() -> (String, HttpServer, StubServer) {
+    async fn start_server() -> (String, Server, StubServer) {
         let vts = StubServer::run(StatusCode::OK, launch_token_answer()).await;
         let (base, server) = serve(test_bots().bots, &vts).await;
         (base, server, vts)
     }
 
-    async fn serve(bots: Bots, vts: &StubServer) -> (String, HttpServer) {
+    async fn serve(bots: Bots, vts: &StubServer) -> (String, Server) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = run(
@@ -423,7 +465,7 @@ mod tests {
     }
 
     /// Serves a started `recorder` bot in `app/room` and returns its ID.
-    async fn serve_with_a_bot(vts: &StubServer) -> (String, HttpServer, String) {
+    async fn serve_with_a_bot(vts: &StubServer) -> (String, Server, String) {
         let test = test_bots();
         let launch = StartRequest {
             namespace_prefix: "app/room".to_string(),
@@ -439,14 +481,18 @@ mod tests {
         (base, server, bot.id)
     }
 
-    #[tokio::test]
-    async fn a_start_whose_caller_leaves_still_settles_in_the_room() {
-        // Arrange
-        let test = test_bots();
-        let state = Arc::new(ServerState {
-            bots: test.bots,
-            launch_auth: LaunchAuth::Insecure,
-        });
+    #[tokio::test(start_paused = true)]
+    async fn a_shutdown_waits_for_a_start_whose_caller_left() {
+        // Arrange: every write takes a second, so the start outlives its caller
+        let slow_writes = ThrottleConfig {
+            wait_put_per_call: Duration::from_secs(1),
+            ..ThrottleConfig::default()
+        };
+        let store = BotStore::over(Arc::new(ThrottledStore::new(InMemory::new(), slow_writes)));
+        let test = test_bots_over(store, None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = run(listener, test.bots, LaunchAuth::Insecure);
+        let state = Arc::clone(&server.state);
         let request = StartRequest {
             namespace_prefix: "app/room".to_string(),
             options: None,
@@ -458,34 +504,25 @@ mod tests {
             "recorder".to_string(),
             request,
         ));
-
-        // Act: poll once, as hyper does before dropping the handler of a caller who left
-        let pending =
-            std::future::poll_fn(|cx| match std::future::Future::poll(started.as_mut(), cx) {
-                std::task::Poll::Pending => std::task::Poll::Ready(true),
-                std::task::Poll::Ready(_) => std::task::Poll::Ready(false),
-            })
-            .await;
-        assert!(pending, "launch must not finish in its first poll");
+        // Polled once, as hyper does before dropping the handler of a caller who left
+        std::future::poll_fn(|cx| {
+            assert!(started.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
         drop(started);
 
-        // Assert: the bot record still reaches the room
-        let bot = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            loop {
-                if let Some(bot) = state
-                    .bots
-                    .latest("recorder", "app/room", unix_now_ms())
-                    .await
-                    .unwrap()
-                {
-                    return bot;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the bot record did not appear after the caller left");
-        assert_eq!(bot.state, BotState::Starting);
+        // Act
+        server.drain().await;
+
+        // Assert
+        let running = state
+            .bots
+            .active("app", "app/room", unix_now_ms())
+            .await
+            .unwrap();
+        assert_eq!(running.len(), 1);
+        assert_eq!(running[0].state, BotState::Starting);
     }
 
     #[tokio::test]
