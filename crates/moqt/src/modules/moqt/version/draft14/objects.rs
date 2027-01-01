@@ -259,6 +259,7 @@ impl SubgroupReader {
             subgroup_id: self.subgroup_id?,
             publisher_priority: self.header.publisher_priority,
             ends_group: self.header.message_type.has_end_of_group(),
+            first_object: false,
         })
     }
 
@@ -426,6 +427,7 @@ mod tests {
                 subgroup_id: 0,
                 publisher_priority: 0,
                 ends_group: false,
+                first_object: false,
             })
             .unwrap();
         encoder
@@ -493,6 +495,7 @@ mod tests {
             subgroup_id: 0,
             publisher_priority: 0,
             ends_group: false,
+            first_object: false,
         };
 
         // Act
@@ -517,6 +520,7 @@ mod tests {
             subgroup_id: 1 << 62,
             publisher_priority: 0,
             ends_group: false,
+            first_object: false,
         };
 
         // Act

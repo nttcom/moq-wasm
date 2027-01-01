@@ -220,18 +220,19 @@ fn relay_server_authenticating(
 }
 
 pub(crate) fn client_endpoint(authorization_token: Option<String>) -> Endpoint<QUIC> {
-    client_endpoint_offering(authorization_token, moqt::DEFAULT_VERSIONS)
+    client_endpoint_offering(authorization_token, moqt::DEFAULT_VERSIONS, false)
 }
 
 fn client_endpoint_offering(
     authorization_token: Option<String>,
     versions: &[moqt::Version],
+    follow_go_away: bool,
 ) -> Endpoint<QUIC> {
     Endpoint::<QUIC>::create_client(&ClientConfig {
         certificate_verification: CertificateVerification::Disabled,
         authorization_token: authorization_token.map(Into::into),
         implementation: "relay-test".to_string(),
-        follow_go_away: false,
+        follow_go_away,
         versions: versions.to_vec(),
         max_concurrent_bidi_streams: moqt::DEFAULT_MAX_CONCURRENT_BIDI_STREAMS,
     })
@@ -251,12 +252,23 @@ pub(crate) async fn connect_client(relay: &RunningRelay) -> Session {
 }
 
 pub(crate) async fn connect_draft18_client(relay: &RunningRelay) -> Session {
-    let endpoint = client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft18]);
+    let endpoint =
+        client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft18], false);
     connect(relay.port, endpoint).await
 }
 
 pub(crate) async fn connect_draft14_client(relay: &RunningRelay) -> Session {
-    let endpoint = client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft14]);
+    let endpoint =
+        client_endpoint_offering(Some("jwt".to_string()), &[moqt::Version::Draft14], false);
+    connect(relay.port, endpoint).await
+}
+
+/// A client that moves to the server a GOAWAY names.
+pub(crate) async fn connect_following_go_away(
+    relay: &RunningRelay,
+    version: moqt::Version,
+) -> Session {
+    let endpoint = client_endpoint_offering(Some("jwt".to_string()), &[version], true);
     connect(relay.port, endpoint).await
 }
 

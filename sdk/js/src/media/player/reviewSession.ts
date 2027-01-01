@@ -6,7 +6,7 @@ import type { SeekTimeline } from './seekTimeline'
 import { type MediaKind, type PlayedTrack, type TrackContext, sessionOf } from './trackContext'
 import type { TrackSubscriptions } from './trackSubscriptions'
 import { getErrorMessage } from '../internal/status'
-import { catalogTrackNamespace, catalogTrackNamespacePath } from '../catalog'
+import { catalogTrackNamespace, namedTrack } from '../catalog'
 
 const REWIND_GROUP_COUNT = 4n
 const PAUSED_PREFETCH_GROUPS = 2n
@@ -331,8 +331,8 @@ export class ReviewSession {
   /// audio whose groups are numbered apart from the video's, the groups at the
   /// video's capture times. Audio of another broadcast than the video is taken
   /// to be numbered apart until a group ID known in both tracks shows otherwise.
-  /// When no audio start is known (CMAF, a recording), the video's group IDs are
-  /// used.
+  /// When no audio start is known (a recording, CMAF whose decode times are not
+  /// wall-clock), the video's group IDs are used.
   private async awaitAudioRange(
     sound: PlayedTrack,
     start: bigint,
@@ -342,14 +342,14 @@ export class ReviewSession {
     const { audio, groups } = this.timeline
     const fromMicros = groups.startOf(start)
     const untilMicros = groups.startAfter(end)
-    const video = this.host.playedTrack('video')
-    const fromOtherBroadcast =
-      video !== undefined &&
-      catalogTrackNamespacePath(video.track, this.context.namespace) !==
-        catalogTrackNamespacePath(sound.track, this.context.namespace)
+    const named = ({ name, track }: PlayedTrack) => namedTrack(name, track, this.context.namespace)
+    const played = this.host.playedTrack('video')
+    const video = played && named(played)
+    const heard = named(sound)
+    const fromOtherBroadcast = video !== undefined && video.namespace !== heard.namespace
     const byVideoIds = fromOtherBroadcast
       ? !audio.hasStarts || audio.sharesVideoIds((groupId) => groups.startOf(groupId), false)
-      : this.timeline.audioSharesVideoIds(video?.name, sound.name)
+      : this.timeline.audioSharesVideoIds(video, heard)
     const byCapture = fromMicros !== undefined && untilMicros !== undefined && !byVideoIds
     const movedOn = () =>
       !groups.live ||

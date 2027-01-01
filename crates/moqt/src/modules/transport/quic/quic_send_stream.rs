@@ -23,6 +23,8 @@ pub struct QUICSendStream {
     /// already finished: quinn still accepts a reset until the FIN is
     /// acknowledged.
     ended: bool,
+    /// quinn reports no end of a stream it reset.
+    reset: bool,
 }
 
 impl QUICSendStream {
@@ -31,6 +33,7 @@ impl QUICSendStream {
             send_stream,
             stopped: None,
             ended: false,
+            reset: false,
         }
     }
 }
@@ -81,7 +84,9 @@ impl TransportSendStream for QUICSendStream {
         self.ended = true;
         self.send_stream
             .reset(error_code)
-            .map_err(|_| TransportSendError::ClosedStream)
+            .map_err(|_| TransportSendError::ClosedStream)?;
+        self.reset = true;
+        Ok(())
     }
 
     fn set_priority(&mut self, priority: i32) -> Result<(), TransportSendError> {
@@ -91,6 +96,9 @@ impl TransportSendStream for QUICSendStream {
     }
 
     fn poll_stopped(&mut self, cx: &mut Context<'_>) -> Poll<Option<u64>> {
+        if self.reset {
+            return Poll::Ready(None);
+        }
         let stopped = self.stopped.get_or_insert_with(|| {
             let stopped = self.send_stream.stopped();
             Box::pin(async move { stopped.await.ok().flatten().map(quinn::VarInt::into_inner) })
@@ -103,6 +111,9 @@ impl TransportSendStream for QUICSendStream {
     }
 
     fn is_stopped(&mut self) -> bool {
+        if self.reset {
+            return true;
+        }
         let stopped = std::pin::pin!(self.send_stream.stopped());
         stopped
             .poll(&mut Context::from_waker(Waker::noop()))

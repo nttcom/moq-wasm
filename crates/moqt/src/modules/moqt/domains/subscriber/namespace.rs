@@ -12,7 +12,7 @@ use crate::{
             enums::ResponseMessage, namespace_interest::NamespaceInterest,
         },
         domains::{
-            connection::{Connection, WireRequestId},
+            connection::{Connection, LogicalRequestId, WireRequestId},
             request_failure::record_outcome,
             session_context::CarriedRequests,
         },
@@ -153,7 +153,9 @@ impl Subscriber {
     /// interest. Returns the Request IDs of the PUBLISH_NAMESPACEs this
     /// ended: on draft-18 those the subscription still announced (§10.18),
     /// each followed by a `PublishNamespaceDone` event unless the connection
-    /// is lost; on draft-14 none, as announcements outlive it.
+    /// is lost or, while the session moves, both servers announced the
+    /// namespace: then only one ID is. On draft-14 none, as announcements
+    /// outlive it.
     #[tracing::instrument(
         level = "debug",
         name = "moqt.subscriber.unsubscribe_namespace",
@@ -175,7 +177,7 @@ impl Subscriber {
                 .collect()
         })
         .await
-        .map(|ended| ended.into_iter().map(WireRequestId::get).collect())
+        .map(|ended| ended.into_iter().map(LogicalRequestId::get).collect())
     }
 
     async fn withdraw_namespace_request(
@@ -226,8 +228,8 @@ impl Subscriber {
     /// connections and wire interests to withdraw `namespace` from, and
     /// writes those UNSUBSCRIBE_NAMESPACEs before any SUBSCRIBE_NAMESPACE
     /// recorded after the decision. Waits for the peers' side of them after
-    /// that. Returns the Request IDs of the PUBLISH_NAMESPACEs the withdrawal
-    /// ended.
+    /// that. Returns the logical Request IDs of the PUBLISH_NAMESPACEs the
+    /// withdrawal ended.
     async fn forget_and_withdraw(
         &self,
         namespace: &TrackNamespace,
@@ -235,7 +237,7 @@ impl Subscriber {
             Option<&mut CarriedRequests>,
             Vec<Arc<Connection>>,
         ) -> Vec<(Arc<Connection>, NamespaceInterest)>,
-    ) -> anyhow::Result<Vec<WireRequestId>> {
+    ) -> anyhow::Result<Vec<LogicalRequestId>> {
         let carried = self.session.read_carried().await;
         let namespace_writes = self.session.namespace_writes.lock().await;
         let live = self.session.live_connections();
@@ -249,30 +251,31 @@ impl Subscriber {
             .before(NamespaceWithdrawStep::Write)
             .await;
         let mut written = Vec::new();
-        let mut failure = None;
+        let mut sent = Ok(());
         for (connection, interest) in withdrawals {
             match connection
                 .control
                 .unsubscribe_namespace(namespace.clone(), interest)
                 .await
             {
-                Ok(pending) => written.push(pending),
-                Err(error) => {
-                    failure = Some(error);
-                    break;
-                }
+                Ok(pending) => written.push((connection, pending)),
+                Err(error) => sent = sent.and(Err(error)),
             }
         }
         drop(namespace_writes);
         drop(carried);
         let mut ended = Vec::new();
-        for pending in written {
-            ended.extend(pending.ended().await);
+        for (connection, pending) in written {
+            ended.extend(
+                pending
+                    .ended()
+                    .await
+                    .into_iter()
+                    .map(|request_id| connection.logical_request_id(request_id)),
+            );
         }
-        match failure {
-            Some(error) => Err(error.into()),
-            None => Ok(ended),
-        }
+        sent?;
+        Ok(ended)
     }
 }
 

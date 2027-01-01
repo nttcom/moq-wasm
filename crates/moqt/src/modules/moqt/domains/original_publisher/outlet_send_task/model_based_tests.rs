@@ -11,7 +11,8 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 
 use super::{
     super::object_numbering::{GroupBoundary, ObjectNumbering},
@@ -21,11 +22,8 @@ use crate::{
     Session, TrackNamespace, TrackWriter,
     modules::{
         test_support::{
-            accept_publish,
-            connection_wrapper::ConnectionWrapper,
-            data_receiver, in_memory_draft18_sessions_wrapping,
-            quint_replay::{Trace, action, boolean, nondet, set, tag, traces, tuple, uint, var},
-            within,
+            accept_publish, connection_wrapper::ConnectionWrapper, data_receiver,
+            in_memory_draft18_sessions_wrapping, within,
         },
         transport::{
             transport_connection::{BoxedConnection, BoxedSendStream},
@@ -113,34 +111,51 @@ impl TransportSendStream for FaultyStream {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Action {
-    Init,
-    WriteWithin,
-    WriteAt(u64),
-    WriteGroup,
-    EndGroup,
-    ToggleForward,
-}
-
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
 struct Received {
     received: BTreeSet<u64>,
     announced: BTreeSet<u64>,
     gaps: BTreeSet<(u64, u64)>,
 }
 
-#[derive(Debug, Clone)]
+/// The model's largest object in the numbering.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(tag = "tag", content = "value")]
+enum Numbered {
+    NoObject,
+    Largest((u64, u64)),
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(tag = "tag", content = "value")]
+enum Slot {
+    NoGroup,
+    Group(u64),
+}
+
+impl Slot {
+    fn group_id(self) -> Option<u64> {
+        match self {
+            Slot::NoGroup => None,
+            Slot::Group(group_id) => Some(group_id),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelWriter {
+    first: u64,
+    next: u64,
+    group: Slot,
+    abandoned: Slot,
+}
+
+#[derive(Debug, Deserialize)]
 struct ModelState {
-    action: Action,
-    open_fails: bool,
-    write_fails: bool,
-    largest: Option<(u64, u64)>,
+    numbered: Numbered,
     closed: bool,
     forward: bool,
-    groups: u64,
-    group: Option<u64>,
-    abandoned: Option<u64>,
+    writer: ModelWriter,
     receiver: Received,
 }
 
@@ -156,8 +171,10 @@ struct Driver {
     arrivals: Arrivals,
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         let faults = Arc::new(Faults::default());
         let inner_faults = faults.clone();
         let (client, server) = in_memory_draft18_sessions_wrapping(move |inner| {
@@ -196,35 +213,34 @@ impl Driver {
         }
     }
 
-    async fn step(&mut self, model: &ModelState) {
-        if model.action == Action::EndGroup {
-            self.numbering.end_group();
-            if self.forward {
-                let _ = self.writer.end_group().await;
+    async fn step(&mut self, _before: &ModelState, step: &Step<ModelState>) {
+        let (boundary, payload) = match step.action.as_str() {
+            "endGroup" => {
+                self.numbering.end_group();
+                if self.forward {
+                    let _ = self.writer.end_group().await;
+                }
+                return;
             }
-            return;
-        }
-        let (boundary, payload) = match model.action {
-            Action::Init => return,
-            Action::ToggleForward => {
+            "toggleForward" => {
                 self.forward = !self.forward;
                 return;
             }
-            Action::EndGroup => unreachable!("handled above"),
-            Action::WriteWithin => (GroupBoundary::Within, PayloadKind::Object),
-            Action::WriteAt(group_id) => (GroupBoundary::At(group_id), PayloadKind::Object),
-            Action::WriteGroup => (GroupBoundary::Next, PayloadKind::Group),
+            "writeWithin" => (GroupBoundary::Within, PayloadKind::Object),
+            "writeAt" => (GroupBoundary::At(step.pick("g")), PayloadKind::Object),
+            "writeGroup" => (GroupBoundary::Next, PayloadKind::Group),
+            other => panic!("unknown action {other}"),
         };
         let placement = self.numbering.place(boundary).unwrap();
-        if model.action == Action::WriteGroup {
+        if step.action == "writeGroup" {
             self.numbering.end_group();
         }
         let Some(placement) = placement else {
-            assert_eq!(model.action, Action::WriteWithin);
+            assert_eq!(step.action, "writeWithin");
             return;
         };
         if !self.forward {
-            self.writer.abandon_group();
+            self.writer.leave_group(placement.location.group_id).await;
             return;
         }
         let (payload, end_group) = match payload {
@@ -240,13 +256,55 @@ impl Driver {
             payload,
             ends_group: false,
         };
-        self.faults.open.store(model.open_fails, Ordering::SeqCst);
-        self.faults.write.store(model.write_fails, Ordering::SeqCst);
+        self.faults
+            .open
+            .store(step.pick("openFails"), Ordering::SeqCst);
+        self.faults
+            .write
+            .store(step.pick("writeFails"), Ordering::SeqCst);
         let _ = send(&mut self.writer, placement, object, end_group).await;
         self.faults.open.store(false, Ordering::SeqCst);
         self.faults.write.store(false, Ordering::SeqCst);
     }
 
+    async fn check(&mut self, model: &ModelState) {
+        let largest = match model.numbered {
+            Numbered::NoObject => None,
+            Numbered::Largest(largest) => Some(largest),
+        };
+        assert_eq!(
+            self.numbering
+                .largest()
+                .map(|largest| (largest.group_id, largest.object_id)),
+            largest,
+            "the numbering's largest object"
+        );
+        assert_eq!(
+            self.numbering.is_closed(),
+            model.closed,
+            "the numbering's open group"
+        );
+        assert_eq!(self.forward, model.forward, "the Forward State");
+        assert_eq!(
+            self.writer.groups(),
+            model.writer.next - model.writer.first,
+            "the writer's groups"
+        );
+        assert_eq!(
+            self.writer.current_group_id(),
+            model.writer.group.group_id(),
+            "the writer's open group"
+        );
+        assert_eq!(
+            self.writer.abandoned_group_id(),
+            model.writer.abandoned.group_id(),
+            "the writer's abandoned group"
+        );
+        assert_eq!(self.received().await, model.receiver, "what was received");
+    }
+}
+
+impl Driver {
     async fn received(&self) -> Received {
         tokio::time::sleep(Duration::from_millis(1)).await;
         let mut received = Received::default();
@@ -258,34 +316,6 @@ impl Driver {
             }
         }
         received
-    }
-
-    async fn check(&self, model: &ModelState) {
-        assert_eq!(
-            self.numbering
-                .largest()
-                .map(|largest| (largest.group_id, largest.object_id)),
-            model.largest,
-            "the numbering's largest object"
-        );
-        assert_eq!(
-            self.numbering.is_closed(),
-            model.closed,
-            "the numbering's open group"
-        );
-        assert_eq!(self.forward, model.forward, "the Forward State");
-        assert_eq!(self.writer.groups(), model.groups, "the writer's groups");
-        assert_eq!(
-            self.writer.current_group_id(),
-            model.group,
-            "the writer's open group"
-        );
-        assert_eq!(
-            self.writer.abandoned_group_id(),
-            model.abandoned,
-            "the writer's abandoned group"
-        );
-        assert_eq!(self.received().await, model.receiver, "what was received");
     }
 }
 
@@ -316,88 +346,9 @@ async fn collect_stream(mut stream: StreamDataReceiver, arrivals: Arrivals) {
     }
 }
 
-fn picked(state: &Value, name: &str) -> bool {
-    nondet(state, name).is_some_and(boolean)
-}
-
-fn slot(value: &Value) -> Option<u64> {
-    match tag(value) {
-        "NoGroup" => None,
-        "Group" => Some(uint(&value["value"])),
-        other => panic!("unknown Slot {other}"),
-    }
-}
-
-fn uints(value: &Value) -> BTreeSet<u64> {
-    set(value).iter().map(uint).collect()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let action = match action(state) {
-        "init" => Action::Init,
-        "writeWithin" => Action::WriteWithin,
-        "writeAt" => Action::WriteAt(uint(nondet(state, "g").unwrap())),
-        "writeGroup" => Action::WriteGroup,
-        "endGroup" => Action::EndGroup,
-        "toggleForward" => Action::ToggleForward,
-        other => panic!("unknown action {other}"),
-    };
-    let numbered = var(state, "numbered");
-    let writer = var(state, "writer");
-    let receiver = var(state, "receiver");
-    ModelState {
-        action,
-        open_fails: picked(state, "openFails"),
-        write_fails: picked(state, "writeFails"),
-        largest: match tag(numbered) {
-            "NoObject" => None,
-            "Largest" => {
-                let pair = tuple(&numbered["value"]);
-                Some((uint(&pair[0]), uint(&pair[1])))
-            }
-            other => panic!("unknown Numbered {other}"),
-        },
-        closed: boolean(var(state, "closed")),
-        forward: boolean(var(state, "forward")),
-        groups: uint(&writer["next"]) - uint(&writer["first"]),
-        group: slot(&writer["group"]),
-        abandoned: slot(&writer["abandoned"]),
-        receiver: Received {
-            received: uints(&receiver["received"]),
-            announced: uints(&receiver["announced"]),
-            gaps: set(&receiver["gaps"])
-                .iter()
-                .map(|pair| (uint(&tuple(pair)[0]), uint(&tuple(pair)[1])))
-                .collect(),
-        },
-    }
-}
-
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new().await;
-    driver.check(&states[0]).await;
-    for (index, state) in states.iter().enumerate().skip(1) {
-        eprintln!(
-            "{} step {index}: {:?} open fails {} write fails {}",
-            trace.path.display(),
-            state.action,
-            state.open_fails,
-            state.write_fails
-        );
-        driver.step(state).await;
-        driver.check(state).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

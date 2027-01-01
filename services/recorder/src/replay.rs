@@ -250,9 +250,11 @@ async fn serve(
                 }
             }
             SessionEvent::SubscribeUpdate(handler) => {
-                if let Some((_, joined)) = subscriptions.get_mut(&handler.subscription_request_id())
+                if let Some((track, joined)) =
+                    subscriptions.get_mut(&handler.subscription_request_id())
                 {
                     joined.forward = handler.forward();
+                    handler.ok(Some(track.last()));
                 }
             }
             SessionEvent::Unsubscribe(handler) => {
@@ -872,6 +874,55 @@ mod tests {
             ),
             "{:?}",
             refused.err()
+        );
+        pair.client.close().await;
+    }
+
+    #[tokio::test]
+    async fn an_update_turning_forward_on_is_told_the_largest_object() {
+        // Arrange
+        let (_store, recording) = stored_recording(vec![(
+            "video",
+            vec![stored_object(1, 0, "g1"), stored_object(5, 2, "g5")],
+        )])
+        .await;
+        let namespace = parse_namespace_path(&recording.tracks[0].namespace);
+        let pair = connected_sessions_for(&[moqt::Version::Draft18]).await;
+        let server = pair.server.clone();
+        let (_lease_sender, lease_receiver) = mpsc::channel(1);
+        let tracks = Arc::new(ReplayTracks::open(recording).await.unwrap());
+        tokio::spawn(async move { serve(&server, tracks, lease_receiver).await });
+        let mut subscriber = pair.client.session.subscriber();
+        let subscription = subscriber
+            .subscribe(
+                namespace,
+                "video".into(),
+                SubscribeOption {
+                    filter_type: FilterType::LargestObject,
+                    forward: false,
+                    ..SubscribeOption::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        // Act
+        let answer = subscriber
+            .send_forward_update(&subscription, true)
+            .await
+            .unwrap();
+        let largest = tokio::time::timeout(Duration::from_secs(5), answer)
+            .await
+            .expect("no answer to the update")
+            .unwrap();
+
+        // Assert
+        assert_eq!(
+            largest,
+            Some(Location {
+                group_id: 5,
+                object_id: 2,
+            })
         );
         pair.client.close().await;
     }

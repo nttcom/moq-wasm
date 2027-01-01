@@ -122,6 +122,7 @@ mod tests {
                 subgroup_id: 0,
                 publisher_priority: 128,
                 ends_group: false,
+                first_object: false,
             })
             .await
             .unwrap()

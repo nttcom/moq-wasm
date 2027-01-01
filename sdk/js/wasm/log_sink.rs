@@ -1,5 +1,4 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -14,12 +13,12 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
-use crate::{js_error, session::publishing_error};
+use crate::{js_error, request_error_code::publishing_error, scope_tokens::ScopeTokens};
 
 thread_local! {
     static LOG_CALLBACK: RefCell<Option<Function>> = const { RefCell::new(None) };
     static SPAN_CALLBACK: RefCell<Option<Function>> = const { RefCell::new(None) };
-    static SCOPE_TOKENS: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
+    static SCOPE_TOKENS: RefCell<ScopeTokens> = RefCell::new(ScopeTokens::default());
 }
 
 #[derive(Clone, Copy)]
@@ -31,11 +30,16 @@ impl SessionScope {
     }
 
     pub(crate) fn set_token(self, token: String) {
-        SCOPE_TOKENS.with_borrow_mut(|tokens| tokens.insert(self.0, token));
+        SCOPE_TOKENS.with_borrow_mut(|tokens| tokens.set(self.0, token));
     }
 
     pub(crate) fn token(self) -> Option<String> {
-        SCOPE_TOKENS.with_borrow(|tokens| tokens.get(&self.0).cloned())
+        SCOPE_TOKENS.with_borrow(|tokens| tokens.get(self.0))
+    }
+
+    /// The session of this scope closed, or never connected.
+    pub(crate) fn close(self) {
+        SCOPE_TOKENS.with_borrow_mut(|tokens| tokens.close(self.0));
     }
 
     pub(crate) fn scoped<F: Future>(self, future: F) -> Scoped<F> {

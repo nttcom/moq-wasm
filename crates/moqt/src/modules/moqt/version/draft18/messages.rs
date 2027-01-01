@@ -1148,13 +1148,16 @@ pub(crate) fn encode_publish_done(
 pub(crate) fn encode_request_update(
     request_id: u64,
     update: &SubscribeUpdate,
+    keeps_filter: bool,
 ) -> anyhow::Result<BytesMut> {
-    let filter = FilterType::absolute(update.start_location, update.end_group_plus_one);
     let mut parameters = vec![
         Parameter::SubscriberPriority(update.subscriber_priority),
         Parameter::Forward(update.forward),
-        Parameter::SubscriptionFilter(filter),
     ];
+    if !keeps_filter {
+        let filter = FilterType::absolute(update.start_location, update.end_group_plus_one);
+        parameters.push(Parameter::SubscriptionFilter(filter));
+    }
     if let Some(timeout) = update.delivery_timeout {
         parameters.push(Parameter::ObjectDeliveryTimeout(timeout));
     }
@@ -1668,7 +1671,7 @@ mod tests {
         };
 
         // Act
-        let decoded = decode(encode_request_update(12, &update).unwrap());
+        let decoded = decode(encode_request_update(12, &update, false).unwrap());
 
         // Assert: end_group_plus_one 8 is the inclusive end group 7
         let Message::RequestUpdate(decoded) = decoded else {

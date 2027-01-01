@@ -1,4 +1,7 @@
-use std::future::Future;
+use std::{
+    future::Future,
+    sync::{Arc, Weak},
+};
 
 use anyhow::{Context, Result};
 use tokio::sync::{mpsc, oneshot};
@@ -6,10 +9,13 @@ use tokio_util::sync::CancellationToken;
 
 use super::Placement;
 use crate::{
-    Publisher, Subscription, TrackWriter,
+    Publisher, TrackWriter,
     modules::{
         executor::{self, JoinHandle},
-        moqt::control_plane::error_codes::PublishDoneCode,
+        moqt::domains::{
+            connection::{Connection, LogicalRequestId},
+            session_context::{PublishDoneInfo, SessionContext},
+        },
     },
     object::{Location, Object},
 };
@@ -27,7 +33,9 @@ enum OutletCommand {
         end_group: bool,
         reply: oneshot::Sender<Result<bool>>,
     },
-    LeaveGroup,
+    LeaveGroup {
+        group_id: u64,
+    },
     EndGroup {
         done: oneshot::Sender<Result<()>>,
     },
@@ -39,15 +47,17 @@ enum OutletCommand {
 impl OutletSendTask {
     pub(super) fn run(
         writer: TrackWriter,
-        publisher: Publisher,
-        subscription: Subscription,
+        session: Arc<SessionContext>,
+        connection: Weak<Connection>,
+        request_id: LogicalRequestId,
     ) -> Self {
         let (command_sender, command_receiver) = mpsc::unbounded_channel();
         let cancellation = CancellationToken::new();
         let join_handle = executor::spawn(serve(
             writer,
-            publisher,
-            subscription,
+            session,
+            connection,
+            request_id,
             command_receiver,
             cancellation.clone(),
         ));
@@ -74,8 +84,8 @@ impl OutletSendTask {
         async move { sent.await.unwrap_or(Ok(false)) }
     }
 
-    pub(super) fn leave_group(&self) {
-        self.queue(OutletCommand::LeaveGroup);
+    pub(super) fn leave_group(&self, group_id: u64) {
+        self.queue(OutletCommand::LeaveGroup { group_id });
     }
 
     pub(super) fn end_group(&self) -> impl Future<Output = Result<()>> + use<> {
@@ -101,8 +111,9 @@ impl OutletSendTask {
 
 async fn serve(
     mut writer: TrackWriter,
-    publisher: Publisher,
-    subscription: Subscription,
+    session: Arc<SessionContext>,
+    connection: Weak<Connection>,
+    request_id: LogicalRequestId,
     mut command_receiver: mpsc::UnboundedReceiver<OutletCommand>,
     cancellation: CancellationToken,
 ) {
@@ -125,12 +136,12 @@ async fn serve(
                 };
                 let _ = reply.send(result);
             }
-            OutletCommand::LeaveGroup => writer.abandon_group(),
+            OutletCommand::LeaveGroup { group_id } => writer.leave_group(group_id).await,
             OutletCommand::EndGroup { done } => {
                 let _ = done.send(writer.end_group().await);
             }
             OutletCommand::End { done } => {
-                let _ = done.send(end(writer, &publisher, &subscription).await);
+                let _ = done.send(end(writer, session, &connection, request_id).await);
                 return;
             }
         }
@@ -193,19 +204,27 @@ async fn send(
 /// until every stream of the subscription is closed.
 async fn end(
     writer: TrackWriter,
-    publisher: &Publisher,
-    subscription: &Subscription,
+    session: Arc<SessionContext>,
+    connection: &Weak<Connection>,
+    request_id: LogicalRequestId,
 ) -> Result<()> {
     let opened_streams = writer.opened_streams();
     if let Err(error) = writer.finish().await {
         tracing::debug!(?error, "open group could not be finished");
     }
-    publisher
-        .publish_done(
-            subscription,
-            PublishDoneCode::TrackEnded,
+    let Some((connection, wire_request_id)) = connection
+        .upgrade()
+        .and_then(|connection| Some((connection.clone(), connection.wire_request_id(request_id)?)))
+    else {
+        return Ok(());
+    };
+    Publisher { session }
+        .publish_done_on(
+            &connection,
+            request_id,
+            wire_request_id,
+            PublishDoneInfo::track_ended(),
             opened_streams,
-            "track ended".to_string(),
         )
         .await
 }

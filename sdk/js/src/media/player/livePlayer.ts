@@ -6,7 +6,8 @@ import { audioDecoderConfig } from '../internal/decoders/audioDecoderConfig'
 import { callPage } from '../internal/callPage'
 import { monotonicUnixMicros } from '../internal/clock'
 import { OBJECT_STATUS_END_OF_GROUP } from '../internal/groupOrderGate'
-import { type AudioLevel, readLocHeader } from '../internal/loc'
+import { fragmentCaptureMicros, mediaTimescale } from '../internal/fmp4'
+import { type AudioLevel, TIMESTAMP_ID, readLocHeader } from '../internal/loc'
 import { isAtOrBefore } from '../internal/location'
 import { AddedAudioTrack, type AddedAudioTrackListener } from './addedAudioTrack'
 import { AddedTextTrack, type AddedTextTrackListener } from './addedTextTrack'
@@ -52,7 +53,8 @@ import {
   catalogTrackNamespacePath,
   extractCatalogTracks,
   mediaTimelineOf,
-  sourceTracks
+  sourceTracks,
+  namedTrack
 } from '../catalog'
 import { parseCatalog } from '../../../pkg/moqt'
 
@@ -277,6 +279,10 @@ export class LivePlayer {
           this.timeline.groups.reset()
         }
       },
+      incomingEnded: () => {
+        this.abandonVideoSwitch()
+        this.changed()
+      },
       log: (level, message) => this.context.log(level, message)
     })
     this.stallWatch = new StallWatch(() => this.changed())
@@ -326,6 +332,7 @@ export class LivePlayer {
           this.noteReviewFrameShown(captureMicros)
         },
         onSoundPlayed: (captureMicros) => this.advanceReviewPlayhead(captureMicros),
+        onClockStarted: () => this.startCmafReview(),
         onLog: this.context.log
       },
       this.reviewClock
@@ -696,6 +703,8 @@ export class LivePlayer {
       if (!this.started) {
         return
       }
+      // Otherwise the rendition switched to can take over during the unsubscribe, with the old timeout.
+      this.videoSwitcher.abandon()
       for (const kind of ['video', 'audio'] as const) {
         await this.subscriptions.unsubscribe(kind)
         try {
@@ -1029,10 +1038,6 @@ export class LivePlayer {
 
   private playReview(session: ReviewSession, clock: ReviewClock): void {
     this.locReview.playout.start(clock, session.anchorMicros)
-    if (this.packaging === 'cmaf') {
-      // MSE paces CMAF, so no frame of it would ever release the clock.
-      this.locReview.playout.releaseClock()
-    }
     this.applyPaused(this.paused)
     this.applyVolume()
     this.playbackStatus = playerStatus(
@@ -1111,9 +1116,10 @@ export class LivePlayer {
       this.stallWatch.clear()
     }
     for (const media of this.playingMedia()) {
-      if (paused) {
+      if (paused || this.cmafReviewHeld()) {
         media.pause()
-      } else {
+      } else if (!media.ended) {
+        // `play` would start an ended review over; its sink plays on when more arrives.
         void media.play().catch(() => undefined)
       }
     }
@@ -1122,8 +1128,7 @@ export class LivePlayer {
       this.locLive.playout.setPaused(paused)
     }
     if (this.review && this.packaging === 'loc') {
-      const clock = this.group?.clock ?? this.reviewClock
-      clock.setPaused(paused)
+      this.activeReviewClock().setPaused(paused)
     }
     const liveEnd = liveSink?.bufferedEnd()
     if (!paused && !this.review && liveSink && liveEnd !== undefined) {
@@ -1326,19 +1331,17 @@ export class LivePlayer {
     if (!this.started) {
       return
     }
-    const track = mediaTimelineOf(
-      catalog,
-      [...this.tracks.video, ...this.tracks.audio].map(({ name }) => name)
-    )
-    if (!track) {
+    const found = mediaTimelineOf(catalog, [...this.tracks.video, ...this.tracks.audio], this.context.namespace)
+    if (!found) {
       if (!this.timeline.live) {
         this.mediaTimelineFailed('the catalog lists no media timeline for its tracks')
       }
       return
     }
-    if (!this.timeline.followMediaTimeline(track, catalogTrackNamespacePath(track, this.context.namespace))) {
+    if (!this.timeline.followMediaTimeline(found)) {
       return
     }
+    const { track } = found
     const leaving = this.unsubscribeMediaTimeline
     this.unsubscribeMediaTimeline = undefined
     await leaving?.()
@@ -1354,7 +1357,7 @@ export class LivePlayer {
         return
       }
       try {
-        this.timeline.replaceMediaTimeline(text, this.seekedTrack()?.name)
+        this.timeline.replaceMediaTimeline(text, this.seekedName())
         newest = { groupId, objectId }
       } catch (error) {
         this.context.log('error', `media timeline: ${getErrorMessage(error)}`)
@@ -1423,7 +1426,8 @@ export class LivePlayer {
     }
 
     if (kind === 'video') {
-      this.abandonVideoSwitch()
+      // The selection already names the track subscribed here, so it is not reverted.
+      this.videoSwitcher.abandon()
       this.newestVideoGroup = undefined
       this.adaptiveBitrate.restart(monotonicUnixMicros() / 1_000)
       this.timeline.groups.reset()
@@ -1456,14 +1460,19 @@ export class LivePlayer {
     if (!cmaf) {
       this.locLive.configureTrack(kind, track)
     }
+    const source = cmaf && kind === 'audio' ? this.cmafSourceOf({ name, track }) : undefined
+    const audioTimescale = source && mediaTimescale(source.initSegment)
     await this.subscriptions.subscribe(
       kind,
       name,
       track,
-      (groupId, object, cached) =>
-        cmaf
-          ? this.handleCmafObject(kind, name, groupId, object)
-          : this.handleLocObject(kind, name, groupId, object, cached),
+      (groupId, object, cached) => {
+        if (cmaf) {
+          this.handleCmafObject(kind, name, groupId, object, cached, audioTimescale)
+        } else {
+          this.handleLocObject(kind, name, groupId, object, cached)
+        }
+      },
       kind === 'video'
     )
   }
@@ -1554,7 +1563,14 @@ export class LivePlayer {
     this.locLive.push(kind, groupId, object, codec, cached)
   }
 
-  private handleCmafObject(kind: MediaKind, trackName: string, groupId: bigint, object: ReceivedObject): void {
+  private handleCmafObject(
+    kind: MediaKind,
+    trackName: string,
+    groupId: bigint,
+    object: ReceivedObject,
+    cached: boolean,
+    audioTimescale: number | undefined
+  ): void {
     if (object.objectStatus != null) {
       return
     }
@@ -1562,7 +1578,10 @@ export class LivePlayer {
       this.videoObjectCount += 1
       this.notePlaying(trackName)
     } else {
-      this.timeline.audio.record(groupId, undefined)
+      // CMAF objects carry no LOC header; their capture time is the fragment's decode time.
+      const captureMicros = audioTimescale && fragmentCaptureMicros(object.objectPayload, audioTimescale)
+      const locHeader = captureMicros ? [{ id: TIMESTAMP_ID, value: { varint: captureMicros } }] : undefined
+      this.timeline.audio.record(groupId, locHeader, cached)
     }
     this.cmafLive.append(kind, object)
   }
@@ -1659,6 +1678,11 @@ export class LivePlayer {
     return this.playedTrack('video') ?? this.playedTrack('audio')
   }
 
+  private seekedName() {
+    const seeked = this.seekedTrack()
+    return seeked && namedTrack(seeked.name, seeked.track, this.context.namespace)
+  }
+
   private cmafSourceOf(played: PlayedTrack | undefined): MseTrackSource | undefined {
     const track = this.cmafTracks.find((candidate) => candidate.name === played?.name)
     return track && cmafSource(track)
@@ -1735,10 +1759,24 @@ export class LivePlayer {
   }
 
   private observeLiveGroup(groupId: bigint): void {
-    if (!this.timeline.stampedByMediaTimeline(this.seekedTrack()?.name)) {
+    if (!this.timeline.stampedByMediaTimeline(this.seekedName())) {
       this.timeline.groups.recordLiveGroup(groupId)
     }
     this.changed()
+  }
+
+  private activeReviewClock(): ReviewClock {
+    return this.group?.clock ?? this.reviewClock
+  }
+
+  private cmafReviewHeld(): boolean {
+    return this.review !== undefined && this.packaging === 'cmaf' && this.activeReviewClock().held
+  }
+
+  private startCmafReview(): void {
+    if (this.review && this.packaging === 'cmaf' && !this.paused) {
+      void this.cmafReview.sink?.element.play().catch(() => undefined)
+    }
   }
 
   private async playReviewWindow(window: ReviewWindow, session: ReviewSession): Promise<boolean> {
@@ -1769,25 +1807,38 @@ export class LivePlayer {
         return false
       }
       const origin = session.originMicros
-      const previous = await this.cmafReview.open(
+      const opened = await this.cmafReview.open(
         this.stage.freeMseElement(),
         {
           video,
           audio: this.cmafSourceOf(this.playedTrack('audio')),
           startAtSeconds: (session.anchorMicros - origin) / MICROS_PER_SECOND
         },
-        (secondsFromStart) => {
-          if (session.isCurrent()) {
-            this.noteReviewFrameShown(origin + secondsFromStart * MICROS_PER_SECOND)
-          }
+        session.isCurrent,
+        {
+          onPosition: (secondsFromStart) => {
+            if (session.isCurrent()) {
+              this.noteReviewFrameShown(origin + secondsFromStart * MICROS_PER_SECOND)
+            }
+          },
+          onFirstFrame: () => {
+            if (session.isCurrent()) {
+              this.locReview.playout.releaseClock()
+            }
+          },
+          mayPlay: () => !this.paused && !this.cmafReviewHeld()
         }
       )
-      const next = this.cmafReview.sink
+      if (!opened) {
+        return false
+      }
       this.applyVolume()
       this.applyPlaybackRate()
-      if (next) {
-        this.stage.replace(next.element, session.isCurrent, previous)
-      }
+      this.stage.replace(opened.sink.element, session.isCurrent, opened.previous)
+    }
+    if (window.frames.length === 0 || (window.audio.length === 0 && this.cmafReview.sink?.waitsForAudio)) {
+      // The element cannot show a frame of this window to release the clock with.
+      this.locReview.playout.releaseClock()
     }
     return this.cmafReview.append(window.frames, window.audio, session.isCurrent)
   }
@@ -1835,10 +1886,17 @@ export class LivePlayer {
     )
   }
 
-  private async finishLiveReview(session: ReviewSession, throughMicros: number | undefined): Promise<void> {
-    if (throughMicros !== undefined) {
+  /// Resolves once what the review has handed to its playout has played, up to `throughMicros` for LOC.
+  private async waitUntilPlayed(session: ReviewSession, throughMicros: number | undefined): Promise<void> {
+    if (this.packaging === 'cmaf') {
+      await this.cmafReview.playOut(session.isCurrent)
+    } else if (throughMicros !== undefined) {
       await this.locReview.playout.waitUntilDue(throughMicros, session.isCurrent)
     }
+  }
+
+  private async finishLiveReview(session: ReviewSession, throughMicros: number | undefined): Promise<void> {
+    await this.waitUntilPlayed(session, throughMicros)
     if (session.isCurrent()) {
       this.endReview()
     }
@@ -1848,9 +1906,7 @@ export class LivePlayer {
     if (this.group) {
       return
     }
-    if (throughMicros !== undefined) {
-      await this.locReview.playout.waitUntilDue(throughMicros, session.isCurrent)
-    }
+    await this.waitUntilPlayed(session, throughMicros)
     if (!session.isCurrent()) {
       return
     }

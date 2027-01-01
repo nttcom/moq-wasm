@@ -9,8 +9,11 @@ pub(crate) mod namespace_steps;
 pub(crate) mod namespace_withdraw_steps;
 pub(crate) mod object_strategies;
 pub(crate) mod pending_fetch_steps;
+pub(crate) mod recording_transport;
+pub(crate) mod retire_steps;
 pub(crate) mod route_steps;
 pub(crate) mod scripted_endpoint;
+pub(crate) mod scripted_peer;
 pub(crate) mod scripted_receive_stream;
 pub(crate) mod stalled_writes;
 pub(crate) mod stream_open_gate;
@@ -20,8 +23,8 @@ pub(crate) mod track_reader_steps;
 pub(crate) mod unacknowledged_steps;
 pub(crate) mod update_steps;
 
-pub(crate) use ::quint_replay;
 use std::{
+    cell::RefCell,
     collections::HashMap,
     net::Ipv4Addr,
     path::{Path, PathBuf},
@@ -136,10 +139,27 @@ fn init_test_tracing() {
         .try_init();
 }
 
-fn unique_cert_dir(name: &str) -> PathBuf {
+/// The certificate directories a thread asked for, removed as it ends: libtest
+/// runs each test on a thread of its own.
+#[derive(Default)]
+struct CertDirs(Vec<PathBuf>);
+
+impl Drop for CertDirs {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            // The test may have removed it already.
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn temporary_cert_dir(name: &str) -> PathBuf {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    thread_local!(static CERT_DIRS: RefCell<CertDirs> = RefCell::default());
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("moqt-test-{name}-{}-{id}", std::process::id()))
+    let dir = std::env::temp_dir().join(format!("moqt-test-{name}-{}-{id}", std::process::id()));
+    CERT_DIRS.with_borrow_mut(|dirs| dirs.0.push(dir.clone()));
+    dir
 }
 
 pub(crate) const TEST_VERSIONS: &[Version] = &[Version::Draft14];
@@ -149,7 +169,7 @@ pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
     let CertificateFiles {
         cert_path,
         key_path,
-    } = write_self_signed_cert(&unique_cert_dir(name), &["localhost", "127.0.0.1"]).unwrap();
+    } = write_self_signed_cert(&temporary_cert_dir(name), &["localhost", "127.0.0.1"]).unwrap();
     ServerConfig {
         port: 0,
         cert_path,
@@ -231,7 +251,7 @@ pub(crate) async fn connect_transports_for(
 pub(crate) struct WrittenUniStream {
     pub(crate) sender: BoxedSendStream,
     pub(crate) receiver: BoxedReceiveStream,
-    _connections: (BoxedConnection, BoxedConnection),
+    pub(crate) connections: (BoxedConnection, BoxedConnection),
 }
 
 pub(crate) const WRITTEN: &[u8] = b"partial subgroup";
@@ -246,7 +266,7 @@ pub(crate) async fn written_uni_stream(name: &str, scheme: &str, path: &str) -> 
     WrittenUniStream {
         sender,
         receiver,
-        _connections: (client, server),
+        connections: (client, server),
     }
 }
 
@@ -1014,6 +1034,55 @@ pub(crate) async fn connected_sessions_following_go_away(
         .unwrap()
 }
 
+/// `client` unsubscribes the namespaces `server` announces to it: every
+/// announcement it was told of is withdrawn once, under a reported Request ID.
+pub(crate) async fn assert_unsubscribe_namespace_reports_its_withdrawals(
+    client: &Session,
+    server: &Session,
+) {
+    // Arrange: live/late may reach the client before or after it unsubscribes
+    subscribe_namespace_accepted(client, server, &["live"], NamespaceInterest::Namespaces).await;
+    let publisher = server.publisher();
+    publisher
+        .publish_namespace(TrackNamespace::from(["live", "room"]))
+        .await
+        .unwrap();
+    let SessionEvent::PublishNamespace(room) = next_event(client).await else {
+        panic!("expected PUBLISH_NAMESPACE");
+    };
+    publisher
+        .publish_namespace(TrackNamespace::from(["live", "late"]))
+        .await
+        .unwrap();
+
+    // Act
+    let ended = client
+        .subscriber()
+        .unsubscribe_namespace(TrackNamespace::from(["live"]))
+        .await
+        .unwrap();
+    let mut announced = vec![room.request_id()];
+    let mut withdrawn = Vec::new();
+    while let Ok(event) =
+        tokio::time::timeout(std::time::Duration::from_millis(500), next_event(client)).await
+    {
+        match event {
+            SessionEvent::PublishNamespace(handler) => announced.push(handler.request_id()),
+            SessionEvent::PublishNamespaceDone(done) => withdrawn.push(done.request_id.unwrap()),
+            event => panic!("unexpected event {event:?}"),
+        }
+    }
+
+    // Assert: every namespace announced is withdrawn once, under a reported Request ID
+    let sorted = |mut ids: Vec<u64>| {
+        ids.sort_unstable();
+        ids
+    };
+    assert!(ended.contains(&room.request_id()));
+    assert_eq!(sorted(ended.clone()), sorted(announced));
+    assert_eq!(sorted(ended), sorted(withdrawn));
+}
+
 pub(crate) async fn subscribe_namespace_accepted(
     client: &Session,
     server: &Session,
@@ -1209,6 +1278,7 @@ pub(crate) async fn try_open_subgroup(
             subgroup_id: 0,
             publisher_priority: PUBLISHER_PRIORITY,
             ends_group: false,
+            first_object: false,
         })
         .await?;
     Ok(OpenSubgroup {
@@ -1283,6 +1353,7 @@ pub(crate) async fn send_subgroup_object(
             subgroup_id,
             publisher_priority: object.publisher_priority,
             ends_group: false,
+            first_object: false,
         })
         .await
         .unwrap();
@@ -1731,4 +1802,21 @@ thread_local! {
 
 pub(crate) fn without_trace_context_declaration() {
     SERVER_DECLARES_TRACE_CONTEXT.set(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_certificate_directory_is_removed_with_the_thread_that_asked_for_it() {
+        // Arrange
+        let test_thread = std::thread::spawn(|| self_signed_server_config("removed-cert-dir"));
+
+        // Act
+        let config = test_thread.join().unwrap();
+
+        // Assert
+        assert!(!Path::new(&config.cert_path).parent().unwrap().exists());
+    }
 }

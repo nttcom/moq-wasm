@@ -1,11 +1,17 @@
 use crate::modules::transport::transport_connection::{BoxedReceiveStream, BoxedSendStream};
 use async_trait::async_trait;
 use futures::{FutureExt, future::BoxFuture};
-use std::task::{Context, Poll, Waker};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, Waker},
+};
 use tokio::runtime::Handle;
 
 use super::wt_receive_stream::WtReceiveStream;
-use super::wt_send_stream::WtSendStream;
+use super::wt_send_stream::{CloseState, WtSendStream};
 use crate::modules::extensions::mutex::lock_ignoring_poison;
 use crate::modules::transport::application_protocol::NegotiatedProtocol;
 use crate::modules::transport::stream_allowance::StreamAllowance;
@@ -13,6 +19,7 @@ use crate::modules::transport::transport_addresses::TransportAddresses;
 use crate::modules::transport::transport_connection::{
     DatagramDelivery, TransportClose, TransportConnection,
 };
+use crate::modules::transport::transport_send_stream::TransportSendError;
 use crate::modules::transport::transport_stats::TransportStats;
 
 type OpeningBi = BoxFuture<
@@ -32,9 +39,7 @@ pub struct WtConnection {
     /// writes the stream header, so dropping it then would strand the
     /// stream; the next open resumes it instead.
     opening_bi: std::sync::Mutex<Option<OpeningBi>>,
-    /// The runtime the session was set up on, which `close` enters when its
-    /// caller is outside one.
-    runtime: Handle,
+    close_state: Arc<CloseState>,
     /// `None` on a client, which announces its limits at the handshake.
     stream_allowance: Option<StreamAllowance>,
 }
@@ -52,29 +57,39 @@ impl WtConnection {
         session: web_transport_quinn::Session,
         stream_allowance: Option<StreamAllowance>,
     ) -> Self {
+        let close_state = Arc::new(CloseState {
+            session: session.clone(),
+            requested: AtomicBool::new(false),
+            runtime: Handle::current(),
+        });
         Self {
             session,
             stream_allowance,
             opening_bi: std::sync::Mutex::new(None),
-            runtime: Handle::current(),
+            close_state,
         }
+    }
+
+    fn send_stream(&self, send: web_transport_quinn::SendStream) -> BoxedSendStream {
+        Box::new(WtSendStream::new(send, self.close_state.clone()))
     }
 
     fn take_opening_bi(&self) -> Option<OpeningBi> {
         lock_ignoring_poison(&self.opening_bi).take()
     }
-}
 
-fn boxed_bi(
-    (send, recv): (
-        web_transport_quinn::SendStream,
-        web_transport_quinn::RecvStream,
-    ),
-) -> (BoxedSendStream, BoxedReceiveStream) {
-    (
-        Box::new(WtSendStream::new(send)),
-        Box::new(WtReceiveStream { recv_stream: recv }),
-    )
+    fn boxed_bi(
+        &self,
+        (send, recv): (
+            web_transport_quinn::SendStream,
+            web_transport_quinn::RecvStream,
+        ),
+    ) -> (BoxedSendStream, BoxedReceiveStream) {
+        (
+            self.send_stream(send),
+            Box::new(WtReceiveStream { recv_stream: recv }),
+        )
+    }
 }
 
 #[async_trait]
@@ -97,12 +112,14 @@ impl TransportConnection for WtConnection {
     }
 
     fn close(&self, code: u32, reason: &str) {
-        // web-transport-quinn sends the code in a capsule from a task it spawns.
-        // Outside a runtime it closes the QUIC connection without the capsule,
-        // and the peer can then report the close without a code.
-        let _runtime = Handle::try_current()
-            .is_err_and(|error| error.is_missing_context())
-            .then(|| self.runtime.enter());
+        // web-transport-quinn sends the code in a capsule from a task it spawns
+        // on the current runtime: without one it closes the QUIC connection with
+        // no capsule, and a runtime that ends right after cancels the task.
+        // Either way the peer can report the close without a code.
+        let _runtime = (!Handle::try_current()
+            .is_err_and(|error| error.is_thread_local_destroyed()))
+        .then(|| self.close_state.runtime.enter());
+        self.close_state.requested.store(true, Ordering::Release);
         self.session.close(code, reason.as_bytes());
         tracing::info!(
             error_code = code,
@@ -116,7 +133,7 @@ impl TransportConnection for WtConnection {
             Some(opening) => opening.await?,
             None => self.session.open_bi().await?,
         };
-        Ok(boxed_bi(opened))
+        Ok(self.boxed_bi(opened))
     }
 
     async fn try_open_bi(&self) -> anyhow::Result<Option<(BoxedSendStream, BoxedReceiveStream)>> {
@@ -125,7 +142,7 @@ impl TransportConnection for WtConnection {
             async move { session.open_bi().await }.boxed()
         });
         match opening.poll_unpin(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(opened) => Ok(Some(boxed_bi(opened?))),
+            Poll::Ready(opened) => Ok(Some(self.boxed_bi(opened?))),
             Poll::Pending => {
                 *lock_ignoring_poison(&self.opening_bi) = Some(opening);
                 Ok(None)
@@ -138,12 +155,12 @@ impl TransportConnection for WtConnection {
         if let Some(allowance) = &self.stream_allowance {
             allowance.accepted_bi(&self.session);
         }
-        Ok(boxed_bi(accepted))
+        Ok(self.boxed_bi(accepted))
     }
 
     async fn open_uni(&self) -> anyhow::Result<BoxedSendStream> {
         let send = self.session.open_uni().await?;
-        Ok(Box::new(WtSendStream::new(send)))
+        Ok(self.send_stream(send))
     }
 
     async fn accept_uni(&self) -> anyhow::Result<BoxedReceiveStream> {
@@ -160,6 +177,16 @@ impl TransportConnection for WtConnection {
             Err(web_transport_quinn::SessionError::SendDatagramError(
                 quinn::SendDatagramError::TooLarge,
             )) => Ok(DatagramDelivery::TooLarge),
+            Err(
+                error @ (web_transport_quinn::SessionError::ConnectionError(_)
+                | web_transport_quinn::SessionError::WebTransportError(_)
+                | web_transport_quinn::SessionError::SendDatagramError(
+                    quinn::SendDatagramError::ConnectionLost(_),
+                )),
+            ) => Err(TransportSendError::ConnectionLost {
+                reason: error.to_string(),
+            }
+            .into()),
             Err(error) => Err(error.into()),
         }
     }

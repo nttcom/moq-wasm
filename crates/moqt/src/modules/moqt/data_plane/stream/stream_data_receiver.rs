@@ -376,6 +376,7 @@ mod tests {
             subgroup_id,
             publisher_priority: object.publisher_priority,
             ends_group: false,
+            first_object: false,
         }
     }
 
@@ -659,6 +660,7 @@ mod tests {
                 subgroup_id: 0,
                 publisher_priority: 1,
                 ends_group: false,
+                first_object: false,
             })
             .await
             .unwrap();

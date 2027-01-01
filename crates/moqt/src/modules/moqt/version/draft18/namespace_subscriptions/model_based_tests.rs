@@ -5,7 +5,7 @@
 //! must match the model's state.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeSet, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -13,14 +13,13 @@ use std::{
 };
 
 use async_trait::async_trait;
+use quint_replay::{Step, Tag, replay_all};
+use serde::Deserialize;
 use tokio::{sync::MutexGuard, task::JoinHandle};
 
 use super::super::{
-    ControlChannel, PendingResponse, RequestStreamKind,
-    message_stream::MessageReceiver,
-    messages::Message,
-    parameters::Parameter,
-    tests::{raw_namespace_subscription_requested, request_update},
+    ControlChannel, PendingResponse, RequestStreamKind, message_stream::MessageReceiver,
+    messages::Message, parameters::Parameter, tests::raw_namespace_subscription_requested,
 };
 use super::NamespaceAdvertiseStep;
 use crate::{
@@ -40,13 +39,8 @@ use crate::{
             version::{Notification, OutgoingRequest},
         },
         test_support::{
-            SETTLED,
-            connection_wrapper::ConnectionWrapper,
-            in_memory_draft18_sessions_wrapping, next_event,
-            quint_replay::{
-                Trace, Value, action, boolean, nondet, replay_every_trace, set, tag, uint, var,
-            },
-            settle, within,
+            SETTLED, connection_wrapper::ConnectionWrapper, in_memory_draft18_sessions_wrapping,
+            next_event, scripted_peer::request_update, settle, within,
         },
         transport::{
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
@@ -85,12 +79,10 @@ fn prefix_of(prefix: u64) -> TrackNamespace {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Model {
-    action: String,
-    ns: Option<u64>,
-    track: Option<u64>,
-    new_prefix: Option<u64>,
-    phase: String,
+    phase: Tag,
     ns_lock: bool,
     delivered: bool,
     incoming: bool,
@@ -105,32 +97,6 @@ struct Model {
     duplicate_announce: bool,
     sent_blocked: BTreeSet<u64>,
     published_blocked_track: bool,
-}
-
-fn model(state: &Value) -> Model {
-    let s = var(state, "s");
-    let ids = |name: &str| set(&s[name]).iter().map(uint).collect();
-    Model {
-        action: action(state).to_owned(),
-        ns: nondet(state, "ns").map(uint),
-        track: nondet(state, "t").map(uint),
-        new_prefix: nondet(state, "p").map(uint),
-        phase: tag(&s["phase"]).to_owned(),
-        ns_lock: boolean(&s["nsLock"]),
-        delivered: boolean(&s["delivered"]),
-        incoming: boolean(&s["incoming"]),
-        accepted: boolean(&s["accepted"]),
-        held_present: boolean(&s["heldPresent"]),
-        held: ids("held"),
-        advertised: ids("advertised"),
-        blocked: ids("blocked"),
-        prefix: uint(&s["prefix"]),
-        sender_closed: boolean(&s["senderClosed"]),
-        peer_announced: ids("peerAnnounced"),
-        duplicate_announce: boolean(&s["duplicateAnnounce"]),
-        sent_blocked: ids("sentBlocked"),
-        published_blocked_track: boolean(&s["publishedBlockedTrack"]),
-    }
 }
 
 /// The publisher's transport: it has no stream for a PUBLISH while `full`.
@@ -224,24 +190,223 @@ struct Subscriber {
     handler: SubscribeNamespaceHandler,
 }
 
-struct Replay<'a> {
-    publisher: &'a Session,
-    subscriber_session: &'a Session,
-    connection: &'a Arc<Connection>,
-    channel: &'a ControlChannel,
-    streams_full: &'a AtomicBool,
+struct Driver {
+    publisher: Session,
+    subscriber_session: Session,
+    /// Leaked, one per trace, for `writes` to borrow.
+    connection: &'static Arc<Connection>,
+    channel: &'static ControlChannel,
+    streams_full: Arc<AtomicBool>,
+    /// The order each `acceptTakeHeld` still to come sends the held namespaces in.
+    held_orders: VecDeque<Vec<u64>>,
     subscriber: Option<Subscriber>,
     /// SUBSCRIBE_NAMESPACE, not SUBSCRIBE_TRACKS.
     namespaces: bool,
     /// `namespace_writes`, held so the accept has not reached REQUEST_OK yet.
-    writes: Option<MutexGuard<'a, ()>>,
+    writes: Option<MutexGuard<'static, ()>>,
     accept: Option<JoinHandle<Result<(), TransportSendError>>>,
     advertise: Option<JoinHandle<Result<Option<PendingResponse>, RequestFailure>>>,
     peer: Peer,
     track_alias: u64,
 }
 
-impl Replay<'_> {
+impl quint_replay::Driver for Driver {
+    type State = Model;
+
+    async fn new(_index: usize, steps: &[Step<Model>]) -> Self {
+        let held_orders = (steps.iter().enumerate())
+            .filter(|(_, step)| step.action == "acceptTakeHeld")
+            .map(|(taken, _)| {
+                steps[taken..]
+                    .iter()
+                    .take_while(|step| step.action != "acceptRelease")
+                    .filter(|step| step.action.starts_with("acceptSendHeld"))
+                    .map(|step| step.pick("ns"))
+                    .collect()
+            })
+            .collect();
+        let full = Arc::new(AtomicBool::new(false));
+        let transport_full = full.clone();
+        let (publisher, subscriber_session) = in_memory_draft18_sessions_wrapping(move |inner| {
+            Box::new(Streams {
+                inner,
+                full: transport_full,
+            })
+        })
+        .await;
+        let connection = Box::leak(Box::new(publisher.context().connection()));
+        let channel = ControlChannel::of(connection);
+        channel.namespace_advertise_steps.hold();
+        Self {
+            publisher,
+            subscriber_session,
+            connection,
+            channel,
+            streams_full: full,
+            held_orders,
+            subscriber: None,
+            namespaces: true,
+            writes: None,
+            accept: None,
+            advertise: None,
+            peer: Peer::new(),
+            track_alias: 0,
+        }
+    }
+
+    async fn step(&mut self, before: &Model, step: &Step<Model>) {
+        match step.action.as_str() {
+            "deliver" => {
+                self.namespaces = step.state.held_present;
+                let (sender, receiver, handler) = raw_namespace_subscription_requested(
+                    &self.subscriber_session,
+                    &self.publisher,
+                    !self.namespaces,
+                )
+                .await;
+                self.subscriber = Some(Subscriber {
+                    sender,
+                    receiver,
+                    handler,
+                });
+            }
+            "acceptLock" => {
+                self.writes = Some(self.channel.namespace_writes.lock().await);
+                let handler = self.subscriber.as_ref().unwrap().handler.clone();
+                self.accept = Some(tokio::spawn(async move { handler.ok().await }));
+            }
+            "acceptSendOk" => self.writes = None,
+            // `acceptFailOk` runs the code of `acceptAbortOk`: no request is found.
+            "acceptAbortOk" | "acceptFailOk" => {
+                self.writes = None;
+                settle().await;
+                let accepted = self.finished_accept().await;
+                assert!(
+                    matches!(accepted, Err(TransportSendError::ClosedStream)),
+                    "{accepted:?}"
+                );
+            }
+            "acceptTakeHeld" => {
+                let order = self.held_orders.pop_front().unwrap();
+                self.order_held(&order);
+                self.release(NamespaceAdvertiseStep::AcceptTakeHeld);
+            }
+            "acceptSendHeld" => self.release(NamespaceAdvertiseStep::AcceptSend),
+            "acceptSendHeldFails" => {
+                self.release(NamespaceAdvertiseStep::AcceptSend);
+                settle().await;
+                let accepted = self.finished_accept().await;
+                assert!(accepted.is_err(), "the NAMESPACE was written");
+            }
+            "acceptInsert" => self.release(NamespaceAdvertiseStep::AcceptInsert),
+            "acceptRelease" => {
+                let accepted = self.finished_accept().await;
+                assert!(accepted.is_ok(), "{accepted:?}");
+            }
+            "announceNamespace" => {
+                let connection = self.connection.clone();
+                let namespace = namespace_of(step.pick("ns"));
+                self.advertise = Some(tokio::spawn(async move {
+                    ControlChannel::of(&connection)
+                        .advertise_namespace(&namespace)
+                        .await
+                }));
+                settle().await;
+                if self.advertise.as_ref().unwrap().is_finished() {
+                    let advertised = within(self.advertise.take().unwrap()).await.unwrap();
+                    // Held for the answer, or already sent on the subscription.
+                    let handled = namespace_of(step.pick("ns"))
+                        .starts_with(&prefix_of(step.state.prefix))
+                        && (step.state.held_present || step.state.accepted);
+                    assert_eq!(advertised.unwrap().is_some(), handled, "handled");
+                }
+            }
+            "announceInsert" => {
+                self.release(NamespaceAdvertiseStep::AdvertiseInsert);
+                settle().await;
+                let advertised = within(self.advertise.take().unwrap()).await.unwrap();
+                assert!(advertised.unwrap().is_some());
+            }
+            "withdrawNamespace" => {
+                let done = PublishNamespaceDone::new(namespace_of(step.pick("ns")));
+                within(
+                    self.channel
+                        .notify(Notification::PublishNamespaceDone(done)),
+                )
+                .await
+                .unwrap();
+            }
+            "updatePrefix" => {
+                let prefix = step.pick("p");
+                let request_id = self
+                    .subscriber_session
+                    .publisher()
+                    .session
+                    .connection()
+                    .control
+                    .take_request_id()
+                    .await;
+                let update = request_update(
+                    request_id.get(),
+                    &[Parameter::TrackNamespacePrefix(prefix_of(prefix))],
+                );
+                let subscriber = self.subscriber.as_ref().unwrap();
+                subscriber.sender.send(&update).await.unwrap();
+                self.peer.updating = Some(prefix);
+                let SessionEvent::SubscribeNamespaceUpdate(handler) =
+                    next_event(&self.publisher).await
+                else {
+                    panic!("expected the REQUEST_UPDATE");
+                };
+                assert_eq!(within(handler.ok()).await, PrefixUpdateAnswer::Accepted);
+            }
+            "blockTrack" => {
+                self.streams_full.store(true, Ordering::SeqCst);
+                self.publish(step.pick("t"), true).await;
+                self.streams_full.store(false, Ordering::SeqCst);
+            }
+            "publishTrack" => {
+                let track = step.pick("t");
+                self.publish(track, before.blocked.contains(&track)).await;
+            }
+            "peerEndTake" => {
+                let subscriber = self.subscriber.as_ref().unwrap();
+                subscriber.sender.close().await.unwrap();
+                let SessionEvent::UnsubscribeNamespace(unsubscribed) =
+                    next_event(&self.publisher).await
+                else {
+                    panic!("expected the withdrawal");
+                };
+                let interest = if self.namespaces {
+                    NamespaceInterest::Namespaces
+                } else {
+                    NamespaceInterest::Tracks
+                };
+                assert_eq!(unsubscribed.interest, interest);
+                assert_eq!(
+                    unsubscribed.track_namespace_prefix,
+                    prefix_of(before.prefix)
+                );
+            }
+            // `forget_advertised` ran with `take_incoming`, without an await between.
+            "peerEndForget" => {}
+            "peerEndClose" => self.release(NamespaceAdvertiseStep::PeerEndClose),
+            other => panic!("unknown action {other}"),
+        }
+        settle().await;
+        self.read_stream().await;
+        let event = tokio::time::timeout(SETTLED, self.publisher.receive_event()).await;
+        assert!(event.is_err(), "unexpected event {event:?}");
+    }
+
+    async fn check(&mut self, model: &Model) {
+        self.check_tasks(model);
+        self.check_requests(model);
+        self.check_peer(model);
+    }
+}
+
+impl Driver {
     fn request_id(&self) -> Option<WireRequestId> {
         let subscriber = self.subscriber.as_ref()?;
         Some(WireRequestId::new(subscriber.handler.request_id()))
@@ -299,7 +464,7 @@ impl Replay<'_> {
         match within(self.connection.send_request(reservation, request)).await {
             Ok(pending) => {
                 assert!(!expect_blocked, "PUBLISH sent for a blocked track");
-                let SessionEvent::Publish(publish) = next_event(self.subscriber_session).await
+                let SessionEvent::Publish(publish) = next_event(&self.subscriber_session).await
                 else {
                     panic!("expected the PUBLISH at the subscriber");
                 };
@@ -324,161 +489,6 @@ impl Replay<'_> {
         }
     }
 
-    async fn step(&mut self, before: &Model, after: &Model, later: &[Model]) {
-        match after.action.as_str() {
-            "deliver" => {
-                self.namespaces = after.held_present;
-                let (sender, receiver, handler) = raw_namespace_subscription_requested(
-                    self.subscriber_session,
-                    self.publisher,
-                    !self.namespaces,
-                )
-                .await;
-                self.subscriber = Some(Subscriber {
-                    sender,
-                    receiver,
-                    handler,
-                });
-            }
-            "acceptLock" => {
-                self.writes = Some(self.channel.namespace_writes.lock().await);
-                let handler = self.subscriber.as_ref().unwrap().handler.clone();
-                self.accept = Some(tokio::spawn(async move { handler.ok().await }));
-            }
-            "acceptSendOk" => self.writes = None,
-            // `acceptFailOk` runs the code of `acceptAbortOk`: no request is found.
-            "acceptAbortOk" | "acceptFailOk" => {
-                self.writes = None;
-                settle().await;
-                let accepted = self.finished_accept().await;
-                assert!(
-                    matches!(accepted, Err(TransportSendError::ClosedStream)),
-                    "{accepted:?}"
-                );
-            }
-            "acceptTakeHeld" => {
-                let order: Vec<u64> = later
-                    .iter()
-                    .take_while(|state| state.action != "acceptRelease")
-                    .filter(|state| {
-                        matches!(
-                            state.action.as_str(),
-                            "acceptSendHeld" | "acceptSendHeldFails"
-                        )
-                    })
-                    .map(|state| state.ns.unwrap())
-                    .collect();
-                self.order_held(&order);
-                self.release(NamespaceAdvertiseStep::AcceptTakeHeld);
-            }
-            "acceptSendHeld" => self.release(NamespaceAdvertiseStep::AcceptSend),
-            "acceptSendHeldFails" => {
-                self.release(NamespaceAdvertiseStep::AcceptSend);
-                settle().await;
-                let accepted = self.finished_accept().await;
-                assert!(accepted.is_err(), "the NAMESPACE was written");
-            }
-            "acceptInsert" => self.release(NamespaceAdvertiseStep::AcceptInsert),
-            "acceptRelease" => {
-                let accepted = self.finished_accept().await;
-                assert!(accepted.is_ok(), "{accepted:?}");
-            }
-            "announceNamespace" => {
-                let connection = self.connection.clone();
-                let namespace = namespace_of(after.ns.unwrap());
-                self.advertise = Some(tokio::spawn(async move {
-                    ControlChannel::of(&connection)
-                        .advertise_namespace(&namespace)
-                        .await
-                }));
-                settle().await;
-                if self.advertise.as_ref().unwrap().is_finished() {
-                    let advertised = within(self.advertise.take().unwrap()).await.unwrap();
-                    // Held for the answer, or already sent on the subscription.
-                    let handled = namespace_of(after.ns.unwrap())
-                        .starts_with(&prefix_of(after.prefix))
-                        && (after.held_present || after.accepted);
-                    assert_eq!(advertised.unwrap().is_some(), handled, "handled");
-                }
-            }
-            "announceInsert" => {
-                self.release(NamespaceAdvertiseStep::AdvertiseInsert);
-                settle().await;
-                let advertised = within(self.advertise.take().unwrap()).await.unwrap();
-                assert!(advertised.unwrap().is_some());
-            }
-            "withdrawNamespace" => {
-                let done = PublishNamespaceDone::new(namespace_of(after.ns.unwrap()));
-                within(
-                    self.channel
-                        .notify(Notification::PublishNamespaceDone(done)),
-                )
-                .await
-                .unwrap();
-            }
-            "updatePrefix" => {
-                let prefix = after.new_prefix.unwrap();
-                let request_id = self
-                    .subscriber_session
-                    .publisher()
-                    .session
-                    .connection()
-                    .control
-                    .take_request_id()
-                    .await;
-                let update = request_update(
-                    request_id.get(),
-                    &[Parameter::TrackNamespacePrefix(prefix_of(prefix))],
-                );
-                let subscriber = self.subscriber.as_ref().unwrap();
-                subscriber.sender.send(&update).await.unwrap();
-                self.peer.updating = Some(prefix);
-                let SessionEvent::SubscribeNamespaceUpdate(handler) =
-                    next_event(self.publisher).await
-                else {
-                    panic!("expected the REQUEST_UPDATE");
-                };
-                assert_eq!(within(handler.ok()).await, PrefixUpdateAnswer::Accepted);
-            }
-            "blockTrack" => {
-                self.streams_full.store(true, Ordering::SeqCst);
-                self.publish(after.track.unwrap(), true).await;
-                self.streams_full.store(false, Ordering::SeqCst);
-            }
-            "publishTrack" => {
-                let track = after.track.unwrap();
-                self.publish(track, before.blocked.contains(&track)).await;
-            }
-            "peerEndTake" => {
-                let subscriber = self.subscriber.as_ref().unwrap();
-                subscriber.sender.close().await.unwrap();
-                let SessionEvent::UnsubscribeNamespace(unsubscribed) =
-                    next_event(self.publisher).await
-                else {
-                    panic!("expected the withdrawal");
-                };
-                let interest = if self.namespaces {
-                    NamespaceInterest::Namespaces
-                } else {
-                    NamespaceInterest::Tracks
-                };
-                assert_eq!(unsubscribed.interest, interest);
-                assert_eq!(
-                    unsubscribed.track_namespace_prefix,
-                    prefix_of(before.prefix)
-                );
-            }
-            // `forget_advertised` ran with `take_incoming`, without an await between.
-            "peerEndForget" => {}
-            "peerEndClose" => self.release(NamespaceAdvertiseStep::PeerEndClose),
-            other => panic!("unknown action {other}"),
-        }
-        settle().await;
-        self.read_stream().await;
-        let event = tokio::time::timeout(SETTLED, self.publisher.receive_event()).await;
-        assert!(event.is_err(), "unexpected event {event:?}");
-    }
-
     async fn read_stream(&mut self) {
         let Some(subscriber) = &mut self.subscriber else {
             return;
@@ -491,12 +501,6 @@ impl Replay<'_> {
                 Err(_) => return,
             }
         }
-    }
-
-    fn check(&self, model: &Model) {
-        self.check_tasks(model);
-        self.check_requests(model);
-        self.check_peer(model);
     }
 
     fn check_tasks(&self, model: &Model) {
@@ -523,8 +527,8 @@ impl Replay<'_> {
         };
         // The code releases `namespace_writes` as its last send is recorded;
         // the model does so one action later.
-        let released = model.phase == "PRelease";
-        let expected = if released { "PNone" } else { &model.phase };
+        let released = model.phase.tag == "PRelease";
+        let expected = if released { "PNone" } else { &model.phase.tag };
         assert_eq!(phase, expected, "phase");
         if released {
             assert!(
@@ -605,56 +609,9 @@ impl Replay<'_> {
     }
 }
 
-async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
-    let states: Vec<Model> = trace.states.iter().map(model).collect();
-    let full = Arc::new(AtomicBool::new(false));
-    let transport_full = full.clone();
-    let (publisher, subscriber_session) = in_memory_draft18_sessions_wrapping(move |inner| {
-        Box::new(Streams {
-            inner,
-            full: transport_full,
-        })
-    })
-    .await;
-    let connection = publisher.context().connection();
-    let channel = ControlChannel::of(&connection);
-    channel.namespace_advertise_steps.hold();
-    let mut driver = Replay {
-        publisher: &publisher,
-        subscriber_session: &subscriber_session,
-        connection: &connection,
-        channel,
-        streams_full: &full,
-        subscriber: None,
-        namespaces: true,
-        writes: None,
-        accept: None,
-        advertise: None,
-        peer: Peer::new(),
-        track_alias: 0,
-    };
-    driver.check(&states[0]);
-    for index in 1..states.len() {
-        let after = &states[index];
-        eprintln!(
-            "{} step {index}: {} ns={:?} t={:?} p={:?}",
-            trace.path.display(),
-            after.action,
-            after.ns,
-            after.track,
-            after.new_prefix
-        );
-        driver
-            .step(&states[index - 1], after, &states[index + 1..])
-            .await;
-        driver.check(after);
-        *replayed.entry(after.action.clone()).or_default() += 1;
-    }
-}
-
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Arrange / Act / Assert
-    replay_every_trace(replay);
+    replay_all::<Driver>();
 }

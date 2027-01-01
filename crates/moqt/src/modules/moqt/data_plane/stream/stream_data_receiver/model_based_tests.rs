@@ -14,7 +14,8 @@ use std::{
 };
 
 use bytes::Bytes;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::io::ReadBuf;
 
 use super::*;
@@ -34,7 +35,6 @@ use crate::{
             },
             version::{IncomingStream, Version},
         },
-        test_support::quint_replay::{Trace, action, boolean, int, nondet, set, traces, uint, var},
         transport::{
             read_error::ReadError, transport_connection::BoxedReceiveStream,
             transport_receive_stream::TransportReceiveStream,
@@ -111,28 +111,9 @@ fn wait<F: Future>(future: F) -> F::Output {
     panic!("the future stayed pending");
 }
 
-fn model_list(value: &Value) -> Vec<u64> {
-    value
-        .as_array()
-        .expect("the model list")
-        .iter()
-        .map(uint)
-        .collect()
-}
-
-#[derive(Debug)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelState {
-    action: String,
-    header_fixed: Option<bool>,
-    use_parts: Option<bool>,
-    ledger_present: Option<bool>,
-    id: Option<u64>,
-    len: Option<u64>,
-    start_frame: Option<bool>,
-    imm_bad: Option<bool>,
-    conflict: Option<bool>,
-    k: Option<u64>,
-    kind: Option<String>,
     phase: String,
     fixed: bool,
     parts: bool,
@@ -154,46 +135,6 @@ struct ModelState {
     payload_parts_delivered: u64,
     imm_bad_ids: BTreeSet<u64>,
     conflict_ids: BTreeSet<u64>,
-}
-
-fn model_state(state: &Value) -> ModelState {
-    ModelState {
-        action: action(state).to_owned(),
-        header_fixed: nondet(state, "headerFixed").map(boolean),
-        use_parts: nondet(state, "useParts").map(boolean),
-        ledger_present: nondet(state, "ledgerPresent").map(boolean),
-        id: nondet(state, "id").map(uint),
-        len: nondet(state, "len").map(uint),
-        start_frame: nondet(state, "startFrame").map(boolean),
-        imm_bad: nondet(state, "immBad").map(boolean),
-        conflict: nondet(state, "conflict").map(boolean),
-        k: nondet(state, "k").map(uint),
-        kind: nondet(state, "kind").map(|value| value.as_str().unwrap().to_owned()),
-        phase: var(state, "phase").as_str().expect("phase").to_owned(),
-        fixed: boolean(var(state, "fixed")),
-        parts: boolean(var(state, "parts")),
-        has_ledger: boolean(var(state, "hasLedger")),
-        prev_seen: int(var(state, "prevSeen")),
-        open: boolean(var(state, "open")),
-        arriving: boolean(var(state, "arriving")),
-        pending_kind: var(state, "pendingKind")
-            .as_str()
-            .expect("pendingKind")
-            .to_owned(),
-        pending_id: int(var(state, "pendingId")),
-        pending_len: uint(var(state, "pendingLen")),
-        cur_id: int(var(state, "curId")),
-        payload_got: uint(var(state, "payloadGot")),
-        headers_returned: uint(var(state, "headersReturned")),
-        decoded_ids: model_list(var(state, "decodedIds")),
-        streamed_ids: model_list(var(state, "streamedIds")),
-        starts_delivered: model_list(var(state, "startsDelivered")),
-        objects_delivered: model_list(var(state, "objectsDelivered")),
-        chunks_decoded_total: uint(var(state, "chunksDecodedTotal")),
-        payload_parts_delivered: uint(var(state, "payloadPartsDelivered")),
-        imm_bad_ids: set(var(state, "immBadIds")).iter().map(uint).collect(),
-        conflict_ids: set(var(state, "conflictIds")).iter().map(uint).collect(),
-    }
 }
 
 enum Receiver {
@@ -258,8 +199,10 @@ struct Driver {
     conflict_ids: BTreeSet<u64>,
 }
 
-impl Driver {
-    fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         Self {
             state: Arc::new(Mutex::new(ReadState::default())),
             receiver: None,
@@ -284,6 +227,169 @@ impl Driver {
         }
     }
 
+    async fn step(&mut self, _before: &ModelState, step: &Step<ModelState>) {
+        let after = &step.state;
+        match step.action.as_str() {
+            "start" => self.start(
+                step.pick("headerFixed"),
+                step.pick("useParts"),
+                step.pick("ledgerPresent"),
+            ),
+            "receiveHeader" => {
+                self.expect_header();
+                assert_eq!(after.phase, "between");
+                self.headers_returned += 1;
+            }
+            "firstFrame" => self.first_frame(step),
+            "deliverPeek" => self.deliver_peek(step),
+            "receiveFrame" => self.receive_frame(step),
+            "payloadChunk" => self.payload_chunk(step),
+            "terminate" => self.terminate(step),
+            "dropReceiver" => {
+                self.receiver.take();
+                self.pending = None;
+                self.cur_id = None;
+            }
+            "stutter" => {}
+            other => panic!("unknown action {other}"),
+        }
+    }
+
+    async fn check(&mut self, model: &ModelState) {
+        assert_eq!(self.fixed, model.fixed, "the fixed header choice");
+        assert_eq!(self.parts, model.parts, "the API choice");
+        assert_eq!(self.has_ledger, model.has_ledger, "the ledger choice");
+        assert_eq!(
+            self.decoder_prev.map_or(-1, |id| id as i64),
+            model.prev_seen,
+            "the previous object id"
+        );
+        assert_eq!(
+            self.headers_returned, model.headers_returned,
+            "headers returned"
+        );
+        assert_eq!(self.decoded_ids, model.decoded_ids, "decoded object ids");
+        assert_eq!(self.streamed_ids, model.streamed_ids, "streamed object ids");
+        assert_eq!(
+            self.starts_delivered, model.starts_delivered,
+            "object starts delivered"
+        );
+        assert_eq!(
+            self.objects_delivered, model.objects_delivered,
+            "objects delivered"
+        );
+        assert_eq!(
+            self.chunks_decoded_total, model.chunks_decoded_total,
+            "payload chunks decoded"
+        );
+        assert_eq!(
+            self.payload_parts_delivered, model.payload_parts_delivered,
+            "payload parts delivered"
+        );
+        assert_eq!(
+            self.imm_bad_ids, model.imm_bad_ids,
+            "bad immutable properties"
+        );
+        assert_eq!(self.conflict_ids, model.conflict_ids, "ledger conflicts");
+        assert_eq!(
+            self.open_subgroups.is_empty(),
+            !model.open,
+            "the open subgroup guard"
+        );
+        match model.phase.as_str() {
+            "new" => assert!(self.receiver.is_none(), "no receiver before start"),
+            "dropped" => {
+                assert!(self.receiver.is_none(), "the receiver was dropped");
+                assert!(!model.open);
+            }
+            phase => {
+                let Some(receiver) = self.receiver.as_ref() else {
+                    panic!("a receiver in phase {phase}");
+                };
+                let inner = receiver.inner();
+                assert_eq!(
+                    inner.failed.is_some(),
+                    phase == "failed",
+                    "the sticky failure"
+                );
+                assert_eq!(
+                    inner.header_returned,
+                    model.headers_returned == 1,
+                    "the returned header flag"
+                );
+                assert_eq!(
+                    inner.first_part.is_some(),
+                    phase == "peek",
+                    "the stored first part"
+                );
+                assert_eq!(
+                    inner.arriving.is_some(),
+                    model.arriving,
+                    "the arriving object"
+                );
+                assert_eq!(inner.open.is_some(), model.open, "the open guard");
+                if matches!(phase, "await" | "peek" | "between" | "ended") {
+                    assert!(inner.pending.is_none(), "no pending object in {phase}");
+                }
+                if phase == "inPayload" {
+                    if model.parts {
+                        assert!(
+                            inner.pending.is_none(),
+                            "the parts API keeps no pending object"
+                        );
+                    } else {
+                        assert!(
+                            inner.pending.is_some(),
+                            "the whole receive keeps its pending object"
+                        );
+                    }
+                }
+                if let Some(pending) = &inner.pending {
+                    let (object, payload) = &**pending;
+                    assert_eq!(
+                        object.location.object_id,
+                        u64::try_from(model.cur_id).expect("a pending object id"),
+                        "the pending object id"
+                    );
+                    if phase == "inPayload" {
+                        assert_eq!(
+                            payload.len() as u64,
+                            model.payload_got,
+                            "the pending payload bytes"
+                        );
+                    }
+                }
+                if let Some(arriving) = &inner.arriving {
+                    assert_eq!(
+                        arriving.as_ref().0.location.object_id,
+                        u64::try_from(model.cur_id).expect("an arriving object id"),
+                        "the arriving object id"
+                    );
+                }
+                if phase == "peek" {
+                    match inner.first_part.as_deref().expect("the first part") {
+                        SubgroupPart::Object(object) => {
+                            assert_eq!(model.pending_kind, "object");
+                            assert_eq!(object.location.object_id, model.pending_id as u64);
+                            assert_eq!(object.payload.len() as u64, model.pending_len);
+                        }
+                        SubgroupPart::ObjectStart {
+                            object,
+                            payload_len,
+                        } => {
+                            assert_eq!(model.pending_kind, "start");
+                            assert_eq!(object.location.object_id, model.pending_id as u64);
+                            assert_eq!(*payload_len as u64, model.pending_len);
+                        }
+                        other => panic!("unexpected first part {other:?}"),
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Driver {
     fn push_bytes(&self, bytes: Vec<u8>) {
         assert!(!bytes.is_empty());
         self.state
@@ -478,39 +584,13 @@ impl Driver {
         self.push_bytes(bytes);
     }
 
-    fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
-            "start" => self.start(
-                after.header_fixed.expect("start picks headerFixed"),
-                after.use_parts.expect("start picks useParts"),
-                after.ledger_present.expect("start picks ledgerPresent"),
-            ),
-            "receiveHeader" => {
-                self.expect_header();
-                assert_eq!(after.phase, "between");
-                self.headers_returned += 1;
-            }
-            "firstFrame" => self.first_frame(after),
-            "deliverPeek" => self.deliver_peek(after),
-            "receiveFrame" => self.receive_frame(after),
-            "payloadChunk" => self.payload_chunk(after),
-            "terminate" => self.terminate(after),
-            "dropReceiver" => {
-                self.receiver.take();
-                self.pending = None;
-                self.cur_id = None;
-            }
-            "stutter" => {}
-            other => panic!("unknown action {other}"),
-        }
-    }
-
-    fn first_frame(&mut self, after: &ModelState) {
-        let id = after.id.expect("firstFrame picks id");
-        let len = after.len.expect("firstFrame picks len");
-        let start_frame = after.start_frame.expect("firstFrame picks startFrame");
-        let imm_bad = after.imm_bad.expect("firstFrame picks immBad");
-        let conflict = after.conflict.expect("firstFrame picks conflict");
+    fn first_frame(&mut self, step: &Step<ModelState>) {
+        let after = &step.state;
+        let id = step.pick("id");
+        let len = step.pick("len");
+        let start_frame = step.pick("startFrame");
+        let imm_bad = step.pick("immBad");
+        let conflict = step.pick("conflict");
         self.push_object_bytes(id, len, start_frame, imm_bad);
         self.expect_header();
         assert_eq!(after.phase, "peek");
@@ -535,7 +615,8 @@ impl Driver {
         }
     }
 
-    fn deliver_peek(&mut self, after: &ModelState) {
+    fn deliver_peek(&mut self, step: &Step<ModelState>) {
+        let after = &step.state;
         let meta = self.pending.take().expect("a peeked first part");
         self.prime_ledger(meta.conflict, meta.id);
         if after.phase == "failed" {
@@ -596,12 +677,13 @@ impl Driver {
         }
     }
 
-    fn receive_frame(&mut self, after: &ModelState) {
-        let id = after.id.expect("receiveFrame picks id");
-        let len = after.len.expect("receiveFrame picks len");
-        let start_frame = after.start_frame.expect("receiveFrame picks startFrame");
-        let imm_bad = after.imm_bad.expect("receiveFrame picks immBad");
-        let conflict = after.conflict.expect("receiveFrame picks conflict");
+    fn receive_frame(&mut self, step: &Step<ModelState>) {
+        let after = &step.state;
+        let id = step.pick("id");
+        let len = step.pick("len");
+        let start_frame = step.pick("startFrame");
+        let imm_bad = step.pick("immBad");
+        let conflict = step.pick("conflict");
         self.subgroup_id.get_or_insert(id);
         self.push_object_bytes(id, len, start_frame, imm_bad);
         self.prime_ledger(conflict, id);
@@ -682,8 +764,9 @@ impl Driver {
         }
     }
 
-    fn payload_chunk(&mut self, after: &ModelState) {
-        let k = after.k.expect("payloadChunk picks k");
+    fn payload_chunk(&mut self, step: &Step<ModelState>) {
+        let after = &step.state;
+        let k: u64 = step.pick("k");
         self.push_bytes(vec![0u8; usize::try_from(k).unwrap()]);
         self.chunks_decoded_total += 1;
         match after.phase.as_str() {
@@ -732,9 +815,10 @@ impl Driver {
         }
     }
 
-    fn terminate(&mut self, after: &ModelState) {
-        let kind = after.kind.as_deref().expect("terminate picks kind");
-        let event = match kind {
+    fn terminate(&mut self, step: &Step<ModelState>) {
+        let after = &step.state;
+        let kind: String = step.pick("kind");
+        let event = match kind.as_str() {
             "fin" => ReadEvent::End,
             "reset" => ReadEvent::Error(ReadError::Reset(0)),
             "error" => ReadEvent::Error(ReadError::ConnectionLost),
@@ -753,174 +837,11 @@ impl Driver {
             let _ = self.expect_error();
         }
     }
-
-    fn check(&self, model: &ModelState) {
-        assert_eq!(self.fixed, model.fixed, "the fixed header choice");
-        assert_eq!(self.parts, model.parts, "the API choice");
-        assert_eq!(self.has_ledger, model.has_ledger, "the ledger choice");
-        assert_eq!(
-            self.decoder_prev.map_or(-1, |id| id as i64),
-            model.prev_seen,
-            "the previous object id"
-        );
-        assert_eq!(
-            self.headers_returned, model.headers_returned,
-            "headers returned"
-        );
-        assert_eq!(self.decoded_ids, model.decoded_ids, "decoded object ids");
-        assert_eq!(self.streamed_ids, model.streamed_ids, "streamed object ids");
-        assert_eq!(
-            self.starts_delivered, model.starts_delivered,
-            "object starts delivered"
-        );
-        assert_eq!(
-            self.objects_delivered, model.objects_delivered,
-            "objects delivered"
-        );
-        assert_eq!(
-            self.chunks_decoded_total, model.chunks_decoded_total,
-            "payload chunks decoded"
-        );
-        assert_eq!(
-            self.payload_parts_delivered, model.payload_parts_delivered,
-            "payload parts delivered"
-        );
-        assert_eq!(
-            self.imm_bad_ids, model.imm_bad_ids,
-            "bad immutable properties"
-        );
-        assert_eq!(self.conflict_ids, model.conflict_ids, "ledger conflicts");
-        assert_eq!(
-            self.open_subgroups.is_empty(),
-            !model.open,
-            "the open subgroup guard"
-        );
-        match model.phase.as_str() {
-            "new" => assert!(self.receiver.is_none(), "no receiver before start"),
-            "dropped" => {
-                assert!(self.receiver.is_none(), "the receiver was dropped");
-                assert!(!model.open);
-            }
-            phase => {
-                let Some(receiver) = self.receiver.as_ref() else {
-                    panic!("a receiver in phase {phase}");
-                };
-                let inner = receiver.inner();
-                assert_eq!(
-                    inner.failed.is_some(),
-                    phase == "failed",
-                    "the sticky failure"
-                );
-                assert_eq!(
-                    inner.header_returned,
-                    model.headers_returned == 1,
-                    "the returned header flag"
-                );
-                assert_eq!(
-                    inner.first_part.is_some(),
-                    phase == "peek",
-                    "the stored first part"
-                );
-                assert_eq!(
-                    inner.arriving.is_some(),
-                    model.arriving,
-                    "the arriving object"
-                );
-                assert_eq!(inner.open.is_some(), model.open, "the open guard");
-                if matches!(phase, "await" | "peek" | "between" | "ended") {
-                    assert!(inner.pending.is_none(), "no pending object in {phase}");
-                }
-                if phase == "inPayload" {
-                    if model.parts {
-                        assert!(
-                            inner.pending.is_none(),
-                            "the parts API keeps no pending object"
-                        );
-                    } else {
-                        assert!(
-                            inner.pending.is_some(),
-                            "the whole receive keeps its pending object"
-                        );
-                    }
-                }
-                if let Some(pending) = &inner.pending {
-                    let (object, payload) = &**pending;
-                    assert_eq!(
-                        object.location.object_id,
-                        u64::try_from(model.cur_id).expect("a pending object id"),
-                        "the pending object id"
-                    );
-                    if phase == "inPayload" {
-                        assert_eq!(
-                            payload.len() as u64,
-                            model.payload_got,
-                            "the pending payload bytes"
-                        );
-                    }
-                }
-                if let Some(arriving) = &inner.arriving {
-                    assert_eq!(
-                        arriving.as_ref().0.location.object_id,
-                        u64::try_from(model.cur_id).expect("an arriving object id"),
-                        "the arriving object id"
-                    );
-                }
-                if phase == "peek" {
-                    match inner.first_part.as_deref().expect("the first part") {
-                        SubgroupPart::Object(object) => {
-                            assert_eq!(model.pending_kind, "object");
-                            assert_eq!(object.location.object_id, model.pending_id as u64);
-                            assert_eq!(object.payload.len() as u64, model.pending_len);
-                        }
-                        SubgroupPart::ObjectStart {
-                            object,
-                            payload_len,
-                        } => {
-                            assert_eq!(model.pending_kind, "start");
-                            assert_eq!(object.location.object_id, model.pending_id as u64);
-                            assert_eq!(*payload_len as u64, model.pending_len);
-                        }
-                        other => panic!("unexpected first part {other:?}"),
-                    }
-                }
-            }
-        }
-    }
-}
-
-fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new();
-    driver.check(&states[0]);
-    for (index, pair) in states.windows(2).enumerate() {
-        eprintln!(
-            "{} step {}: {} {:?}",
-            trace.path.display(),
-            index + 1,
-            pair[1].action,
-            (
-                pair[1].id,
-                pair[1].len,
-                pair[1].start_frame,
-                pair[1].imm_bad,
-                pair[1].conflict,
-                pair[1].k,
-                pair[1].kind.as_deref(),
-            )
-        );
-        driver.step(&pair[1]);
-        driver.check(&pair[1]);
-    }
 }
 
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
     // Act / Assert
-    for trace in &traces {
-        replay(trace);
-    }
+    replay_all::<Driver>();
 }

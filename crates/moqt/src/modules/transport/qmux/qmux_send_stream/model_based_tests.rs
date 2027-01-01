@@ -6,25 +6,23 @@ use std::{
 };
 
 use bytes::BytesMut;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 
 use super::*;
-use crate::modules::{
-    test_support::quint_replay::{Trace, action, boolean, int, nondet, traces, uint, var},
-    transport::{
-        qmux::{
-            frame::Frame,
-            session_state::SessionState,
-            stream_id::Role,
-            tasks::{
-                qmux_receive_task::test_support::ReceiverHarness,
-                qmux_send_task::test_support::SenderHarness,
-            },
-            transport_parameters::TransportParameters,
+use crate::modules::transport::{
+    qmux::{
+        frame::Frame,
+        session_state::SessionState,
+        stream_id::Role,
+        tasks::{
+            qmux_receive_task::test_support::ReceiverHarness,
+            qmux_send_task::test_support::SenderHarness,
         },
-        transport_connection::TransportClose,
-        transport_send_stream::TransportSendStream,
+        transport_parameters::TransportParameters,
     },
+    transport_connection::TransportClose,
+    transport_send_stream::TransportSendStream,
 };
 
 const STREAM_ID: u64 = 2;
@@ -37,12 +35,9 @@ const SCALE: u64 = 32 * 1024;
 type SendFuture =
     Pin<Box<dyn Future<Output = (QmuxSendStream, BytesMut, Result<(), TransportSendError>)>>>;
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelState {
-    action: String,
-    n: Option<u64>,
-    code: Option<u64>,
-    maximum: Option<u64>,
-    k: Option<u64>,
     handle_alive: bool,
     ended: bool,
     reserve_queued: i64,
@@ -66,40 +61,6 @@ struct ModelState {
     fin_sent: bool,
 }
 
-impl ModelState {
-    fn parse(state: &Value) -> Self {
-        let s = var(state, "s");
-        Self {
-            action: action(state).to_owned(),
-            n: nondet(state, "n").map(uint),
-            code: nondet(state, "code").map(uint),
-            maximum: nondet(state, "maximum").map(uint),
-            k: nondet(state, "k").map(uint),
-            handle_alive: boolean(&s["handleAlive"]),
-            ended: boolean(&s["ended"]),
-            reserve_queued: int(&s["reserveQueued"]),
-            quota_stopped: int(&s["quotaStopped"]),
-            quota_lost: boolean(&s["quotaLost"]),
-            channel_open: boolean(&s["channelOpen"]),
-            pending_remaining: int(&s["pendingRemaining"]),
-            stream_present: boolean(&s["streamPresent"]),
-            offset: int(&s["offset"]),
-            queue: int(&s["queue"]),
-            max_stream_data: int(&s["maxStreamData"]),
-            peer_limit: int(&s["peerLimit"]),
-            fin_pending: boolean(&s["finPending"]),
-            sent_total: int(&s["sentTotal"]),
-            peer_max_data: int(&s["peerMaxData"]),
-            session_peer_max_data: int(&s["sessionPeerMaxData"]),
-            last_send_result: s["lastSendResult"].as_str().unwrap().to_owned(),
-            last_poll_stopped: int(&s["lastPollStopped"]),
-            reset_final_size: int(&s["resetFinalSize"]),
-            finishing: boolean(&s["finishing"]),
-            fin_sent: boolean(&s["finSent"]),
-        }
-    }
-}
-
 struct Driver {
     session: Arc<SessionState>,
     receiver: ReceiverHarness,
@@ -113,8 +74,10 @@ struct Driver {
     fin_sent: bool,
 }
 
-impl Driver {
-    fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         let (commands_sender, commands) = tokio::sync::mpsc::unbounded_channel();
         let session = Arc::new(SessionState::new(
             Role::Client,
@@ -148,54 +111,10 @@ impl Driver {
         }
     }
 
-    fn prepare_send(&mut self, n: usize) {
-        let mut stream = self
-            .stream
-            .take()
-            .expect("sendCall while the handle is alive");
-        let buffer = BytesMut::from(&vec![0u8; n][..]);
-        let future: SendFuture = Box::pin(async move {
-            let result = stream.send(&buffer).await;
-            (stream, buffer, result)
-        });
-        self.pending_send = Some(future);
-    }
-
-    fn poll_pending_send(&mut self) -> Poll<Result<(), TransportSendError>> {
-        let waker = Waker::noop().clone();
-        let mut cx = Context::from_waker(&waker);
-        let polled = {
-            let future = self
-                .pending_send
-                .as_mut()
-                .expect("a pending send continuation");
-            future.as_mut().poll(&mut cx)
-        };
-        match polled {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready((stream, _buffer, result)) => {
-                self.pending_send = None;
-                self.stream = Some(stream);
-                Poll::Ready(result)
-            }
-        }
-    }
-
-    fn send_result_name(result: Result<(), TransportSendError>) -> String {
-        match result {
-            Ok(()) => "ok",
-            Err(TransportSendError::ClosedStream) => "closed",
-            Err(TransportSendError::Stopped { .. }) => "stopped",
-            Err(TransportSendError::ConnectionLost { .. }) => "lost",
-            Err(other) => panic!("unexpected send error {other}"),
-        }
-        .to_owned()
-    }
-
-    fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
+    async fn step(&mut self, _before: &ModelState, step: &Step<ModelState>) {
+        match step.action.as_str() {
             "sendCall" => {
-                let n = usize::try_from(after.n.expect("sendCall picks n")).unwrap();
+                let n: usize = step.pick("n");
                 self.prepare_send(n * usize::try_from(SCALE).unwrap());
                 self.last_send_result = match self.poll_pending_send() {
                     Poll::Pending => "pending".to_owned(),
@@ -218,7 +137,7 @@ impl Driver {
                 self.last_send_result = Self::send_result_name(result);
             }
             "reset" => {
-                let error_code = after.code.expect("reset picks a code");
+                let error_code = step.pick("code");
                 let stream = self
                     .stream
                     .as_mut()
@@ -244,26 +163,26 @@ impl Driver {
                 };
             }
             "receiveStop" => {
-                let error_code = after.code.expect("receiveStop picks a code");
+                let error_code = step.pick("code");
                 self.receiver.deliver_frame(Frame::StopSending {
                     stream_id: STREAM_ID,
                     error_code,
                 });
             }
             "grantStreamCredit" => {
-                let maximum = after.maximum.expect("grantStreamCredit picks a maximum") * SCALE;
+                let maximum = step.pick::<u64>("maximum") * SCALE;
                 self.receiver.deliver_frame(Frame::MaxStreamData {
                     stream_id: STREAM_ID,
                     maximum,
                 });
             }
             "grantConnCredit" => {
-                let maximum = after.maximum.expect("grantConnCredit picks a maximum") * SCALE;
+                let maximum = step.pick::<u64>("maximum") * SCALE;
                 self.receiver.deliver_frame(Frame::MaxData { maximum });
             }
             "wake" => self.sender.refresh(),
             "transmit" => {
-                let k = usize::try_from(after.k.expect("transmit picks k")).unwrap();
+                let k: usize = step.pick("k");
                 self.sender
                     .transmit(STREAM_ID, k * usize::try_from(SCALE).unwrap());
             }
@@ -295,7 +214,7 @@ impl Driver {
         }
     }
 
-    fn check(&self, model: &ModelState) {
+    async fn check(&mut self, model: &ModelState) {
         assert_eq!(model.handle_alive, self.handle_alive, "handleAlive");
         let handle_present = self.stream.is_some() || self.pending_send.is_some();
         assert_eq!(model.handle_alive, handle_present, "send stream handle");
@@ -411,30 +330,55 @@ impl Driver {
     }
 }
 
-fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(ModelState::parse).collect();
-    let mut driver = Driver::new();
-    driver.check(&states[0]);
-    for (index, pair) in states.windows(2).enumerate() {
-        eprintln!(
-            "{} step {}: {}",
-            trace.path.display(),
-            index + 1,
-            pair[1].action
-        );
-        driver.step(&pair[1]);
-        driver.check(&pair[1]);
+impl Driver {
+    fn prepare_send(&mut self, n: usize) {
+        let mut stream = self
+            .stream
+            .take()
+            .expect("sendCall while the handle is alive");
+        let buffer = BytesMut::from(&vec![0u8; n][..]);
+        let future: SendFuture = Box::pin(async move {
+            let result = stream.send(&buffer).await;
+            (stream, buffer, result)
+        });
+        self.pending_send = Some(future);
+    }
+
+    fn poll_pending_send(&mut self) -> Poll<Result<(), TransportSendError>> {
+        let waker = Waker::noop().clone();
+        let mut cx = Context::from_waker(&waker);
+        let polled = {
+            let future = self
+                .pending_send
+                .as_mut()
+                .expect("a pending send continuation");
+            future.as_mut().poll(&mut cx)
+        };
+        match polled {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready((stream, _buffer, result)) => {
+                self.pending_send = None;
+                self.stream = Some(stream);
+                Poll::Ready(result)
+            }
+        }
+    }
+
+    fn send_result_name(result: Result<(), TransportSendError>) -> String {
+        match result {
+            Ok(()) => "ok",
+            Err(TransportSendError::ClosedStream) => "closed",
+            Err(TransportSendError::Stopped { .. }) => "stopped",
+            Err(TransportSendError::ConnectionLost { .. }) => "lost",
+            Err(other) => panic!("unexpected send error {other}"),
+        }
+        .to_owned()
     }
 }
 
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
     // Act / Assert
-    for trace in &traces {
-        replay(trace);
-    }
+    replay_all::<Driver>();
 }

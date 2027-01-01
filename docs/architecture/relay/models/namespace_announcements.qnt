@@ -25,7 +25,7 @@
 // withdrawals it causes, or the decision, record and send of the one at the
 // head of a subscriber's queue (`NamespaceRegistry::enqueue`), which one task
 // per session makes in order. Only the SUBSCRIBE_NAMESPACE that offers the
-// published namespaces waits for them, one at a time.
+// published namespaces queues them all and then waits for them.
 // A loop visits namespaces in `TrackNamespace` order (`ORDER`).
 // The namespace routes (namespace.qnt models them in full) appear as the
 // routes the relay holds (`NamespaceState::held_routes`), which a reconcile
@@ -111,8 +111,7 @@ module namespace_announcements {
     | UForgetting   // `NamespaceState::forget_announced` next
     | UnReleasing   // UNSUBSCRIBE_NAMESPACE: leaves the directory next
 
-  // While `SOffering`, `todo` holds the namespaces not queued yet.
-  type SubTask = { phase: SubPhase, prefix: str, target: str, todo: Set[str] }
+  type SubTask = { phase: SubPhase, prefix: str, target: str }
 
   type State = {
     pubs: Set[Publication],
@@ -146,9 +145,10 @@ module namespace_announcements {
     again: str -> Set[str],
     // History the properties read and no guard does: the publications of each
     // announcement the subscriber refused or cancelled, unless it was sent
-    // without a subscription. A withdrawal resets `refusedAnnounced`, which
-    // `reoffered` reads, and not `refusedSeen`: the refused publications the
-    // session still holds with another Request ID need not be told.
+    // without a subscription. A withdrawal that forgets the record resets
+    // `refusedAnnounced`, which `reoffered` reads, and not `refusedSeen`: the
+    // refused publications the session still holds with another Request ID
+    // need not be told.
     refusedAnnounced: str -> Set[Publication],
     refusedSeen: str -> Set[Publication],
     reoffered: bool,
@@ -157,7 +157,7 @@ module namespace_announcements {
   var s: State
 
   pure val idlePub: PubTask = { phase: PIdle, ns: "", slot: -1, leaving: Set(), reconciles: false }
-  pure val idleSub: SubTask = { phase: SIdle, prefix: "", target: "", todo: Set() }
+  pure val idleSub: SubTask = { phase: SIdle, prefix: "", target: "" }
   pure val noMoqtSub: MoqtSub = { state: MNone, prefix: "", held: Set(), told: Set() }
 
   action init = s' = {
@@ -278,10 +278,12 @@ module namespace_announcements {
         if (announced or not(covered) or refusedBy(st, x, n)) { st: st, sent: false }
         else { st: recordSent(st, x, n), sent: true }
       | Withdrawal =>
-        // A withdrawal forgets a refusal too, also while the session still
-        // publishes the namespace with another Request ID; `reoffered` does
-        // not count that one.
-        { st: { ...forget(st, x, n), refusedAnnounced: setOf(st.refusedAnnounced, x, n, Set()) }, sent: announced }
+        // A refusal stands while the session still publishes the namespace
+        // with another Request ID.
+        if (not(announced) and published(st, n) and st.refusedPubs.get(x).exists(q => q.ns == n))
+          { st: st, sent: false }
+        else
+          { st: { ...forget(st, x, n), refusedAnnounced: setOf(st.refusedAnnounced, x, n, Set()) }, sent: announced }
     }
 
   // What the subscriber's application was told, net: by NAMESPACE on its
@@ -387,15 +389,14 @@ module namespace_announcements {
 
   pure def setSub(st: State, x: str, t: SubTask): State = { ...st, subTasks: st.subTasks.set(x, t) }
 
-  // `forward_matching_publications` queues the next namespace and waits for
-  // it, or ends.
-  pure def offerNext(st: State, x: str): State =
-    val t = st.subTasks.get(x)
-    if (t.todo == Set()) setSub(st, x, idleSub)
+  // `forward_matching_publications` queues every namespace it offers, then
+  // waits for them, or ends when there is none.
+  pure def offer(st: State, x: str, namespaces: Set[str]): State =
+    if (namespaces == Set()) setSub(st, x, idleSub)
     else
-      val n = first(t.todo)
-      val queued = st.queue.get(x).append({ ...entry(n, CPublished, ""), offered: true })
-      setSub({ ...st, queue: st.queue.set(x, queued) }, x, { ...t, todo: t.todo.exclude(Set(n)) })
+      val queued = ORDER.select(n => namespaces.contains(n)).foldl(st.queue.get(x), (q, n) =>
+        q.append({ ...entry(n, CPublished, ""), offered: true }))
+      { ...st, queue: st.queue.set(x, queued) }
 
   // An announcement goes out while the namespace is published, a late DONE's
   // one while the session still publishes it, and a withdrawal while no other
@@ -421,7 +422,9 @@ module namespace_announcements {
         List(entry(e.ns, CStillBy, e.pub)).concat(rest)
       else rest
     val popped = { ...sent, queue: sent.queue.set(x, after) }
-    s' = if (e.offered) offerNext(popped, x) else popped,
+    // The SUBSCRIBE_NAMESPACE ends with the last entry it waits for.
+    val offerEnded = e.offered and popped.queue.get(x).select(w => w.offered).length() == 0
+    s' = if (offerEnded) setSub(popped, x, idleSub) else popped,
   }
 
   // A draft-14 session (no prefix updates) is sent PUBLISH_NAMESPACE also when
@@ -501,17 +504,20 @@ module namespace_announcements {
 
   // draft-18 names the request; draft-14 (slot -1) ends all of the session's
   // publications of the namespace. A DONE of nothing published is ignored.
-  action publishNamespaceDone(p: str): bool = all {
-    s.pubTasks.get(p).phase == PIdle,
-    nondet n = oneOf(NAMESPACES)
-    nondet k = oneOf(SLOTS.union(Set(-1)))
+  action doneAt(p: str, n: str, k: int): bool =
     val ended = s.pubs.filter(q => q.pub == p and q.ns == n and (k == -1 or q.slot == k))
     val left = s.pubs.exclude(ended)
     all {
       ended != Set(),
       s' = setPub({ ...s, pubs: left }, p,
         { ...idlePub, phase: PUnregistered, ns: n, slot: k, reconciles: not(left.exists(q => q.ns == n)) }),
-    },
+    }
+
+  action publishNamespaceDone(p: str): bool = all {
+    s.pubTasks.get(p).phase == PIdle,
+    nondet n = oneOf(NAMESPACES)
+    nondet k = oneOf(SLOTS.union(Set(-1)))
+    doneAt(p, n, k),
   }
 
   // `notify_local_subscribers` queues the withdrawal for every subscriber,
@@ -584,7 +590,7 @@ module namespace_announcements {
         subRoutes: s.subRoutes.union(Set(t.prefix)),
         moqt: s.moqt.set(x, { ...m, state: MActive, held: Set(), told: m.held }),
       }
-      s' = offerNext(setSub(answered, x, { ...t, phase: SOffering, todo: publishedUnder(s, t.prefix) }), x),
+      s' = offer(setSub(answered, x, { ...t, phase: SOffering }), x, publishedUnder(s, t.prefix)),
     },
   }
 
@@ -675,8 +681,7 @@ module namespace_announcements {
       t.phase == UForgetting,
       val offered = publishedUnder(s, t.target).filter(n => not(under(n, t.prefix)))
       val forgotten = keepRecords(s, x, n => not(under(n, t.prefix)) or under(n, t.target))
-      s' = offerNext(setSub(forgotten, x,
-        { ...t, phase: SOffering, prefix: t.target, target: "", todo: offered }), x),
+      s' = offer(setSub(forgotten, x, { ...t, phase: SOffering, prefix: t.target, target: "" }), x, offered),
     },
   }
 
@@ -902,6 +907,21 @@ module relay_namespace_announcements_refusals {
       .then(refuse("x1", "a/b"))
       .then(offerAgain("x1"))
       .expect(toldTo(s, "x1") == Set())
+
+  // p1 publishes a/b with two requests and withdraws one after x1's refusal:
+  // the refusal stands.
+  run withdrawOneOfTwoAfterTheRefusalTest =
+    publishedToASubscriber
+      .then(announceAt("p1", "a/b", 1))
+      .then(publishRouted("p1"))
+      .then(send("x1"))
+      .then(send("x1"))
+      .then(refuse("x1", "a/b"))
+      .then(offerAgain("x1"))
+      .then(doneAt("p1", "a/b", 1))
+      .then(withdrawalRead("p1"))
+      .then(send("x1"))
+      .expect(s.refusedPubs.get("x1").exists(q => q.ns == "a/b"))
 
   // x1 refuses and unsubscribes before the next turn: nothing is sent.
   run refuseThenUnsubscribeTest =

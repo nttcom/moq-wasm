@@ -1,9 +1,8 @@
 use std::{
     collections::BTreeMap,
-    fmt,
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
@@ -12,7 +11,8 @@ use std::{
 
 use async_trait::async_trait;
 use futures::task::AtomicWaker;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::{
     io::ReadBuf,
     sync::{oneshot, watch},
@@ -45,17 +45,17 @@ use crate::{
             },
         },
         test_support::{
-            connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
+            connection_wrapper::ConnectionWrapper,
             in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping, next_event,
             notify_datagram,
-            quint_replay::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
+            recording_transport::{End, Probe, recorded_send},
+            scripted_peer::request_go_away,
             settle, subscribe_namespace_accepted, subscription, within,
         },
         transport::{
             read_error::ReadError,
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_receive_stream::TransportReceiveStream,
-            transport_send_stream::TransportSendError,
         },
     },
     namespace::NamespaceInterest,
@@ -67,59 +67,119 @@ const COVERED: &str = "covered";
 const UNCOVERED: &str = "uncovered";
 const REFUSAL: RequestErrorCode = RequestErrorCode::Unauthorized;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Peer {
+    #[serde(rename = "POk")]
     SubscribeOk,
+    #[serde(rename = "PError")]
     RequestError,
+    #[serde(rename = "PGoAway")]
     GoAway,
+    #[serde(rename = "PFinNoResponse")]
     Fin,
+    #[serde(rename = "PResetNoResponse")]
     Reset,
+    #[serde(rename = "PGarbage")]
     Garbage,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Half {
+    #[serde(rename = "HOpen")]
     Open,
+    #[serde(rename = "HFin")]
     Fin,
+    #[serde(rename = "HReset")]
     Reset,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Caller {
+    #[serde(rename = "CWaiting")]
     Waiting,
+    #[serde(rename = "CGot")]
     Got,
+    #[serde(rename = "CInstalling")]
     Installing,
+    #[serde(rename = "CAccepted")]
     Accepted,
+    #[serde(rename = "CDropped")]
     Dropped,
+    #[serde(rename = "CDone")]
     Done,
+    #[serde(rename = "CUnsubscribed")]
     Unsubscribed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Outcome {
+    #[serde(rename = "ONone")]
     None,
+    #[serde(rename = "OOk")]
     Accepted,
+    #[serde(rename = "ORejected")]
     Rejected,
+    #[serde(rename = "OSessionClosed")]
     SessionClosed,
 }
 
-#[derive(Debug)]
-struct ModelState {
-    action: String,
-    ns: Option<String>,
-    local: Option<bool>,
-    p: Option<Peer>,
+/// The model's `Sink`, which does not count what the sink holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
+enum Sink {
+    #[serde(rename = "SinkNone")]
+    Absent,
+    #[serde(rename = "SinkBuffer")]
+    Buffer,
+    #[serde(rename = "SinkReceiver")]
+    Receiver,
+    #[serde(rename = "SinkCancelled")]
+    Cancelled,
+}
+
+impl Sink {
+    fn of(state: SinkState) -> Self {
+        match state {
+            SinkState::Absent => Self::Absent,
+            SinkState::Buffer(_) => Self::Buffer,
+            SinkState::Receiver(_) => Self::Receiver,
+            SinkState::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "tag", content = "value")]
+enum Announce {
+    #[serde(rename = "NIdle")]
+    Idle,
+    #[serde(rename = "NSent")]
+    Sent(u64),
+}
+
+#[derive(Debug, Deserialize)]
+struct Slot {
+    tag: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Model {
     next_id: u64,
     /// The Request ID `send_publish_namespace` returned for each namespace.
-    announces: BTreeMap<String, Option<u64>>,
+    announces: BTreeMap<String, Announce>,
     published: BTreeMap<u64, String>,
     entry: bool,
     half: Half,
     ends: usize,
-    response_waiting: bool,
+    slot: Slot,
     caller: Caller,
     outcome: Outcome,
-    sink: SinkState,
+    sink: Sink,
     violation_close: bool,
 }
 
@@ -155,36 +215,39 @@ impl Announcer {
     async fn send(&mut self, ns: &str, local: bool) {
         let prefix = if local { COVERED } else { UNCOVERED };
         let namespace = TrackNamespace::from([prefix, ns]);
-        let pending = within(send_publish_namespace(
+        let reservation = within(self.connection.reserve_request_id())
+            .await
+            .expect("a Request ID is free");
+        let record = PublishedNamespaceRecord::insert(
+            self.client.context(),
+            None,
+            self.connection.logical_request_id(reservation.request_id()),
+            namespace.clone(),
+        );
+        let mut pending = within(send_publish_namespace(
             &self.connection,
+            reservation,
             namespace.clone(),
             OutgoingRequest::PublishNamespace,
         ))
         .await
         .expect("the PUBLISH_NAMESPACE is sent");
+        pending.recorded(record);
         self.sent.insert(ns.to_owned(), (namespace, pending));
     }
 
-    fn record(&mut self, ns: &str) {
-        let (namespace, pending) = self.sent.get_mut(ns).expect("sent before it is recorded");
-        let request_id = self.connection.logical_request_id(pending.request_id);
-        pending.recorded(PublishedNamespaceRecord::insert(
-            self.client.context(),
-            None,
-            request_id,
-            namespace.clone(),
-        ));
-    }
-
-    fn check(&self, model: &ModelState) {
+    fn check(&self, model: &Model) {
         assert_eq!(
             next_request_id(&self.connection),
             self.wire_id(model.next_id),
             "next Request ID"
         );
-        for (ns, id) in &model.announces {
+        for (ns, announce) in &model.announces {
             let sent = self.sent.get(ns).map(|(_, pending)| pending.request_id);
-            let id = id.map(|id| WireRequestId::new(self.wire_id(id)));
+            let id = match *announce {
+                Announce::Idle => None,
+                Announce::Sent(id) => Some(WireRequestId::new(self.wire_id(id))),
+            };
             assert_eq!(sent, id, "Request ID of {ns}");
         }
         let expected: BTreeMap<LogicalRequestId, TrackNamespace> = model
@@ -315,12 +378,7 @@ impl Subscribing {
                 let _ = self.peer.error(REFUSAL, "refused".into()).await;
             }
             Peer::GoAway => {
-                let go_away = messages::encode_go_away(&messages::GoAwayMessage {
-                    new_session_uri: String::new(),
-                    request_id: None,
-                })
-                .unwrap();
-                let _ = sender.send(&go_away).await;
+                let _ = sender.send(&request_go_away("")).await;
             }
             Peer::Fin => {
                 let _ = sender.close().await;
@@ -445,12 +503,9 @@ impl Subscribing {
         self.caller = Caller::Unsubscribed;
     }
 
-    async fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
-            "peerRespond" => {
-                self.peer_responds(after.p.expect("peerRespond picks p"))
-                    .await
-            }
+    async fn step(&mut self, step: &Step<Model>) {
+        match step.action.as_str() {
+            "peerRespond" => self.peer_responds(step.pick("p")).await,
             "peerObject" => {
                 notify_datagram(self.client.context(), self.track_alias).await;
             }
@@ -471,19 +526,20 @@ impl Subscribing {
         }
     }
 
-    fn check(&self, model: &ModelState) {
+    fn check(&self, model: &Model) {
         let entry = ControlChannel::of(&self.connection)
             .requests()
             .outgoing
             .contains_key(&WireRequestId::new(self.request_id));
         assert_eq!(entry, model.entry, "outgoing entry");
-        let ends = self.stream.ends.lock().unwrap().clone();
+        let ends = self.stream.probe.ends.lock().unwrap().clone();
         assert_eq!(ends.len(), model.ends, "ends of this side's half");
-        assert_eq!(
-            ends.first().copied().unwrap_or(Half::Open),
-            model.half,
-            "this side's half"
-        );
+        let half = match ends.first() {
+            None => Half::Open,
+            Some(End::Fin) => Half::Fin,
+            Some(End::Reset(_)) => Half::Reset,
+        };
+        assert_eq!(half, model.half, "this side's half");
         assert_eq!(self.caller, model.caller, "caller");
         assert_eq!(self.outcome, model.outcome, "outcome");
         if let Hold::Pending(PendingResponse {
@@ -493,18 +549,18 @@ impl Subscribing {
         {
             assert_eq!(
                 !pending.receiver.is_empty(),
-                model.response_waiting,
+                matches!(model.slot.tag.as_str(), "SlotOk" | "SlotError"),
                 "a response waits for the caller"
             );
         }
         match self.connection.object_sinks.try_lock() {
             Ok(sinks) => assert_eq!(
-                without_count(sinks.sink_state(self.track_alias)),
+                Sink::of(sinks.sink_state(self.track_alias)),
                 model.sink,
                 "sink"
             ),
             Err(_) => assert!(
-                model.caller == Caller::Installing && model.sink == SinkState::Receiver(0),
+                model.caller == Caller::Installing && model.sink == Sink::Receiver,
                 "only register_data_receiver holds the sinks across steps"
             ),
         }
@@ -521,7 +577,7 @@ impl Subscribing {
 #[derive(Debug, Default)]
 struct RecordedStream {
     armed: AtomicBool,
-    ends: Mutex<Vec<Half>>,
+    probe: Arc<Probe>,
     opened: AtomicBool,
     reader: AtomicWaker,
 }
@@ -530,10 +586,6 @@ impl RecordedStream {
     fn open(&self) {
         self.opened.store(true, Ordering::SeqCst);
         self.reader.wake();
-    }
-
-    fn end(&self, half: Half) {
-        self.ends.lock().unwrap().push(half);
     }
 }
 
@@ -555,43 +607,12 @@ impl ConnectionWrapper for RecordingTransport {
             return Ok((send, receive));
         }
         Ok((
-            Box::new(RecordedSend {
-                inner: send,
-                stream: self.stream.clone(),
-            }),
+            recorded_send(send, &self.stream.probe),
             Box::new(HeldReceive {
                 inner: receive,
                 stream: self.stream.clone(),
             }),
         ))
-    }
-}
-
-struct RecordedSend {
-    inner: BoxedSendStream,
-    stream: Arc<RecordedStream>,
-}
-
-impl fmt::Debug for RecordedSend {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RecordedSend").finish_non_exhaustive()
-    }
-}
-
-#[async_trait]
-impl SendStreamWrapper for RecordedSend {
-    fn inner_mut(&mut self) -> &mut BoxedSendStream {
-        &mut self.inner
-    }
-
-    fn close(&mut self) -> Result<(), TransportSendError> {
-        self.stream.end(Half::Fin);
-        self.inner.close()
-    }
-
-    async fn reset(&mut self, error_code: u64) -> Result<(), TransportSendError> {
-        self.stream.end(Half::Reset);
-        self.inner.reset(error_code).await
     }
 }
 
@@ -621,139 +642,41 @@ impl TransportReceiveStream for HeldReceive {
     }
 }
 
-fn announce(value: &Value) -> Option<u64> {
-    match tag(value) {
-        "NIdle" => None,
-        "NSent" | "NRecorded" => Some(uint(&value["value"])),
-        other => panic!("unknown Announce {other}"),
+struct Driver {
+    announcer: Announcer,
+    subscribing: Subscribing,
+}
+
+impl quint_replay::Driver for Driver {
+    type State = Model;
+
+    async fn new(_index: usize, _steps: &[Step<Model>]) -> Self {
+        Self {
+            announcer: Announcer::new().await,
+            subscribing: Subscribing::new().await,
+        }
     }
-}
 
-fn peer(value: &Value) -> Peer {
-    match tag(value) {
-        "POk" => Peer::SubscribeOk,
-        "PError" => Peer::RequestError,
-        "PGoAway" => Peer::GoAway,
-        "PFinNoResponse" => Peer::Fin,
-        "PResetNoResponse" => Peer::Reset,
-        "PGarbage" => Peer::Garbage,
-        other => panic!("unknown Peer {other}"),
-    }
-}
-
-fn half(value: &Value) -> Half {
-    match tag(value) {
-        "HOpen" => Half::Open,
-        "HFin" => Half::Fin,
-        "HReset" => Half::Reset,
-        other => panic!("unknown Half {other}"),
-    }
-}
-
-fn caller(value: &Value) -> Caller {
-    match tag(value) {
-        "CWaiting" => Caller::Waiting,
-        "CGot" => Caller::Got,
-        "CInstalling" => Caller::Installing,
-        "CAccepted" => Caller::Accepted,
-        "CDropped" => Caller::Dropped,
-        "CDone" => Caller::Done,
-        "CUnsubscribed" => Caller::Unsubscribed,
-        other => panic!("unknown Caller {other}"),
-    }
-}
-
-fn outcome(value: &Value) -> Outcome {
-    match tag(value) {
-        "ONone" => Outcome::None,
-        "OOk" => Outcome::Accepted,
-        "ORejected" => Outcome::Rejected,
-        "OSessionClosed" => Outcome::SessionClosed,
-        other => panic!("unknown Outcome {other}"),
-    }
-}
-
-fn sink(value: &Value) -> SinkState {
-    match tag(value) {
-        "SinkNone" => SinkState::Absent,
-        "SinkBuffer" => SinkState::Buffer(0),
-        "SinkReceiver" => SinkState::Receiver(0),
-        "SinkCancelled" => SinkState::Cancelled,
-        other => panic!("unknown Sink {other}"),
-    }
-}
-
-fn without_count(state: SinkState) -> SinkState {
-    match state {
-        SinkState::Buffer(_) => SinkState::Buffer(0),
-        SinkState::Receiver(_) => SinkState::Receiver(0),
-        other => other,
-    }
-}
-
-fn name(value: &Value) -> String {
-    value.as_str().unwrap().to_owned()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let s = var(state, "s");
-    ModelState {
-        action: action(state).to_owned(),
-        ns: nondet(state, "ns").map(name),
-        local: nondet(state, "local").map(boolean),
-        p: nondet(state, "p").map(peer),
-        next_id: uint(&s["nextId"]),
-        announces: map(&s["announces"])
-            .map(|(ns, value)| (name(ns), announce(value)))
-            .collect(),
-        published: map(&s["published"])
-            .map(|(id, ns)| (uint(id), name(ns)))
-            .collect(),
-        entry: boolean(&s["entry"]),
-        half: half(&s["half"]),
-        ends: usize::try_from(uint(&s["ends"])).unwrap(),
-        response_waiting: matches!(tag(&s["slot"]), "SlotOk" | "SlotError"),
-        caller: caller(&s["caller"]),
-        outcome: outcome(&s["outcome"]),
-        sink: sink(&s["sink"]),
-        violation_close: boolean(&s["violationClose"]),
-    }
-}
-
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut announcer = Announcer::new().await;
-    let mut subscribing = Subscribing::new().await;
-    announcer.check(&states[0]);
-    subscribing.check(&states[0]);
-    for (step, after) in states.iter().enumerate().skip(1) {
-        eprintln!("{} step {step}: {}", trace.path.display(), after.action);
-        match after.action.as_str() {
+    async fn step(&mut self, _before: &Model, step: &Step<Model>) {
+        match step.action.as_str() {
             "announceSend" => {
-                let ns = after.ns.as_deref().expect("announceSend picks ns");
-                announcer
-                    .send(ns, after.local.expect("announceSend picks local"))
-                    .await;
+                let ns: String = step.pick("ns");
+                self.announcer.send(&ns, step.pick("local")).await;
             }
-            "announceRecord" => {
-                announcer.record(after.ns.as_deref().expect("announceRecord picks ns"))
-            }
-            _ => subscribing.step(after).await,
+            _ => self.subscribing.step(step).await,
         }
         settle().await;
-        announcer.check(after);
-        subscribing.check(after);
+    }
+
+    async fn check(&mut self, model: &Model) {
+        self.announcer.check(model);
+        self.subscribing.check(model);
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

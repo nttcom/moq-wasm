@@ -7,7 +7,9 @@ use tokio::sync::Notify;
 
 #[cfg(test)]
 use crate::modules::test_support::unacknowledged_steps::UnacknowledgedSteps;
-use crate::modules::transport::transport_connection::BoxedSendStream;
+use crate::modules::transport::{
+    transport_connection::BoxedSendStream, transport_send_stream::TransportSendError,
+};
 
 #[derive(Clone, Debug)]
 pub(crate) struct SharedSendStream {
@@ -35,6 +37,13 @@ impl SharedSendStream {
             stream: Arc::new(tokio::sync::Mutex::new(stream)),
             waiters: Arc::default(),
         }
+    }
+
+    pub(crate) async fn reset(&self, error_code: u64) -> Result<(), TransportSendError> {
+        self.stream.lock().await.reset(error_code).await?;
+        // QUIC wakes no waiter for a reset, not even once it is acknowledged.
+        self.waiters.0.notify_waiters();
+        Ok(())
     }
 
     /// `poll_stopped` as a future any number of tasks can await. The stream is
@@ -189,6 +198,54 @@ mod tests {
 
         // Assert
         assert_eq!(unacknowledged.streams.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_reset_ends_the_wait_for_a_closed_stream_s_acknowledgement() {
+        for scheme in ["moqt", "https"] {
+            // Arrange
+            let (client, _server) = connect_transports_for(
+                &format!("unacknowledged-reset-closed-{scheme}"),
+                scheme,
+                crate::Version::Draft18,
+            )
+            .await;
+            let unacknowledged = UnacknowledgedStreams::default();
+            let sender = StreamSender::held_until_acknowledged(
+                client.open_uni().await.unwrap(),
+                &unacknowledged,
+            );
+            sender.send(&BytesMut::from(&b"object"[..])).await.unwrap();
+
+            // Act: neither call yields, so no acknowledgement is read in between
+            sender.close().await.unwrap();
+            sender.reset(7).await.unwrap();
+
+            // Assert
+            within(unacknowledged.acknowledged()).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reset_wakes_a_task_already_waiting_for_the_stream_s_end() {
+        for scheme in ["moqt", "https"] {
+            // Arrange
+            let (client, _server) = connect_transports_for(
+                &format!("unacknowledged-reset-waiting-{scheme}"),
+                scheme,
+                crate::Version::Draft18,
+            )
+            .await;
+            let sender = StreamSender::new(client.open_uni().await.unwrap());
+            let mut stopped = std::pin::pin!(sender.stopped());
+            assert!(futures::poll!(stopped.as_mut()).is_pending(), "{scheme}");
+
+            // Act
+            sender.reset(7).await.unwrap();
+
+            // Assert
+            assert_eq!(within(stopped).await, None, "{scheme}");
+        }
     }
 
     async fn stopped_wakes_after_the_next_close(scheme: &str) -> bool {

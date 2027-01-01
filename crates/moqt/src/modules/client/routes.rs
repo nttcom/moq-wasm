@@ -23,6 +23,7 @@ use crate::{
     RequestErrorCode, Session, SessionEvent, TrackName, TrackNamespace,
     modules::{
         client::event_handler::{EventHandler, HandlerId},
+        executor,
         telemetry::join_trace,
     },
     publish::OriginalPublisher,
@@ -121,13 +122,33 @@ impl Routes {
 
     /// Draft-14 UNSUBSCRIBE_NAMESPACE names only the prefix, so one sent after a
     /// new SUBSCRIBE_NAMESPACE of the same prefix would end the new one.
-    pub(super) fn unsubscribing(self: &Arc<Self>, prefix: TrackNamespace) -> Unsubscribing {
+    fn unsubscribing(self: &Arc<Self>, prefix: TrackNamespace) -> Unsubscribing {
         self.unsubscribing
             .send_modify(|prefixes| prefixes.push(prefix.clone()));
         Unsubscribing {
             routes: self.clone(),
             prefix,
         }
+    }
+
+    /// Sends the UNSUBSCRIBE_NAMESPACE of a dropped watch from a spawned
+    /// task, or nothing outside a tokio runtime.
+    pub(super) fn unsubscribe_dropped(
+        self: &Arc<Self>,
+        session: Arc<Session>,
+        prefix: TrackNamespace,
+    ) {
+        let unsubscribing = self.unsubscribing(prefix.clone());
+        executor::try_spawn(async move {
+            let _unsubscribing = unsubscribing;
+            if let Err(error) = session
+                .subscriber()
+                .unsubscribe_namespace(prefix.clone())
+                .await
+            {
+                tracing::debug!(%error, track_namespace_prefix = %prefix, "UNSUBSCRIBE_NAMESPACE of a dropped watch failed");
+            }
+        });
     }
 
     pub(super) async fn wait_unsubscribed(&self, prefix: &TrackNamespace) {

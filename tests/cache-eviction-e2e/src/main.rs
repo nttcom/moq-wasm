@@ -36,11 +36,10 @@ use std::time::Duration;
 
 use e2e_client::{accept_and_receive_fetch, connect, relay_url, subscribe};
 use moqt::{
-    Session, TrackName, TrackNamespace,
+    RequestFailure, Session, TrackName, TrackNamespace,
     fetch::FetchOption,
     object::{ContentExists, Location},
 };
-use tokio::time::error::Elapsed;
 
 const NAMESPACE_A: &str = "anon/evict/a";
 const NAMESPACE_B: &str = "anon/evict/b";
@@ -115,6 +114,24 @@ async fn fetch_group(namespace: &str, group_id: u64) -> anyhow::Result<Vec<(u64,
         .collect())
 }
 
+/// Fails unless a FETCH of group 0 is refused. A relay that answers nothing or
+/// resets the stream does not pass.
+async fn expect_refused_fetch(namespace: &str, expectation: &str) -> anyhow::Result<()> {
+    let error = match fetch_group(namespace, 0).await {
+        Err(error) => error,
+        Ok(objects) => anyhow::bail!("{expectation}, but fetch returned {objects:?}"),
+    };
+    anyhow::ensure!(
+        matches!(
+            error.downcast_ref::<RequestFailure>(),
+            Some(RequestFailure::Rejected { .. })
+        ),
+        "{expectation}, with the FETCH rejected; got: {error:#}"
+    );
+    tracing::info!(%error, "FETCH rejected");
+    Ok(())
+}
+
 fn full_group(group_id: u64) -> Vec<(u64, u64)> {
     (0..OBJECTS_PER_GROUP).map(|o| (group_id, o)).collect()
 }
@@ -152,19 +169,8 @@ async fn run_scenario() -> anyhow::Result<()> {
     // It refetches upstream instead; the upstream here is a publisher client
     // that cannot serve FETCH, so the fetch fails with its NOT_SUPPORTED.
     // With a FETCH-capable upstream (another relay) this would refill instead.
-    match fetch_group(NAMESPACE_A, 0).await {
-        // A stalled FETCH is not the error this expects.
-        Err(e) if e.is::<Elapsed>() => return Err(e),
-        Err(e) => {
-            tracing::info!("[A] after TTL: fetch errored ({e}) — evicted range not faked, OK");
-        }
-        Ok(objects) => {
-            anyhow::bail!(
-                "[A] evicted range must not be served as a final response, got {:?}",
-                objects
-            );
-        }
-    }
+    expect_refused_fetch(NAMESPACE_A, "[A] an evicted range must not be served").await?;
+    tracing::info!("[A] after TTL: fetch refused — evicted range not faked, OK");
 
     drop(carol); // release the track for good measure
 
@@ -192,19 +198,8 @@ async fn run_scenario() -> anyhow::Result<()> {
     tracing::info!("[B] after Bob left, before TTL: still 5 objects — OK");
 
     tokio::time::sleep(Duration::from_secs(4)).await; // objects now past TTL + interval
-    match fetch_group(NAMESPACE_B, 0).await {
-        // A stalled FETCH is not the error this expects.
-        Err(e) if e.is::<Elapsed>() => return Err(e),
-        Err(e) => {
-            tracing::info!("[B] after TTL: fetch errored ({}) — track reclaimed, OK", e);
-        }
-        Ok(objects) => {
-            anyhow::bail!(
-                "[B] track should have drained via TTL and been reclaimed, but fetch returned {:?}",
-                objects
-            );
-        }
-    }
+    expect_refused_fetch(NAMESPACE_B, "[B] the drained track must be reclaimed").await?;
+    tracing::info!("[B] after TTL: fetch refused — track reclaimed, OK");
 
     tracing::info!("ALL OK: object TTL drain and post-drain track reclaim both verified");
     Ok(())

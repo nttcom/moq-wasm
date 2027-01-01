@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     Session, TrackNamespace,
-    modules::{
-        client::routes::Routes, executor, moqt::domains::namespace_watchers::NamespaceEventReceiver,
-    },
+    modules::{client::routes::Routes, moqt::domains::namespace_watchers::NamespaceEventReceiver},
     namespace::NamespaceEvent,
 };
 
@@ -59,18 +57,7 @@ impl Drop for NamespaceWatch {
         if self.events.is_closed() {
             return;
         }
-        let session = self.session.clone();
-        let prefix = std::mem::take(&mut self.prefix);
-        let unsubscribing = self.routes.unsubscribing(prefix.clone());
-        executor::try_spawn(async move {
-            let _unsubscribing = unsubscribing;
-            if let Err(error) = session
-                .subscriber()
-                .unsubscribe_namespace(prefix.clone())
-                .await
-            {
-                tracing::debug!(%error, track_namespace_prefix = %prefix, "UNSUBSCRIBE_NAMESPACE of a dropped watch failed");
-            }
-        });
+        self.routes
+            .unsubscribe_dropped(self.session.clone(), std::mem::take(&mut self.prefix));
     }
 }

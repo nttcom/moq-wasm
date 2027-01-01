@@ -238,11 +238,23 @@ async fn follow_members(
                 auto_stop.members_changed(recorded.len(), Instant::now());
                 continue;
             }
-            event = session.receive_event() => event?,
+            event = session.receive_event() => event,
+        };
+        // No `?` below: returning here would drop `members`, which aborts the
+        // recordings before they finish their files.
+        let event = match event {
+            Ok(event) => event,
+            Err(error) => {
+                failure = Some(error);
+                break;
+            }
         };
         match event {
             SessionEvent::PublishNamespace(handler) => {
-                handler.ok().await?;
+                if let Err(error) = handler.ok().await {
+                    failure = Some(error.into());
+                    break;
+                }
                 let Some(fields) = handler.track_namespace.utf8_fields() else {
                     tracing::debug!(track_namespace = %handler.track_namespace, "non-UTF-8 namespace skipped");
                     continue;
@@ -286,12 +298,16 @@ async fn follow_members(
                 auto_stop.members_changed(recorded.len(), Instant::now());
             }
             SessionEvent::Publish(handler) => {
-                handler
+                let refused = handler
                     .error(
                         RequestErrorCode::Uninterested,
                         "the recorder subscribes to the tracks it records".to_string(),
                     )
-                    .await?;
+                    .await;
+                if let Err(error) = refused {
+                    failure = Some(error.into());
+                    break;
+                }
             }
             SessionEvent::PublishNamespaceDone(handler) => {
                 tracing::info!(track_namespace = %handler.track_namespace, "participant left");
@@ -1049,6 +1065,99 @@ mod tests {
     async fn stored(store: &Arc<dyn ObjectStore>, key: &str) -> bytes::Bytes {
         let object = store.get(&Path::from(key)).await.unwrap();
         object.bytes().await.unwrap()
+    }
+
+    /// The library refuses a reserved namespace on its own, so the answer says
+    /// `recorder` has read what `relay` sent before this request, while
+    /// `follow_members` is not yet reading events.
+    async fn read_by_recorder(relay: &Session) {
+        let track = relay
+            .subscriber()
+            .subscribe(
+                parse_namespace_path(".session/barrier"),
+                "barrier".into(),
+                Default::default(),
+            )
+            .await;
+        assert!(track.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failed_room_announcement_answer_still_finishes_the_participant_recordings() {
+        // Arrange: on draft-18, answering a withdrawn request fails while the session stays up
+        let sessions = crate::test_support::connected_sessions_for(&[moqt::Version::Draft18]).await;
+        let publisher = crate::test_support::FakePublisher::spawn_room(&[]);
+        let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+        let dir = crate::test_support::scratch_dir();
+        let config = room_config(&publisher, &dir, &store, RecordingFormat::Mp4);
+        let options = Arc::new(camera_options());
+        let record_state = Arc::new(record_state(RoomState::Starting));
+        let (_stop_sender, stop) = watch::channel(false);
+        let relay = Arc::clone(&sessions.server);
+        let recording = follow_members(
+            &sessions.client.session,
+            &config,
+            &options,
+            None,
+            stop,
+            &record_state,
+        );
+        let room = async {
+            let SessionEvent::SubscribeNameSpace(room) = relay.receive_event().await.unwrap()
+            else {
+                panic!("expected SUBSCRIBE_NAMESPACE");
+            };
+            room.ok().await.unwrap();
+            let SessionEvent::PublishNamespace(presence) = relay.receive_event().await.unwrap()
+            else {
+                panic!("expected the recorder's presence");
+            };
+            // Before the recorder's presence is answered: a participant joins,
+            // and a namespace outside the room, which needs an answer, comes and goes.
+            let outside = parse_namespace_path("anon/elsewhere");
+            let _alice = relay
+                .publisher()
+                .begin_publish_namespace(parse_namespace_path(ALICE))
+                .await
+                .unwrap();
+            read_by_recorder(&relay).await;
+            let _outside = relay
+                .publisher()
+                .begin_publish_namespace(outside.clone())
+                .await
+                .unwrap();
+            read_by_recorder(&relay).await;
+            relay
+                .publisher()
+                .publish_namespace_done(outside)
+                .await
+                .unwrap();
+            read_by_recorder(&relay).await;
+            presence.ok().await.unwrap();
+            loop {
+                if let SessionEvent::Subscribe(catalog) = relay.receive_event().await.unwrap() {
+                    catalog
+                        .error(RequestErrorCode::TrackDoesNotExist, "no such track".into())
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+
+        // Act
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                result = recording => result,
+                () = room => unreachable!(),
+            }
+        })
+        .await
+        .unwrap();
+
+        // Assert
+        assert!(result.is_err());
+        assert!(member_status(&record_state, ALICE).unwrap().finished);
+        tokio::fs::remove_dir_all(dir).await.unwrap();
     }
 
     #[tokio::test]

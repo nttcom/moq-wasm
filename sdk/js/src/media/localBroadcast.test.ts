@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { createBroadcast, type LocalSource } from './localBroadcast'
+import { createBroadcast, type LocalSource, type LocalBroadcast } from './localBroadcast'
 import { FakeCaptureEnvironment, FakeTrack } from './testing/fakeCaptureEnvironment'
 import { settle } from '../testing/settle'
 import { collectReportedErrors } from './internal/testing/reportedErrors'
@@ -300,6 +300,50 @@ test("close stops the source's captured camera even when its encoding fails to c
   expect(closingFailure).toBe(failure)
   expect([camera.stopped, source.stream.getVideoTracks()]).toEqual([true, []])
 })
+
+test('a source that close finds not yet listed is not left publishing', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const declaring = Promise.withResolvers<void>()
+  environment.broadcast.declaring = declaring.promise
+  const adding = broadcast.addSource('camera', { video: true })
+  await environment.broadcast.declareCalled
+
+  // Act: close runs right after the source is made, before addSource resolves
+  const closing = declaring.promise.then(() => broadcast.close())
+  declaring.resolve()
+  await Promise.allSettled([adding, closing])
+
+  // Assert
+  expect(environment.capturedTracks.map(({ stopped }) => stopped)).toEqual([true])
+  expect(broadcast.source('camera')).toBeUndefined()
+})
+
+for (const [pending, start] of [
+  ['removeSource', (broadcast: LocalBroadcast) => broadcast.removeSource('camera')],
+  ['close', (broadcast: LocalBroadcast) => broadcast.close()]
+] as const) {
+  test(`close resolves only once the source a pending ${pending} is removing released its camera`, async () => {
+    // Arrange
+    const broadcast = await createBroadcast(environment.session, ['room'])
+    await broadcast.addSource('camera', { video: true })
+    const [camera] = environment.capturedTracks
+    const finishRemoval = holdRemoval()
+    const removing = start(broadcast)
+    let resolved = false
+
+    // Act
+    const closing = broadcast.close().then(() => (resolved = true))
+    await settle()
+    const whileRemoving = [resolved, environment.broadcast.closes]
+    finishRemoval()
+    await Promise.all([removing, closing])
+
+    // Assert
+    expect(whileRemoving).toEqual([false, 0])
+    expect([camera.stopped, environment.broadcast.closes]).toEqual([true, 1])
+  })
+}
 
 test('createBroadcast offers each event timeline it is given, in order', async () => {
   // Act

@@ -9,13 +9,16 @@ use proptest::prelude::*;
 
 use crate::modules::{
     domain::delivery_control::DeliveryControl,
-    test_support::relay_harness::{
-        EgressRunnerHandle, RelayHarness, Sent, downstream_object_ids,
-        fixtures::{
-            cached_object::{open_group, stream_key, stream_object},
-            location,
+    test_support::{
+        relay_harness::{
+            EgressRunnerHandle, RelayHarness, Sent, downstream_object_ids,
+            fixtures::{
+                cached_object::{open_group, stream_key, stream_object},
+                location,
+            },
+            receive_objects_until_close, receive_objects_until_end,
         },
-        receive_objects_until_close, receive_objects_until_end,
+        settle,
     },
 };
 
@@ -764,4 +767,25 @@ proptest! {
             .expect("runtime")
             .block_on(check_start_moves(start, steps));
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_end_group_before_more_open_groups_than_send_tasks_run_ends_the_subscription() {
+    // Arrange: 600 open groups, past the 256 send tasks that run at once
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let open: Vec<_> = (1..=600)
+        .map(|group_id| open_group(harness.cache(), group_id, &[0]))
+        .collect();
+    settle().await;
+
+    // Act: the End Group moves before all of them
+    egress.apply_subscribe_update(end_group_update(1));
+
+    // Assert
+    let publish_done = egress
+        .expect_publish_done_within(Duration::from_secs(600))
+        .await;
+    assert_eq!(publish_done.status_code, PublishDoneCode::SubscriptionEnded);
+    drop(open);
 }

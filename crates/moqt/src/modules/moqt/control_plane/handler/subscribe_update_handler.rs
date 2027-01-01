@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Weak},
+    time::Duration,
+};
 
 use crate::{
     modules::moqt::{
@@ -37,6 +40,8 @@ pub enum UpdateAnswer {
 #[derive(Clone, Debug)]
 pub struct SubscribeUpdateHandler {
     pub(crate) session_context: Arc<SessionContext>,
+    /// The connection the update arrived on.
+    pub(crate) connection: Weak<Connection>,
     answer_slot: Option<UpdateAnswerSlot<Option<Location>>>,
     version: Version,
     request_id: LogicalRequestId,
@@ -51,7 +56,7 @@ pub struct SubscribeUpdateHandler {
 impl SubscribeUpdateHandler {
     pub(crate) fn new(
         session_context: Arc<SessionContext>,
-        connection: &Connection,
+        connection: &Arc<Connection>,
         subscribe_update: SubscribeUpdate,
     ) -> Self {
         let filter = FilterType::absolute(
@@ -63,7 +68,7 @@ impl SubscribeUpdateHandler {
 
     pub(crate) fn answered(
         session_context: Arc<SessionContext>,
-        connection: &Connection,
+        connection: &Arc<Connection>,
         subscribe_update: SubscribeUpdate,
         filter: Option<FilterType>,
     ) -> (Self, UpdateAnswerReceiver) {
@@ -77,12 +82,13 @@ impl SubscribeUpdateHandler {
 
     fn with_filter(
         session_context: Arc<SessionContext>,
-        connection: &Connection,
+        connection: &Arc<Connection>,
         subscribe_update: SubscribeUpdate,
         filter: Option<FilterType>,
     ) -> Self {
         Self {
             session_context,
+            connection: Arc::downgrade(connection),
             answer_slot: None,
             version: connection.control.version(),
             request_id: connection
@@ -129,6 +135,10 @@ impl SubscribeUpdateHandler {
     /// against the publisher's Largest Object, as for a new subscription.
     pub fn filter(&self) -> Option<FilterType> {
         self.filter
+    }
+
+    pub(crate) fn version(&self) -> Version {
+        self.version
     }
 
     pub fn subscriber_priority(&self) -> u8 {

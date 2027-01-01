@@ -204,6 +204,9 @@ async fn send_request_error(
     redirect: Option<Redirect>,
 ) -> Result<(), TransportSendError> {
     connection
+        .peer_namespaces
+        .remove_request(connection.logical_request_id(request.request_id()));
+    connection
         .control
         .respond(OutgoingResponse::Error {
             kind: request.kind(),

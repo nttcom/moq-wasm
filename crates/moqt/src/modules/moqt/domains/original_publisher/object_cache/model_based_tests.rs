@@ -155,7 +155,8 @@ async fn run_tasks() {
 impl quint_replay::Driver for Driver {
     type State = ModelState;
 
-    async fn new(init: &ModelState) -> Self {
+    async fn new(_index: usize, steps: &[Step<ModelState>]) -> Self {
+        let init = &steps[0].state;
         // `executor::now` counts from its first call in the process, which the
         // paused clock of the first trace is still behind.
         executor::now();
@@ -190,7 +191,7 @@ impl quint_replay::Driver for Driver {
         }
     }
 
-    fn check(&mut self, model: &ModelState) {
+    async fn check(&mut self, model: &ModelState) {
         let state = self
             .origin
             .state

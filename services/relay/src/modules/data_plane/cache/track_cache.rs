@@ -415,7 +415,7 @@ impl TrackCache {
         let live_datagram = live && object.is_datagram();
         let allocated_arrival = live_datagram.then(|| ledger.allocate_datagram_arrival());
         let mut recorded_arrival = None;
-        let memory_bytes = object.memory_len();
+        let object_follows = object.follows;
         let inserted = match ledger.objects().get(&at).cloned() {
             Some(cached) if cached.conflicts_with(&object) => {
                 drop(guard);
@@ -435,19 +435,40 @@ impl TrackCache {
                 let first_arrival =
                     allocated_arrival.filter(|_| cached.datagram_arrival_seq.is_none());
                 let supplies_forwarding = cached.forwarding_inferred && !object.forwarding_inferred;
-                if supplies_forwarding || first_arrival.is_some() {
-                    // A fetched copy arrived first. Take the forwarding preference from the
-                    // copy that carries it, so a FETCH serves the object as live delivery did,
-                    // and from a live datagram its arrival order and End of Group type, which
-                    // FETCH cannot carry.
+                let supplies_start = object.starts_subgroup && !cached.starts_subgroup;
+                if let Some(seq) = first_arrival {
+                    // A fetched copy arrived first. It may have expired or
+                    // state another status, so the live datagram takes its
+                    // place, and one in the arrival order, which datagram
+                    // egress reads. It keeps when the fetched copy arrived
+                    // and whether that was live.
+                    let mut live_copy = object;
+                    live_copy.datagram_arrival_seq = Some(seq);
+                    live_copy.arrival = cached.arrival;
+                    live_copy.arrived_live = cached.arrived_live;
+                    live_copy.starts_subgroup |= cached.starts_subgroup;
+                    recorded_arrival = Some(seq);
+                    notify = true;
+                    ledger
+                        .eviction_queues
+                        .forget_memory((cached.received_at, at));
+                    self.payload_bytes
+                        .fetch_sub(cached.object.payload.len() as u64, AtomicOrdering::Relaxed);
+                    self.memory_bytes
+                        .fetch_sub(cached.memory_len(), AtomicOrdering::Relaxed);
+                    let live_copy = Arc::new(live_copy);
+                    self.track_new_copy(ledger, &live_copy);
+                    to_persist = live_copy.persisted.then(|| live_copy.clone());
+                    ledger.put_object(live_copy);
+                } else if supplies_forwarding || supplies_start {
+                    // The first copy lacks something: a fetched one has no
+                    // forwarding preference, and neither it nor one from a stream
+                    // that joined late says it starts the subgroup. Take the
+                    // forwarding preference from the copy that carries it, so a
+                    // FETCH serves the object as live delivery did.
                     let mut upgraded = (*cached).clone();
+                    upgraded.starts_subgroup |= object.starts_subgroup;
                     upgraded.object.forwarding = object.object.forwarding;
-                    if let Some(seq) = first_arrival {
-                        upgraded.datagram_arrival_seq = Some(seq);
-                        upgraded.object.ends_group = object.object.ends_group;
-                        recorded_arrival = Some(seq);
-                        notify = true;
-                    }
                     upgraded.forwarding_inferred = false;
                     ledger.put_object(Arc::new(upgraded));
                 }
@@ -463,19 +484,21 @@ impl TrackCache {
                 object.arrival = ledger.arrivals;
                 object.arrived_live = live;
                 let object = Arc::new(object);
-                ledger.eviction_queues.track(&object);
+                self.track_new_copy(ledger, &object);
                 if object.persisted {
                     to_persist = Some(object.clone());
                 }
                 ledger.put_object(object);
-                self.payload_bytes
-                    .fetch_add(payload_bytes as u64, AtomicOrdering::Relaxed);
-                self.memory_bytes
-                    .fetch_add(memory_bytes, AtomicOrdering::Relaxed);
                 true
             }
         };
-        if let Some(cached) = ledger.objects().get(&at).cloned() {
+        if let Some(mut cached) = ledger.objects().get(&at).cloned() {
+            if object_follows
+                .is_some_and(|follows| cached.follows.is_none_or(|known| follows < known))
+            {
+                Arc::make_mut(&mut cached).follows = object_follows;
+                ledger.put_object(cached.clone());
+            }
             ledger.record_forwarding(&cached.object);
         }
         if let Some(seq) = recorded_arrival {
@@ -501,6 +524,15 @@ impl TrackCache {
             self.notify.notify_waiters();
         }
         Ok(())
+    }
+
+    /// Queues a copy about to be cached for eviction and counts its bytes.
+    fn track_new_copy(&self, ledger: &mut Ledger, object: &CachedObject) {
+        ledger.eviction_queues.track(object);
+        self.payload_bytes
+            .fetch_add(object.object.payload.len() as u64, AtomicOrdering::Relaxed);
+        self.memory_bytes
+            .fetch_add(object.memory_len(), AtomicOrdering::Relaxed);
     }
 
     pub(crate) fn record_stored(&self, at: moqt::object::Location, stored: StoredPayload) {
@@ -1410,13 +1442,13 @@ mod tests {
         let key = SubgroupKey::Datagram { group_id: 0 };
         cache.open_subgroup(key).finish();
         let after_fin = cache.open_subgroup(key);
-        let count_after_fin = cache.read().reopen_count_in_group(0);
+        let count_after_fin = cache.read().reopen_count_in_group(0, None);
         // Act
         drop(after_fin);
         let _after_abort = cache.open_subgroup(key);
         // Assert
         assert_eq!(count_after_fin, 0);
-        assert_eq!(cache.read().reopen_count_in_group(0), 1);
+        assert_eq!(cache.read().reopen_count_in_group(0, None), 1);
     }
 
     #[tokio::test]
@@ -1560,6 +1592,47 @@ mod tests {
             cache.next_datagram_or_wait(key, generation, seq + 1).await,
             Ok(NextDatagram::Finished)
         ));
+    }
+
+    #[test]
+    fn a_live_datagram_that_replaces_a_fetched_copy_is_counted_once() {
+        // Arrange
+        let cache = TrackCache::new();
+        let _ = cache.insert(datagram_object(0, 5));
+        let fetched = (cache.memory_bytes(), cache.occupancy().payload_bytes);
+        // Act
+        let _ = cache.insert_live(datagram_object(0, 5));
+        // Assert
+        assert_eq!(
+            (cache.memory_bytes(), cache.occupancy().payload_bytes),
+            fetched
+        );
+    }
+
+    #[test]
+    fn a_live_datagram_that_replaces_a_fetched_copy_keeps_it_known() {
+        // Arrange: the fetched copy came after `earlier`
+        let cache = TrackCache::new();
+        let earlier = cache.arrivals();
+        let _ = cache.insert(datagram_object(0, 5));
+        // Act
+        let _ = cache.insert_live(datagram_object(0, 5));
+        // Assert: the object did not arrive live after `earlier`
+        assert_eq!(cache.largest_before(earlier), Some(location(0, 5)));
+    }
+
+    #[test]
+    fn a_live_datagram_after_the_track_started_over_is_not_already_known() {
+        // Arrange: a fetched copy from before the last publisher left
+        let cache = TrackCache::new();
+        let _ = cache.insert(datagram_object(1, 0));
+        cache.publisher_left();
+        let started_over_at = cache.arrivals();
+        // Act
+        let open = cache.open_subgroup(SubgroupKey::Datagram { group_id: 1 });
+        let _ = open.insert(datagram_object(1, 0));
+        // Assert
+        assert_eq!(cache.largest_before(started_over_at), None);
     }
 
     #[tokio::test]
@@ -1990,7 +2063,7 @@ mod tests {
                 .map(|run| run.generation),
             Ok(2)
         );
-        assert_eq!(cache.read().reopen_count_in_group(0), 0);
+        assert_eq!(cache.read().reopen_count_in_group(0, None), 0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2131,7 +2204,7 @@ mod tests {
                 .map(|run| run.generation),
             Ok(2)
         );
-        assert_eq!(cache.read().reopen_count_in_group(0), 0);
+        assert_eq!(cache.read().reopen_count_in_group(0, None), 0);
     }
 
     #[tokio::test(start_paused = true)]

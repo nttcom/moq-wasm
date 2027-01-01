@@ -285,6 +285,28 @@ impl SubscribeNameSpace {
         offer: Offer<'_>,
         subscription: NamespaceSubscription,
     ) -> HashSet<TrackNamespace> {
+        // The announcements are queued before the first offer, which waits for
+        // what is queued by then. The offers still start before they are waited
+        // for: a draining relay releases a track nobody is offered.
+        let mut published = if subscription.interest.includes_namespaces() {
+            ctx.namespaces.state().published_under(offer.prefix)
+        } else {
+            Vec::new()
+        };
+        published.retain(|track_namespace| !offer.was_offered(track_namespace));
+        let announcements = published
+            .iter()
+            .map(|track_namespace| Announcement {
+                session_id,
+                track_namespace: track_namespace.clone(),
+                kind: AnnouncementKind::Published {
+                    subscriber_peer: subscription.peer,
+                },
+            })
+            .collect();
+        ctx.namespaces
+            .queue_all(&ctx.forwarder.repository, session_id, announcements)
+            .await;
         for track_key in ctx.directory.published_tracks_under(offer.prefix) {
             if offer.was_offered(&track_key.track_namespace)
                 || !ctx
@@ -300,34 +322,14 @@ impl SubscribeNameSpace {
                 PublishOffer::NamespaceSubscription,
             );
         }
-        let mut namespaces = HashSet::new();
-        if !subscription.interest.includes_namespaces() {
-            return namespaces;
+        if !published.is_empty() {
+            ctx.namespaces.announced(session_id).await;
         }
-        let published = ctx.namespaces.state().published_under(offer.prefix);
-        for track_namespace in published {
-            if offer.was_offered(&track_namespace) {
-                continue;
-            }
-            let announcement = Announcement {
-                session_id,
-                track_namespace: track_namespace.clone(),
-                kind: AnnouncementKind::Published {
-                    subscriber_peer: subscription.peer,
-                },
-            };
-            ctx.namespaces
-                .deliver(&ctx.forwarder.repository, announcement)
-                .await;
-            if ctx
-                .namespaces
-                .state()
-                .announces_to(subscription.peer, &track_namespace)
-            {
-                namespaces.insert(track_namespace);
-            }
-        }
-        namespaces
+        let state = ctx.namespaces.state();
+        published
+            .into_iter()
+            .filter(|track_namespace| state.announces_to(subscription.peer, track_namespace))
+            .collect()
     }
 
     #[tracing::instrument(

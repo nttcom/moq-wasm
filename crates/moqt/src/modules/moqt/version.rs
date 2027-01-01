@@ -1060,6 +1060,8 @@ impl ControlChannel {
         &self,
         reservation: RequestIdReservation<'_>,
         subscribe_update: SubscribeUpdate,
+        // Draft-14's SUBSCRIBE_UPDATE always states its range.
+        keeps_filter: bool,
     ) -> Result<UpdateAnswer, TransportSendError> {
         match self {
             Self::Draft14(channel) => {
@@ -1070,7 +1072,7 @@ impl ControlChannel {
             }
             Self::Draft18(channel) => {
                 channel
-                    .send_subscribe_update(reservation, subscribe_update)
+                    .send_subscribe_update(reservation, subscribe_update, keeps_filter)
                     .await
             }
         }

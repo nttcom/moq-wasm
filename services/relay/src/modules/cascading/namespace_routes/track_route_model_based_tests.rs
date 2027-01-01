@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use moqt::publish::PublishDoneCode;
-use quint_replay::{Trace, Value, action, boolean, map, nondet, replay_every_trace, set, tag, var};
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},
@@ -49,7 +50,8 @@ const RELEASER_SESSION: SessionId = SessionId::new(1);
 /// Each step ends the subscriptions it adds, so the next one reuses the ID.
 const ADDED_REQUEST_ID: u64 = 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Phase {
     Idle,
     Joining,
@@ -60,79 +62,12 @@ enum Phase {
     Leaving,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 struct State {
     members: BTreeSet<String>,
     route: bool,
     phase: BTreeMap<String, Phase>,
     releaser: Phase,
-}
-
-impl State {
-    fn new(state: &Value) -> Self {
-        let model = var(state, "s");
-        Self {
-            members: set(&model["members"]).iter().map(string).collect(),
-            route: boolean(&model["route"]),
-            phase: map(&model["phase"])
-                .map(|(client, phase)| (string(client), self::phase(phase)))
-                .collect(),
-            releaser: phase(&model["releaser"]),
-        }
-    }
-}
-
-fn phase(value: &Value) -> Phase {
-    match tag(value) {
-        "Idle" => Phase::Idle,
-        "Joining" => Phase::Joining,
-        "Joined" => Phase::Joined,
-        "Member" => Phase::Member,
-        "RollingBack" => Phase::RollingBack,
-        "Reverting" => Phase::Reverting,
-        "Leaving" => Phase::Leaving,
-        other => panic!("unknown Phase {other}"),
-    }
-}
-
-fn string(value: &Value) -> String {
-    value.as_str().unwrap().to_owned()
-}
-
-struct Step {
-    action: String,
-    picks: Value,
-    state: State,
-}
-
-impl Step {
-    fn new(state: &Value) -> Self {
-        Self {
-            action: action(state).to_owned(),
-            picks: state.clone(),
-            state: State::new(state),
-        }
-    }
-
-    fn pick(&self, name: &str) -> &Value {
-        nondet(&self.picks, name)
-            .unwrap_or_else(|| panic!("{} without a pick of {name}", self.action))
-    }
-
-    fn client(&self) -> String {
-        string(self.pick("c"))
-    }
-
-    fn registered(&self) -> bool {
-        boolean(self.pick("registered"))
-    }
-
-    fn picked(&self) -> String {
-        ["c", "registered"]
-            .iter()
-            .filter_map(|name| nondet(&self.picks, name).map(|value| format!(" {name}={value}")))
-            .collect()
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -202,8 +137,11 @@ fn track_ended() -> PublishDoneReason {
     }
 }
 
-impl Driver {
-    async fn new(initial: &State) -> Self {
+impl quint_replay::Driver for Driver {
+    type State = State;
+
+    async fn new(_index: usize, steps: &[Step<State>]) -> Self {
+        let initial = &steps[0].state;
         let (repository, session_added_receiver) = session_repository();
         let route_registry = Arc::new(InMemoryRouteRegistry::default());
         let ctx = RelayContext::for_test_on(
@@ -227,36 +165,16 @@ impl Driver {
         driver
     }
 
-    async fn connect(&mut self, name: &str) -> Client {
-        let session_id = SessionId::new(self.next_session_id);
-        self.next_session_id += 1;
-        self.session_clients.insert(session_id, name.to_owned());
-        let (new_session, scripted) = ScriptedPeer::new_session(session_id);
-        let mut repository = self.ctx.forwarder.repository.lock().await;
-        repository.add(new_session);
-        Client {
-            session_id,
-            session: repository.session(session_id).unwrap(),
-            scripted,
-            mailbox_receiver: self
-                .session_added_receiver
-                .try_recv()
-                .unwrap()
-                .mailbox_receiver,
-            publish: None,
-            work: None,
-        }
-    }
-
-    async fn step(&mut self, step: &Step) {
+    async fn step(&mut self, _before: &State, step: &Step<State>) {
+        let client = || step.pick::<String>("c");
         match step.action.as_str() {
-            "publish" => self.publish(&step.client()).await,
+            "publish" => self.publish(&client()).await,
             "reconcileClient" => {
-                let task = self.work(&step.client()).task.id();
-                self.reconcile(task, step.registered()).await;
+                let task = self.work(&client()).task.id();
+                self.reconcile(task, step.pick("registered")).await;
             }
             "rollBack" => {
-                let work = self.clients.get_mut(&step.client()).unwrap().work.as_mut();
+                let work = self.clients.get_mut(&client()).unwrap().work.as_mut();
                 let work = work.expect("the client's phase was compared");
                 work.handling = Handling::RolledBackPublish;
                 let task = work.task.id();
@@ -264,7 +182,7 @@ impl Driver {
             }
             "publishOk" => {
                 let draining = self.ctx.directory.draining_since_ms().is_some();
-                let client = self.clients.get_mut(&step.client()).unwrap();
+                let client = self.clients.get_mut(&client()).unwrap();
                 let session_id = client.session_id;
                 let work = client.work.as_mut();
                 let work = work.expect("the client's phase was compared");
@@ -284,10 +202,10 @@ impl Driver {
                 self.release(task).await;
             }
             "drain" => self.ctx.directory.begin_draining(0),
-            "publishDone" => self.publish_done(&step.client()).await,
-            "subscribedPublishDone" => self.subscribed_publish_done(&step.client()).await,
+            "publishDone" => self.publish_done(&client()).await,
+            "subscribedPublishDone" => self.subscribed_publish_done(&client()).await,
             "disconnect" => {
-                let name = step.client();
+                let name = client();
                 let session_id = self.clients[&name].session_id;
                 let ctx = self.ctx.clone();
                 self.end(
@@ -302,7 +220,7 @@ impl Driver {
                 self.clients.insert(name, replacement);
             }
             "drainRelease" => {
-                let name = step.client();
+                let name = client();
                 let session_id = self.clients[&name].session_id;
                 let ctx = self.ctx.clone();
                 self.end(&name, async move {
@@ -312,7 +230,7 @@ impl Driver {
             }
             "malformed" => {
                 let ctx = self.ctx.clone();
-                self.end(&step.client(), async move {
+                self.end(&client(), async move {
                     MalformedTrackCleanup.handle(&ctx, &track_key()).await;
                 })
                 .await;
@@ -320,11 +238,40 @@ impl Driver {
             "releaseAll" => self.release_all().await,
             "releaserReconcile" => {
                 let task = self.releaser.as_ref().unwrap().id();
-                self.reconcile(task, step.registered()).await;
+                self.reconcile(task, step.pick("registered")).await;
             }
             other => panic!("unknown action {other}"),
         }
         self.finish_work().await;
+    }
+
+    async fn check(&mut self, model: &State) {
+        let relay = self.observe();
+        assert_eq!(relay.phase, model.phase, "the workers");
+        assert_eq!(relay, *model);
+    }
+}
+
+impl Driver {
+    async fn connect(&mut self, name: &str) -> Client {
+        let session_id = SessionId::new(self.next_session_id);
+        self.next_session_id += 1;
+        self.session_clients.insert(session_id, name.to_owned());
+        let (new_session, scripted) = ScriptedPeer::new_session(session_id);
+        let mut repository = self.ctx.forwarder.repository.lock().await;
+        repository.add(new_session);
+        Client {
+            session_id,
+            session: repository.session(session_id).unwrap(),
+            scripted,
+            mailbox_receiver: self
+                .session_added_receiver
+                .try_recv()
+                .unwrap()
+                .mailbox_receiver,
+            publish: None,
+            work: None,
+        }
     }
 
     fn work(&self, name: &str) -> &Work {
@@ -547,34 +494,11 @@ impl Driver {
             })
             .collect()
     }
-
-    fn check(&self, model: &State) {
-        let relay = self.observe();
-        assert_eq!(relay.phase, model.phase, "the workers");
-        assert_eq!(relay, *model);
-    }
-}
-
-async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
-    let steps: Vec<Step> = trace.states.iter().map(Step::new).collect();
-    let mut driver = Driver::new(&steps[0].state).await;
-    driver.check(&steps[0].state);
-    for (index, step) in steps.iter().enumerate().skip(1) {
-        eprintln!(
-            "{} step {index}: {}{}",
-            trace.path.display(),
-            step.action,
-            step.picked()
-        );
-        driver.step(step).await;
-        driver.check(&step.state);
-        *replayed.entry(step.action.clone()).or_default() += 1;
-    }
 }
 
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(replay);
+    replay_all::<Driver>();
 }

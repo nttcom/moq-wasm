@@ -3,14 +3,7 @@ use moqt::{RequestFailure, TransportSendError};
 /// Whether a message was not sent because its session had ended.
 pub(crate) fn session_left(error: &anyhow::Error) -> bool {
     matches!(error.downcast_ref(), Some(RequestFailure::SessionClosed(_)))
-        || TransportSendError::in_chain(error).is_some_and(is_session_closed)
-}
-
-pub(crate) fn is_session_closed(error: &TransportSendError) -> bool {
-    matches!(
-        error,
-        TransportSendError::ConnectionLost { .. } | TransportSendError::SessionError { .. }
-    )
+        || TransportSendError::in_chain(error).is_some_and(TransportSendError::is_connection_lost)
 }
 
 #[cfg(test)]

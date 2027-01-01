@@ -16,6 +16,8 @@
 // - the object write (`send_object`, `forward_partial`): `writeDone` or
 //   `writeTimeout`. The control is not watched while it waits.
 // - `source.held`: `release` (the `released` arm) and `giveUp` (the `over` arm).
+// - `source.back_within_end_group`: `takenBack`. The end of the schedule, which
+//   also ends that wait, is left out.
 // - `drained`: `acknowledged` or `drainTimeout`.
 // - `sending_bytes.hold`, `object.load`, `sender.close` and `sender.reset`
 //   have no action: the task reads the control again after the first, and
@@ -69,27 +71,18 @@
 // `egress_send_task_current` (`traceStep`) on the real send task, polled by
 // hand against a transport the test completes. It applies an update itself, as
 // the two files below do, so CI warns when they change. It does not compare the
-// codes of resets, and random traces do not reach
-// `resetByAnEarlierStreamsDeadline`, which takes a pause after a write, a
-// resume, and a second stream that gives the subscriber nothing.
+// codes of resets.
 //
 // models: services/relay/src/modules/control_plane/sequences/subscribe.rs
 // models: services/relay/src/modules/control_plane/sequences/subscribe_update.rs
 module egress_send_task {
-  // Known defects. docs/todos/medium/relay-update-loses-groups-already-scheduled.md:
-  // the scheduler takes the subgroup again once it is in range again.
-  const FIX_PAST_END: bool
-  // docs/todos/medium/relay-preempt-stream-blocked-in-header.md: a pause ends
-  // the header write too. As the code is, cancelling it would leave
+  // Known defects. docs/todos/medium/relay-preempt-stream-blocked-in-header.md:
+  // a pause ends the header write too. As the code is, cancelling it would leave
   // nothing to reset: StreamSender::send_object takes its header sender first.
   const FIX_HEADER_PAUSE: bool
-  // With FIX_PAST_END: the run is taken again from the task's `unsent`, not
-  // from the scheduler's own position.
-  const RESCHEDULE_CARRIES_UNSENT: bool
-  // docs/todos/medium/relay-egress-open-stream-state.md: the Held path clears
-  // `last_deadline`.
-  const FIX_LAST_DEADLINE: bool
   // Guards the code has. `false` turns one off.
+  // `last_deadline` is dropped with its stream.
+  const FIX_LAST_DEADLINE: bool
   // The wait for stream credit is given up when the group would be held.
   const PAUSE_ENDS_OPEN: bool
   // Every update marks the delivery `resuming` from before its read of the
@@ -101,6 +94,10 @@ module egress_send_task {
   const WAIT_WHILE_APPLYING: bool
   const RECHECK_AFTER_OPEN: bool
   const CHECK_RESUMES: bool
+  // A task whose group the End Group leaves out waits for an update to take the
+  // group back (`back_within_end_group`): the scheduler, which may not have seen
+  // that End Group, takes no run twice.
+  const WAIT_PAST_END: bool
   const RESET_ON_EVICTION: bool
   const RESET_BELOW_START: bool
 
@@ -128,8 +125,8 @@ module egress_send_task {
   type Reason = Finished | LeftRange | NotResumed | UpstreamAborted | Timeout | OpenFailed
 
   type Task =
-    Reading | Opening(int) | Header(int) | Writing(int) | Held | Draining
-    | Ended(Reason)
+    Reading | Opening(int) | Header(int) | Writing(int) | Held | LeftOut
+    | Draining | Ended(Reason)
 
   type StreamEnd = Open | Fin | Reset
   // `paused`: Forward turned off while the stream was open.
@@ -219,7 +216,7 @@ module egress_send_task {
     if (not(hasSender(t))) t
     else { ...t, wire: t.wire.replaceAt(current(t), { ...t.wire[current(t)], end: how }) }
 
-  // `abandon_stream`; the Held arm does not clear `last_deadline`.
+  // `abandon_stream`.
   pure def abandon(t: State): State = { ...endStream(t, Reset), deadline: -1 }
 
   pure def flag(t: State, broken: bool, name: str): State =
@@ -256,7 +253,10 @@ module egress_send_task {
   pure def afterRead(t: State): State = {
     val found = nextCached(t)
     val lost = lostBefore(t)
-    if (t.control.pastEnd) { ...endStream(t, Reset), task: Ended(LeftRange) }
+    if (t.control.pastEnd) {
+      if (WAIT_PAST_END) { ...abandon(t), task: LeftOut }
+      else { ...endStream(t, Reset), task: Ended(LeftRange) }
+    }
     else if (holds(t))
       { ...endStream(t, Reset), task: Held,
         deadline: if (FIX_LAST_DEADLINE) -1 else t.deadline }
@@ -433,14 +433,19 @@ module egress_send_task {
     | _ => all { false, s' = s }
   }
 
-  // The `released` arm. Past the End Group the code ends the task as
-  // `not_resumed`; it is LeftRange here so that FIX_PAST_END takes it again.
+  // The `released` arm.
   action release = all {
     s.task == Held, releasesHeld(s.control),
     val cursor = resumeObjectId(s.control, s.unsent)
-    s' = if (s.control.pastEnd) { ...s, task: Ended(LeftRange) }
+    s' = if (s.control.pastEnd) { ...s, task: Reading }
       else if (cursor == NONE) { ...s, task: Ended(NotResumed), resumes: s.control.resumes }
       else { ...s, task: Reading, unsent: cursor, resumes: s.control.resumes }
+  }
+
+  // `back_within_end_group`; `next` then reads the control again.
+  action takenBack = all {
+    s.task == LeftOut, not(s.control.pastEnd), not(s.control.resuming),
+    s' = { ...s, task: Reading }
   }
 
   action giveUp = all {
@@ -462,26 +467,6 @@ module egress_send_task {
     s' = flag(reset, s.deadline != current(s), "resetByAnEarlierStreamsDeadline")
   }
 
-  // FIX_PAST_END: the scheduler takes the subgroup again.
-  pure def rescheduleCursor(t: State): int =
-    if (RESCHEDULE_CARRIES_UNSENT) resumeObjectId(t.control, t.unsent)
-    else schedulerCursor(t.schedStart)
-
-  pure def reschedulable(t: State): bool =
-    FIX_PAST_END and t.task == Ended(LeftRange) and not(t.control.pastEnd)
-      and not(t.control.resuming) and releasesHeld(t.control)
-      and rescheduleCursor(t) != NONE
-
-  // With `unsent` carried back the task also keeps `restarts`, so its next read
-  // follows a Start Location that moved back meanwhile. A task made from the
-  // scheduler's position has the control's.
-  action reschedule = all {
-    reschedulable(s),
-    s' = { ...s, task: Reading, unsent: rescheduleCursor(s), resumes: s.control.resumes,
-      restarts: if (RESCHEDULE_CARRIES_UNSENT) s.restarts else s.control.restarts,
-      deadline: -1 }
-  }
-
   action step = any {
     arrive, finishUpstream, abortUpstream, laterGroup,
     nondet o = IDS.oneOf()
@@ -495,7 +480,7 @@ module egress_send_task {
     giveUpResume,
     read, openDone, openFail, openCancel, headerDone, headerCancel,
     writeDone, writeTimeout,
-    release, giveUp, acknowledged, drainTimeout, reschedule,
+    release, takenBack, giveUp, acknowledged, drainTimeout,
   }
 
   // `step` as the model-based test draws it (`--step`). What carries the
@@ -518,7 +503,7 @@ module egress_send_task {
     }
     else any {
       arrive, read, openDone, openCancel, headerDone, writeDone, release,
-      acknowledged, drainTimeout, applyUpdate,
+      acknowledged, drainTimeout, applyUpdate, takenBack,
     }
   }
 
@@ -528,9 +513,9 @@ module egress_send_task {
     | Reading => readBlocked(s) and not(s.pending.taken)
     | Held => not(releasesHeld(s.control))
         and (s.upstream == UpOpen or s.control.resuming)
+    | LeftOut => s.control.pastEnd and not(s.pending.taken)
     | Draining => not(s.pending.taken)
     | Ended(reason) => not(s.pending.taken) and not(Set(Timeout, OpenFailed).contains(reason))
-        and not(reschedulable(s))
     | _ => false
   }
 
@@ -550,11 +535,10 @@ module egress_send_task {
 // mbt: modules::data_plane::egress::group_sender::model_based_tests::the_code_follows_every_trace_of_the_model --max-steps 40 --step traceStep --no-invariant
 module egress_send_task_current {
   import egress_send_task(
-    FIX_PAST_END = false, PAUSE_ENDS_OPEN = true,
-    FIX_HEADER_PAUSE = false, FIX_LAST_DEADLINE = false,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    FIX_HEADER_PAUSE = false, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -565,11 +549,10 @@ module egress_send_task_current {
 // expect: ok
 module egress_send_task_fixed {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -580,11 +563,10 @@ module egress_send_task_fixed {
 // expect: ok
 module egress_send_task_fixed_three_updates {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(),
@@ -593,13 +575,12 @@ module egress_send_task_fixed_three_updates {
 }
 
 // expect: violation
-module egress_send_task_without_fix_past_end {
+module egress_send_task_without_wait_past_end {
   import egress_send_task(
-    FIX_PAST_END = false, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = false, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -610,11 +591,10 @@ module egress_send_task_without_fix_past_end {
 // expect: violation
 module egress_send_task_without_pause_ends_open {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = false,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = false,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -625,11 +605,10 @@ module egress_send_task_without_pause_ends_open {
 // expect: violation
 module egress_send_task_without_fix_header_pause {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = false, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -640,11 +619,10 @@ module egress_send_task_without_fix_header_pause {
 // expect: violation
 module egress_send_task_without_fix_last_deadline {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = false,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -655,11 +633,10 @@ module egress_send_task_without_fix_last_deadline {
 // expect: violation
 module egress_send_task_without_mark_every_update {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = false,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -670,26 +647,10 @@ module egress_send_task_without_mark_every_update {
 // expect: violation
 module egress_send_task_without_wait_while_applying {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = false,
-    RESCHEDULE_CARRIES_UNSENT = true,
-    RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
-    RESET_ON_EVICTION = true, RESET_BELOW_START = true,
-    STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
-    HAS_TIMEOUT = true, MAX_UPDATES = 2, MAX_EVICTIONS = 1
-  ).*
-}
-
-// expect: violation
-module egress_send_task_without_reschedule_carries_unsent {
-  import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
-    FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
-    MARK_EVERY_UPDATE = true,
-    WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = false,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -700,11 +661,10 @@ module egress_send_task_without_reschedule_carries_unsent {
 // expect: violation
 module egress_send_task_without_recheck_after_open {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = false, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -715,11 +675,10 @@ module egress_send_task_without_recheck_after_open {
 // expect: violation
 module egress_send_task_without_resumes_check {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = false,
     RESET_ON_EVICTION = true, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -730,11 +689,10 @@ module egress_send_task_without_resumes_check {
 // expect: violation
 module egress_send_task_without_reset_on_eviction {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = false, RESET_BELOW_START = true,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
@@ -745,11 +703,10 @@ module egress_send_task_without_reset_on_eviction {
 // expect: violation
 module egress_send_task_without_reset_below_start {
   import egress_send_task(
-    FIX_PAST_END = true, PAUSE_ENDS_OPEN = true,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true,
     FIX_HEADER_PAUSE = true, FIX_LAST_DEADLINE = true,
     MARK_EVERY_UPDATE = true,
     WAIT_WHILE_APPLYING = true,
-    RESCHEDULE_CARRIES_UNSENT = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true,
     RESET_ON_EVICTION = true, RESET_BELOW_START = false,
     STARTS = Set(-1, 2, 10), SKIPPABLE = Set(),
@@ -759,9 +716,9 @@ module egress_send_task_without_reset_below_start {
 
 module egress_send_task_tests {
   import egress_send_task(
-    FIX_PAST_END = false, PAUSE_ENDS_OPEN = true, FIX_HEADER_PAUSE = false,
+    WAIT_PAST_END = true, PAUSE_ENDS_OPEN = true, FIX_HEADER_PAUSE = false,
     FIX_LAST_DEADLINE = false, MARK_EVERY_UPDATE = true,
-    WAIT_WHILE_APPLYING = true, RESCHEDULE_CARRIES_UNSENT = true,
+    WAIT_WHILE_APPLYING = true,
     RECHECK_AFTER_OPEN = true, CHECK_RESUMES = true, RESET_ON_EVICTION = true,
     RESET_BELOW_START = true, STARTS = Set(-1, 2, 10), SKIPPABLE = Set(1),
     HAS_TIMEOUT = true, MAX_UPDATES = 2, MAX_EVICTIONS = 1
@@ -785,14 +742,16 @@ module egress_send_task_tests {
     .then(all { s' = s, assert(safety and s.task == Ended(Finished)
       and s.wire == [{ objs: [0], end: Fin, paused: false }]) })
 
-  // The End Group narrows past the group and widens again.
+  // The End Group narrows past the group and widens again: the task goes on
+  // with a new stream, which stays empty as object 1 is SKIPPABLE.
   run narrowedThenWidenedTest = start
     .then(arrive).then(read).then(openDone).then(headerDone).then(read)
     .then(writeDone)
     .then(take(true, BEFORE, true, true)).then(applyUpdate).then(read)
     .then(take(true, BEFORE, false, true)).then(applyUpdate)
-    .then(arrive).then(arrive)
-    .then(all { s' = s, assert(s.task == Ended(LeftRange) and not(noLoss)) })
+    .then(arrive).then(takenBack).then(read).then(openDone).then(headerDone)
+    .then(read).then(writeDone)
+    .then(all { s' = s, assert(safety and length(s.wire) == 2 and s.unsent == 2) })
 
   run openWhilePausedTest = start
     .then(arrive).then(read)

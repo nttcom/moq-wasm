@@ -92,6 +92,38 @@ impl NamespaceRegistry {
         delivered.await.unwrap_or(false)
     }
 
+    /// Queues one job that sends `announcements` to the session in order, so
+    /// that however many there are, they count once against the limit of jobs
+    /// waiting. Returns once it is queued: `announced` waits until all are sent
+    /// or dropped.
+    pub(crate) async fn queue_all(
+        self: &Arc<Self>,
+        sessions: &Arc<tokio::sync::Mutex<SessionRepository>>,
+        session_id: SessionId,
+        announcements: Vec<Announcement>,
+    ) {
+        if announcements.is_empty() {
+            return;
+        }
+        let announcements: Vec<_> = announcements
+            .into_iter()
+            .map(|announcement| (announcement.span(), announcement))
+            .collect();
+        let registry = self.clone();
+        let repository = sessions.clone();
+        let job = async move {
+            for (span, announcement) in announcements {
+                registry
+                    .send_announcement(&repository, announcement)
+                    .instrument(span)
+                    .await;
+            }
+        };
+        self.announcements
+            .push_latest(sessions, session_id, None, job)
+            .await;
+    }
+
     /// Returns once the announcements queued for the session so far are sent or
     /// dropped.
     pub(crate) async fn announced(&self, session_id: SessionId) {

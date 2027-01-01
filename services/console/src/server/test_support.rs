@@ -1,7 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use app_registry::testing::TemporaryRegistryFile;
-use http_server::HttpServer;
+use http_server::{HttpServer, bearer_token, testing::RecordedRequest};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -146,4 +146,17 @@ pub(super) fn row<'a>(registry: &'a Value, app_id: &str) -> Option<&'a Value> {
         .unwrap()
         .iter()
         .find(|row| row["appId"] == app_id)
+}
+
+pub(super) fn bearer_claims(request: &RecordedRequest) -> serde_json::Map<String, Value> {
+    signed_claims(request, "s")
+}
+
+pub(super) fn signed_claims(
+    request: &RecordedRequest,
+    secret: &str,
+) -> serde_json::Map<String, Value> {
+    let token = bearer_token(&request.headers).unwrap();
+    auth_token::verify_signature(token, secret).unwrap();
+    auth_token::decode_unverified_payload(token).unwrap()
 }

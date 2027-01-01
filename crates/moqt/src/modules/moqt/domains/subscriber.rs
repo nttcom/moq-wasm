@@ -408,6 +408,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn unsubscribe_namespace_reaches_the_other_connection_after_one_send_fails() {
+        // Arrange: a client on two connections, as while it follows a GOAWAY
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (next, next_server, gate) =
+            in_memory_draft18_sessions_deferring(DeferredSendKind::FailedReset).await;
+        for (client, server) in [(&client, &server), (&next, &next_server)] {
+            subscribe_namespace_accepted(client, server, &["ns"], NamespaceInterest::Namespaces)
+                .await;
+        }
+        client.context().move_to(next.context().connection());
+        gate.open();
+
+        // Act
+        let unsubscribed = within(
+            client
+                .subscriber()
+                .unsubscribe_namespace(TrackNamespace::from(["ns"])),
+        )
+        .await;
+        let event = next_event(&server).await;
+
+        // Assert
+        assert!(unsubscribed.is_err());
+        assert!(
+            matches!(event, SessionEvent::UnsubscribeNamespace(_)),
+            "{event:?}"
+        );
+    }
+
+    #[tokio::test]
     async fn unsubscribe_reaches_the_other_connection_after_one_send_fails() {
         // Arrange: a client on two connections, as while it follows a GOAWAY
         let (client, server) = in_memory_draft18_sessions().await;
@@ -1156,6 +1186,12 @@ mod tests {
         }
     }
 
+    /// The filter an update that leaves the range as it is carries: draft-14
+    /// always states the range, draft-18 leaves it out.
+    fn restated(version: Version, filter: FilterType) -> Option<FilterType> {
+        (version == Version::Draft14).then_some(filter)
+    }
+
     #[tokio::test]
     async fn update_forward_repeats_the_subscription_fields_with_the_new_forward_flag() {
         for version in DRAFTS {
@@ -1173,19 +1209,20 @@ mod tests {
             assert!(!update.forward());
             assert_eq!(
                 update.filter(),
-                Some(FilterType::AbsoluteStart {
-                    location: Location {
-                        group_id: 3,
-                        object_id: 2
+                restated(
+                    version,
+                    FilterType::AbsoluteStart {
+                        location: location(3, 2)
                     }
-                })
+                ),
+                "{version:?}"
             );
             assert_eq!(update.subscriber_priority(), 128);
         }
     }
 
     #[tokio::test]
-    async fn update_forward_of_a_subscription_after_the_last_location_repeats_the_last_location() {
+    async fn update_forward_of_a_subscription_after_the_last_location_leaves_its_range() {
         // Arrange: only a draft-18 Largest reaches the last Location
         let (client, server) =
             connected_sessions("subscriber-update-empty", Version::Draft18).await;
@@ -1206,12 +1243,7 @@ mod tests {
         let update = sent_update(subscriber.update_forward(&subscription, false), &server).await;
 
         // Assert
-        assert_eq!(
-            update.filter(),
-            Some(FilterType::AbsoluteStart {
-                location: Location::MAX
-            })
-        );
+        assert_eq!(update.filter(), None);
     }
 
     #[tokio::test]
@@ -1231,12 +1263,13 @@ mod tests {
             assert!(update.forward());
             assert_eq!(
                 update.filter(),
-                Some(FilterType::AbsoluteStart {
-                    location: Location {
-                        group_id: 3,
-                        object_id: 2
+                restated(
+                    version,
+                    FilterType::AbsoluteStart {
+                        location: location(3, 2)
                     }
-                })
+                ),
+                "{version:?}"
             );
         }
     }
@@ -1391,6 +1424,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn end_before_group_zero_unsubscribes() {
+        for version in DRAFTS {
+            // Arrange
+            let (client, server) =
+                connected_sessions("subscriber-end-before-group-zero", version).await;
+            let (subscription, handler) = subscribed(&client, &server).await;
+
+            // Act
+            within(client.subscriber().end_before_group(&subscription, 0))
+                .await
+                .unwrap();
+
+            // Assert: End Group 0 would mean open-ended, and no group is before 0
+            let event = next_event(&server).await;
+            let SessionEvent::Unsubscribe(unsubscribe) = event else {
+                panic!("{version:?}: expected UNSUBSCRIBE, got {event:?}");
+            };
+            assert_eq!(unsubscribe.subscribe_id(), handler.request_id());
+        }
+    }
+
+    #[tokio::test]
     async fn end_before_group_sends_the_group_as_end_group_plus_one() {
         for version in DRAFTS {
             // Arrange
@@ -1413,6 +1468,40 @@ mod tests {
                     },
                     end_group: 6,
                 })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn end_before_group_retried_after_a_dropped_call_still_states_the_end() {
+        for version in DRAFTS {
+            // Arrange: the first call records the end, waits for a Request ID
+            // and is dropped before it writes
+            let (client, server) =
+                connected_sessions("subscriber-end-before-group-retried", version).await;
+            let (subscription, _handler) = subscribed(&client, &server).await;
+            let connection = client.context().connection();
+            let reservation = connection.reserve_request_id().await.unwrap();
+            let subscriber = client.subscriber();
+            assert!(
+                subscriber
+                    .end_before_group(&subscription, 7)
+                    .now_or_never()
+                    .is_none()
+            );
+            drop(reservation);
+
+            // Act
+            let update = sent_update(subscriber.end_before_group(&subscription, 7), &server).await;
+
+            // Assert
+            assert_eq!(
+                update.filter(),
+                Some(FilterType::AbsoluteRange {
+                    location: location(3, 2),
+                    end_group: 6,
+                }),
+                "{version:?}"
             );
         }
     }
@@ -1546,10 +1635,10 @@ mod tests {
             within(forward).await.unwrap();
 
             // Assert: draft-14 §9.10 End Group MUST NOT increase, and the peer's last update is last_update
+            let stated: Vec<_> = seen.iter().filter_map(|update| update.filter()).collect();
             let mut previous = None;
-            for update in &seen {
-                let end_group_plus_one =
-                    end_group_plus_one_of(update.filter().expect("the update states a range"));
+            for filter in &stated {
+                let end_group_plus_one = end_group_plus_one_of(*filter);
                 if let Some(previous) = previous {
                     assert!(
                         !end_group_widens(previous, end_group_plus_one),
@@ -1571,7 +1660,7 @@ mod tests {
                 "{version:?}"
             );
             assert_eq!(
-                last.filter(),
+                stated.last().copied(),
                 Some(FilterType::absolute(
                     recorded.start_location,
                     recorded.end_group_plus_one

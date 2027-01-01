@@ -227,6 +227,7 @@ struct MockStreamSenderFactory {
     sent: mpsc::UnboundedSender<Sent>,
     priorities: mpsc::UnboundedSender<moqt::object::StreamPriority>,
     open_credit: Option<Arc<tokio::sync::Semaphore>>,
+    opens_queued: bool,
     stall_writes: bool,
     write_credit: Option<Arc<tokio::sync::Semaphore>>,
     withhold_acknowledgements: bool,
@@ -256,6 +257,20 @@ impl StreamSenderFactory for MockStreamSenderFactory {
             }) as Box<dyn DataSender>)
         })
     }
+
+    fn out_of_credit(&self) -> BoxFuture<'_, ()> {
+        // An open takes a permit at once while there is one, so one that waits
+        // with permits left waits for something else.
+        let lacks_credit = self
+            .open_credit
+            .as_ref()
+            .is_none_or(|credit| credit.available_permits() == 0);
+        Box::pin(async move {
+            if !lacks_credit || self.opens_queued {
+                std::future::pending::<()>().await;
+            }
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -271,6 +286,7 @@ pub(crate) struct MockPublisher {
     priorities: mpsc::UnboundedSender<moqt::object::StreamPriority>,
     publish_done: mpsc::UnboundedSender<SentPublishDone>,
     open_credit: Option<Arc<tokio::sync::Semaphore>>,
+    opens_queued: bool,
     stall_writes: bool,
     write_credit: Option<Arc<tokio::sync::Semaphore>>,
     withhold_acknowledgements: bool,
@@ -303,6 +319,7 @@ impl MockPublisher {
                 priorities: priorities_sender,
                 publish_done: publish_done_sender,
                 open_credit: None,
+                opens_queued: false,
                 stall_writes: false,
                 write_credit: None,
                 withhold_acknowledgements: false,
@@ -321,6 +338,15 @@ impl MockPublisher {
 
     pub(crate) fn stalling_stream_opens(self) -> Self {
         self.opening_on_credit(Arc::new(tokio::sync::Semaphore::new(0)))
+    }
+
+    /// Stream opens wait behind other opens while the subscriber's credit
+    /// is not used up.
+    pub(crate) fn queueing_stream_opens(self) -> Self {
+        Self {
+            opens_queued: true,
+            ..self.stalling_stream_opens()
+        }
     }
 
     /// Each stream open takes one permit of `credit`.
@@ -453,6 +479,7 @@ impl Publisher for MockPublisher {
             sent: self.sent.clone(),
             priorities: self.priorities.clone(),
             open_credit: self.open_credit.clone(),
+            opens_queued: self.opens_queued,
             stall_writes: self.stall_writes,
             write_credit: self.write_credit.clone(),
             withhold_acknowledgements: self.withhold_acknowledgements,

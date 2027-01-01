@@ -349,7 +349,8 @@ impl Broadcast {
 
     /// Ends the track's open group with an End of Group status object on its
     /// subscribers. The next object written to the track must open a new
-    /// group. Fails once `close` was called.
+    /// group. Fails once `close` was called. It must not overlap a send that
+    /// opens the next group, or `streams` lists that group as finished.
     pub async fn end_group(&self, track_name: &str) -> Result<()> {
         self.ensure_open()?;
         self.relay.end_group(track_name).await

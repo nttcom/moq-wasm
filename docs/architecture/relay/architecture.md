@@ -160,7 +160,7 @@ A `SUBSCRIBE` that has to wait does so outside the session worker, so answers go
 - A track started by `PUBLISH` lives without consumers.
 
 ### `SUBSCRIBE_NAMESPACE` and `SUBSCRIBE_TRACKS`
-The prefix is registered here and in Redis first. The OK goes out next, and the matching namespaces or tracks follow it (draft-14 §9.28). A failed Redis registration rolls the subscription back and refuses it. Overlapping prefixes of the same kind are refused with `PREFIX_OVERLAP` (draft-14 §9.28, draft-18 §10.18 and §10.19).
+The prefix is registered here and in Redis first. The OK goes out next, and the matching namespaces or tracks follow it (draft-14 §9.28). One job of the session's queue announces every matching namespace, so a prefix may match more namespaces than a session queue holds. It is queued before the first track is offered, and those offers wait for it; the `PUBLISH` of a track that arrives after the prefix is registered but before the job is queued can still go first. A failed Redis registration rolls the subscription back and refuses it. Overlapping prefixes of the same kind are refused with `PREFIX_OVERLAP` (draft-14 §9.28, draft-18 §10.18 and §10.19).
 
 **Prefix update (draft-18 §10.9.2)**: the new prefix is registered before the old one is released, and only newly matched entries are announced. A refused update ends the subscription.
 
@@ -173,7 +173,7 @@ The prefix is registered here and in Redis first. The OK goes out next, and the 
 What came from a relay goes only to clients. The relay therefore forwards nothing between two other relays, and two relays can neither feed each other in a loop nor wait for each other.
 
 - A relay peer sees only the namespaces and tracks of this relay's clients.
-- A relay consumer is served only while the track has a client producer or an attempt that is not overdue. When the last of them goes, the relay ends its relay consumers with `PUBLISH_DONE` at once and keeps the client consumers. They get the reason the last producer ended with or, while other relays still feed the track, `publisher_session_closed`, which makes the peer look for the publisher again. While a lost publisher is looked for, the relay consumers stay.
+- A relay consumer is served only while the track has a client producer, or an attempt that is not overdue can bring one: an attempt to a client publisher, or a lookup that has not yet asked anyone. An attempt to another relay does not count. When the last of them goes, the relay ends its relay consumers with `PUBLISH_DONE` at once and keeps the client consumers. They get the reason the last producer ended with or, while other relays still feed the track, `publisher_session_closed`, which makes the peer look for the publisher again. The lookup for a lost publisher therefore keeps them until it asked only other relays.
 - A `SUBSCRIBE` from a relay waits only for attempts to client publishers. It never waits for an attempt to a third relay. The asking relay looks elsewhere meanwhile, because its own attempt here becomes overdue.
 
 ### Updates and Forward State
@@ -257,11 +257,11 @@ The VTS (the token verification service) verifies every token, and the relay the
 ## Data plane
 
 ### Ingress
-All publishers of a track feed one `TrackCache` (draft-14 §8.2), which drops duplicates (§8.1).
+All publishers of a track feed one `TrackCache` (draft-14 §8.2), which drops duplicates (§8.1). A live datagram takes the place of a fetched copy cached before it.
 
 - **Memory of arriving objects**: at most 64 MiB for a client session and 512 MiB for a relay session, which carries the tracks of many publishers. A fixed overhead per object and per piece counts too. The stream that would exceed it is stopped; the session stays.
 - **A stalled payload** ends its stream after 10 s.
-- **A subgroup is complete** only on a FIN or an End of Group. A stream that ends otherwise leaves its tail unknown, and the downstream stream is reset (draft-14 §10.4.3). With several publishers, a FIN counts for all of them if its stream began at Object ID 0, or at the earliest object seen while every other open stream had delivered one. A subgroup that reopens after an abort starts a new run past the cached objects.
+- **A subgroup is complete** only on a FIN or an End of Group. A stream that ends otherwise leaves its tail unknown, and the downstream stream is reset (draft-14 §10.4.3). With several publishers, a FIN counts for all of them if its stream began at Object ID 0, or at the earliest object seen while every other open stream had delivered one. A subgroup that reopens after an abort starts a new run past the cached objects. A `FETCH` waiting in the cache is reset by such a reopening only if a stream of the aborted run that ended without a FIN had not reached the End Location, as only then may an object of its range be lost.
 - **`PUBLISH_DONE` (draft-18 §10.11)** often arrives before the streams it counts. The producer therefore stays until that many streams were read, or the receiver ended, or 10 s passed. Only then do the downstream subscriptions end or the lookup for a lost publisher start. It can even overtake the handling of `SUBSCRIBE_OK`; the producer then joins the track with its end already known.
 - **A malformed track (draft-18 §2.4.2, draft-14 §2.5)** ends every upstream and downstream subscription. New requests get `MALFORMED_TRACK`, or `INTERNAL_ERROR` where draft-14 has no such code, for the full cache TTL. This holds even if nothing was cached.
 
@@ -306,10 +306,12 @@ A consumer has a runner, which owns a scheduler and a group sender. The schedule
 **What is sent**
 - The Start Location is a lower bound. It need not exist, and the first cached group may lie above it.
 - The scheduler scans the cache again after it missed events, after every restart, and when an update moves the End Group out past cached groups, so a missed event loses nothing.
-- A subgroup is scheduled once. When an update leaves out an object that an open stream would send next, or pauses delivery, the stream is reset. The next object goes on a new stream, because a stream must not skip an object (draft-18 §11.4.3).
+- A subgroup is scheduled once. When an update leaves out an object that an open stream would send next, or pauses delivery, the stream is reset. The next object goes on a new stream, because a stream must not skip an object (draft-18 §11.4.3). A stream is also reset when the object its FIRST_OBJECT bit was set for is gone before it is sent (§11.4.2).
+- A send task whose group the End Group leaves out resets its stream and waits until the schedule ends, without counting against the 256: the scheduler gets no further while its tasks are not taken. An update may take the group back before the scheduler saw that End Group, and the scheduler does not schedule the run again.
 - While an update is taken and not yet applied, the scheduler ends the subscription neither for its End Group nor for the upstream's end. The update can still move the End Group and has objects to send. Nor does the End Group end it while an opened subgroup is unread, which can still be one to send.
 - Datagrams go out in arrival order, so reordered and late ones are each sent once.
 - A FIN never covers an object the stream passed: if one arrived in a skipped ID gap, the stream is reset.
+- A downstream stream takes an object only if it is known to be the next one: an upstream stream sent it right after what the downstream one has, or no Object ID between them is still unknown. Otherwise the object goes on a new stream (draft-14 §10.4.3, draft-18 §11.4.3), as another upstream stream may still bring the ones between.
 - A FIN never covers a lost object. After an eviction, a failed load, or an upstream stream that ended inside a payload, the stream is reset and the rest goes on a new stream (draft-14 §10.4.3).
 
 **Memory of a slow subscriber**: a send task writes an object only while it holds that object's size in one budget per session (64 MiB for a client, 512 MiB for a relay). While it waits for room it keeps no reference to the object. Evicted objects therefore cannot pile up behind a subscriber that stops reading. An arriving object holds room only during each write, so a slow publisher cannot use up the budget of its subscribers. Encoding takes a second copy, so a session uses at most about twice the budget.
@@ -317,7 +319,7 @@ A consumer has a runner, which owns a scheduler and a group sender. The schedule
 **Priority and stream credit**
 - The next group of every subscription ties with those of the others at equal priority, so each subscription sends some data (draft-14 §7.2).
 - Stream credit goes to the waiting open with the highest priority in the session.
-- An open that has to wait resets the lowest-priority open stream below it, if that stream's subscription has a `DELIVERY TIMEOUT` (allowed by draft-14 §9.2.1.2). Both sides count by their current priority. Each open resets one stream at most.
+- An open that has to wait for the subscriber's credit, not only for the opens ahead of it, resets the lowest-priority open stream below it, if that stream's subscription has a `DELIVERY TIMEOUT` (allowed by draft-14 §9.2.1.2). Both sides count by their current priority. Each open resets one stream at most.
 - A group without credit after 10 s is dropped. A subscription without a `DELIVERY TIMEOUT` must deliver every object, so it ends with `TOO_FAR_BEHIND` instead.
 - `DELIVERY TIMEOUT` covers an object until it is acknowledged, not only until it is written.
 

@@ -411,6 +411,7 @@ mod tests {
         let entry = relay.ctx.directory.track_entry(&relay.track_key).unwrap();
         let attempt = start_attempt(&relay.ctx.directory, &entry, Attempt::EXACT_CLIENT);
         relay.ctx.directory.pending_producer_ended(
+            &relay.ctx.cache_store,
             &entry,
             Some(moqt::RequestFailure::Timeout.into()),
             attempt,
@@ -500,6 +501,32 @@ mod tests {
             Ok(PublishDoneReason::publisher_session_closed())
         );
         relay.wait_for_producer(RELAY_B_SESSION).await;
+        assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_consumer_ends_while_the_relay_the_lookup_found_is_silent() {
+        // Arrange
+        let mut relay = Relay::watching(track_key(), SessionPeer::Client).await;
+        let mut relay_consumer = subscribe(
+            &relay.ctx,
+            &relay.track_key,
+            RELAY_CONSUMER_SESSION,
+            SessionPeer::Relay,
+        );
+        let (session, relay_b) = recorded_session_answering_subscribe_after(Arc::default());
+        relay.publish_on_relay_b(session).await;
+
+        // Act
+        relay.lose_publisher().await;
+        wait_for_subscribe(&relay_b).await;
+        settle().await;
+
+        // Assert: no time has passed, so the attempt is not overdue
+        assert_eq!(
+            relay_consumer.try_recv(),
+            Ok(PublishDoneReason::publisher_session_closed())
+        );
         assert_eq!(relay.viewer.try_recv(), Err(TryRecvError::Empty));
     }
 
@@ -882,6 +909,7 @@ mod tests {
             )],
         )[0];
         relay.ctx.directory.pending_producer_ended(
+            &relay.ctx.cache_store,
             &entry,
             Some(moqt::RequestFailure::Timeout.into()),
             attempt,

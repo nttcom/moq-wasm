@@ -1107,6 +1107,38 @@ fn a_refused_namespace_is_not_announced_again_to_a_session_that_unsubscribed_mea
 }
 
 #[test]
+fn a_refused_namespace_unpublished_before_the_follow_up_is_not_announced_again() {
+    // Arrange: session 2 cancels, the publisher withdraws, and the withdrawal is
+    // decided before the follow-up, which forgets the refusal
+    let mut state = state_subscribed_by_session_2();
+    state.publish(
+        UpstreamRequestKey::new(SessionId::new(1), 0),
+        SessionPeer::Client,
+        &ns("room/alice"),
+    );
+    state
+        .decide(&namespace_announcement_to_client("room/alice"))
+        .unwrap();
+    let follow_up = cancel(&mut state, SessionId::new(2), &ns("room/alice"))
+        .expect("the subscription still covers the namespace");
+    state.unpublish(SessionId::new(1), None, &ns("room/alice"));
+    let _ = state.decide(&namespace_withdrawal_from_client(
+        SessionId::new(1),
+        "room/alice",
+    ));
+
+    // Act
+    let decision = state.decide(&follow_up);
+
+    // Assert: nothing is published, so the namespace is not announced again
+    assert!(matches!(
+        follow_up.kind,
+        AnnouncementKind::PublishedAfterDecline { .. }
+    ));
+    assert_eq!(decision, Err(Skipped::NotWanted));
+}
+
+#[test]
 fn a_cancel_after_a_refusal_keeps_the_declined_publications() {
     // Arrange: session 3 publishes after session 2's refusal
     let mut state = state_subscribed_by_session_2();
@@ -1187,6 +1219,33 @@ fn a_refusal_of_an_announcement_sent_without_a_subscription_is_forgotten() {
         state.decide(&announcement),
         Ok(Delivery::SubscribedNamespace(_))
     ));
+}
+
+#[test]
+fn a_refusal_stands_while_the_session_still_publishes_the_namespace() {
+    // Arrange: session 2 refused session 1's two publications of the namespace
+    let mut state = state_subscribed_by_session_2();
+    for request_id in [0, 2] {
+        state.publish(
+            UpstreamRequestKey::new(SessionId::new(1), request_id),
+            SessionPeer::Client,
+            &ns("room/alice"),
+        );
+    }
+    let announcement = namespace_announcement_to_client("room/alice");
+    state.decide(&announcement).unwrap();
+    cancel(&mut state, SessionId::new(2), &ns("room/alice"));
+
+    // Act: session 1 withdraws one of them
+    state.unpublish(SessionId::new(1), Some(2), &ns("room/alice"));
+    let withdrawal = state.decide(&namespace_withdrawal_from_client(
+        SessionId::new(1),
+        "room/alice",
+    ));
+
+    // Assert
+    assert_eq!(withdrawal, Err(Skipped::NotAnnounced));
+    assert_eq!(state.decide(&announcement), Err(Skipped::Declined));
 }
 
 #[test]

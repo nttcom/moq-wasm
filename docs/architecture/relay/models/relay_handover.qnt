@@ -166,8 +166,9 @@ module relay_handover {
       and not(s.overdueLinks.contains(k))),
   }
 
+  // `Track::serves_relay_consumers`: an attempt to another relay does not count.
   pure def servesRelays(s: State, r: str): bool =
-    not(SPLIT_HORIZON) or localFeeds(s, r) != Set() or isPending(s, r)
+    not(SPLIT_HORIZON) or localFeeds(s, r) != Set() or isAsked(s, r)
 
   pure def viewerRemains(s: State, r: str): bool =
     VIEWERS.contains(r) and Set(Waiting, Served).contains(s.viewers.get(r))
@@ -226,6 +227,13 @@ module relay_handover {
           | _ => link
         }) }
 
+  // `end_relay_consumers`; `atUp` answers a SUBSCRIBE still waiting for the creation.
+  pure def endRelayConsumers(s: State, r: str): State =
+    if (servesRelays(s, r)) s
+    else
+      { ...s, links: KEYS.mapBy(k =>
+          if (k.up == r and s.links.get(k) == Waits) Waits else endConsumers(s, r).links.get(k)) }
+
   // `release_unwanted_producers`.
   pure def release(s: State, r: str): State =
     val downstream = downstreamRemains(s, r)
@@ -274,7 +282,8 @@ module relay_handover {
       // Without PATIENCE no lookup follows a timeout (`givenUp`).
       val mayLookUp = LOOKUPS > 0 and (PATIENCE or s.lookups.get(r) < LOOKUPS)
       if (wanted and mayLookUp and again != s)
-        if (asksEveryone) { ...again, lookups: s.lookups.set(r, s.lookups.get(r) + 1) } else again
+        val looked = endRelayConsumers(again, r)
+        if (asksEveryone) { ...looked, lookups: s.lookups.set(r, s.lookups.get(r) + 1) } else looked
       // For a relay that waits, publishers of this relay not asked yet.
       else if (PATIENCE and relayWaits(s, r) and localPublishers(s, r) != Set())
         request(s, localPublishers(s, r))
@@ -295,11 +304,7 @@ module relay_handover {
             wronglyRefused: s.wronglyRefused or (available and not(served)),
             wronglyEnded: s.wronglyEnded or (available and served),
           }
-    else if (isFed(s, r) and not(servesRelays(s, r)))
-      // `end_relay_consumers`; `atUp` answers a SUBSCRIBE still waiting for the creation.
-      val kept = KEYS.mapBy(k => if (k.up == r and s.links.get(k) == Waits) Waits else endConsumers(s, r).links.get(k))
-      { ...s, links: kept }
-    else s
+    else endRelayConsumers(s, r)
 
   // A producer of relay `r` ended; `lost`: its publisher's session closed.
   pure def producerEnded(s: State, r: str, lost: bool): State =
@@ -503,11 +508,15 @@ module relay_handover {
   // --- Drain -------------------------------------------------------------
 
   // `mark_draining`, GOAWAY to every session and `ReleaseUnwatchedPublishes`,
-  // which runs for client sessions only.
+  // for the PUBLISHes of client sessions and those relays forwarded.
   action drain(r: str): bool = all {
     not(st.draining.contains(r)),
     val draining = { ...st, draining: st.draining.union(Set(r)), goAways: st.goAways.union(RELAYS.exclude(Set(r)).map(d => (r, d))) }
-    st' = { ...draining, pubs: releaseUnwatched(draining, r).pubs },
+    val released = releaseUnwatched(draining, r)
+    st' = { ...draining,
+      pubs: released.pubs,
+      links: KEYS.mapBy(k => if (k.kind == Pub) released.links.get(k) else draining.links.get(k)),
+    },
   }
 
   // `GoAway::handle` of a relay's GOAWAY.
@@ -717,6 +726,19 @@ module go_away_drain {
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "NP", "new" -> "NP"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = true, WATCHERS = Set("a"), VIEWERS = Set("c"), DRAINABLE = Set("a"),
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
+    CHECKED = Set("drainedIsReleased"),
+  ).*
+}
+
+// A PUBLISH that b forwarded to a before a drained is released as well.
+// expect: ok
+module drain_forwarded_publish {
+  import relay_handover(
+    RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "b", "new" -> "c"),
+    MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
+    FOLLOWS_GOAWAY = false, WATCHERS = Set("a"), VIEWERS = Set(), DRAINABLE = Set("a"),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
     SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("drainedIsReleased"),

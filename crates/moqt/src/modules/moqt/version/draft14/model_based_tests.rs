@@ -9,10 +9,11 @@ use std::{
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures::FutureExt;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::sync::Notify;
 use tokio_util::codec::Decoder;
-use tracing::Span;
+use tracing::{Span, subscriber::DefaultGuard};
 
 use super::{
     ControlChannel, Entry, InflightRequests, MAX_ABANDONED_REQUESTS, PendingResponse,
@@ -48,9 +49,7 @@ use crate::{
         },
         test_support::{
             CapturedTelemetry, SETTLED, capture_warnings, in_memory_transports,
-            quint_replay::{Trace, action, boolean, int, map, nondet, set, tag, traces, var},
-            scripted_receive_stream::ScriptedReceiveStream,
-            settle, within,
+            scripted_receive_stream::ScriptedReceiveStream, settle, within,
         },
         transport::{
             transport_connection::BoxedConnection,
@@ -80,42 +79,51 @@ fn model_id(wire_id: u64) -> i64 {
     i64::try_from(wire_id / 2).unwrap() - PREFILLED
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum CallerState {
+    #[serde(rename = "CIdle")]
     Idle,
+    #[serde(rename = "CBlocked")]
     Blocked,
+    #[serde(rename = "CWriting")]
     Writing(i64),
+    #[serde(rename = "CWritingPartial")]
     WritingPartial(i64),
+    #[serde(rename = "CAwaiting")]
     Awaiting(i64),
+    #[serde(rename = "CDropping")]
     Dropping(i64),
-    HasResponse {
-        id: i64,
-        ok: bool,
-    },
+    #[serde(rename = "CHasResponse")]
+    HasResponse { id: i64, ok: bool },
     /// A response is in the caller's receiver, but the model's `receive` did
     /// not hand it to the caller.
     Undelivered(i64),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum EntryState {
     Waiting(String),
     Abandoned,
 }
 
-/// `OutgoingRequestIds`, which only the holder of `request_ids` sees while
-/// it is held.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct RequestIds {
-    next: i64,
-    blocked_on: i64,
+/// A response on the wire to this side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+struct Answer {
+    id: i64,
+    ok: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Observed {
     callers: BTreeMap<String, CallerState>,
-    holder: Option<String>,
-    request_ids: Option<RequestIds>,
+    /// The caller holding `request_ids`, or empty.
+    holder: String,
+    /// `OutgoingRequestIds`, which only the holder sees while it is held.
+    next_id: i64,
+    blocked_on: i64,
     peer_limit: i64,
     blocked_sent: Vec<i64>,
     inflight: BTreeMap<i64, EntryState>,
@@ -123,20 +131,13 @@ struct Observed {
     send_broken: bool,
     wire: Vec<i64>,
     torn: bool,
-    to_us: Vec<(i64, bool)>,
+    to_us: Vec<Answer>,
     answered: BTreeSet<i64>,
     ok_received: BTreeSet<i64>,
     accepted: BTreeSet<i64>,
     withdrawn: BTreeMap<i64, usize>,
     closed_abandoned: bool,
     closed_unknown: bool,
-}
-
-struct ModelState {
-    action: String,
-    caller: Option<String>,
-    response: Option<(i64, bool)>,
-    observed: Observed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -346,7 +347,7 @@ async fn drive<T>(future: &mut Pin<Box<dyn Future<Output = T>>>) -> Option<T> {
 
 #[derive(Default)]
 struct Peer {
-    to_us: VecDeque<(i64, bool)>,
+    to_us: VecDeque<Answer>,
     answered: BTreeSet<i64>,
     ok_received: BTreeSet<i64>,
     accepted: BTreeSet<i64>,
@@ -360,8 +361,7 @@ struct Driver {
     control: ScriptedSendStream,
     to_receive_task: Option<tokio::sync::mpsc::UnboundedSender<Bytes>>,
     telemetry: CapturedTelemetry,
-    /// The withdrawals logged before this trace.
-    earlier_withdrawals: usize,
+    _telemetry_guard: DefaultGuard,
     callers: BTreeMap<String, Caller>,
     /// Releases the control stream, which the driver holds so that a request
     /// waits for it with no byte written (`CWriting`).
@@ -369,8 +369,11 @@ struct Driver {
     peer: Peer,
 }
 
-impl Driver {
-    async fn new(telemetry: &CapturedTelemetry, callers: impl Iterator<Item = String>) -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Observed;
+
+    async fn new(_index: usize, steps: &[Step<Observed>]) -> Self {
+        let (telemetry, telemetry_guard) = capture_warnings();
         let (client, server) = in_memory_transports(Version::Draft14, |source| source).await;
         let control = ScriptedSendStream::default();
         let channel = ControlChannel::new(
@@ -413,9 +416,9 @@ impl Driver {
             server,
             control,
             to_receive_task: Some(to_receive_task),
-            telemetry: telemetry.clone(),
-            earlier_withdrawals: telemetry.events(WITHDRAWAL).len(),
-            callers: callers
+            telemetry,
+            _telemetry_guard: telemetry_guard,
+            callers: (steps[0].state.callers.keys().cloned())
                 .map(|name| {
                     let caller = Caller {
                         stage: Stage::Idle,
@@ -429,54 +432,14 @@ impl Driver {
         }
     }
 
-    fn caller(&mut self, name: &str) -> &mut Caller {
-        self.callers.get_mut(name).unwrap()
-    }
-
-    fn take_stage(&mut self, name: &str) -> Stage {
-        std::mem::replace(&mut self.caller(name).stage, Stage::Idle)
-    }
-
-    fn requesting(&mut self, name: &str) -> &mut Requesting {
-        let Stage::Requesting(requesting) = &mut self.caller(name).stage else {
-            panic!("{name} is not requesting");
-        };
-        requesting
-    }
-
-    async fn hold_control_stream(&mut self) {
-        let connection = self.connection.clone();
-        let (release, released) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
-            let _held = ControlChannel::of(&connection).hold_send_stream().await;
-            let _ = released.await;
-        });
-        settle().await;
-        self.held = Some(release);
-    }
-
-    /// Lets the write of a caller in state `before` go on: releases the held
-    /// control stream, or the rest of a stalled message.
-    fn continue_write(&mut self, before: &CallerState) {
-        match before {
-            CallerState::Writing(_) => {
-                let held = self
-                    .held
-                    .take()
-                    .expect("the driver holds the control stream");
-                held.send(()).unwrap();
-            }
-            CallerState::WritingPartial(_) => self.control.resume.notify_one(),
-            other => panic!("the model writes for a caller in {other:?}"),
-        }
-    }
-
-    async fn step(&mut self, before: &ModelState, after: &ModelState) {
-        let name = after.caller.as_deref().unwrap_or_default();
-        let was = before.observed.callers.get(name);
-        match after.action.as_str() {
+    async fn step(&mut self, before: &Observed, step: &Step<Observed>) {
+        // Only a caller's action picks one.
+        let name: String = step.try_pick("c").unwrap_or_default();
+        let name = name.as_str();
+        let was = before.callers.get(name);
+        match step.action.as_str() {
             "reserve" => {
-                if after.observed.callers[name] != CallerState::Blocked {
+                if step.state.callers[name] != CallerState::Blocked {
                     self.hold_control_stream().await;
                 }
                 let reserved = self.caller(name).reserved.clone();
@@ -557,19 +520,19 @@ impl Driver {
                 }
             }
             "peerRespond" => {
-                let (id, ok) = after.response.unwrap();
-                self.peer.to_us.push_back((id, ok));
+                let (id, ok) = (step.pick("id"), step.pick("ok"));
+                self.peer.to_us.push_back(Answer { id, ok });
                 self.peer.answered.insert(id);
             }
             "peerRaiseLimit" => {
-                let limit = wire_id(after.observed.peer_limit);
+                let limit = wire_id(step.state.peer_limit);
                 let raise = encoded(
                     ControlMessageType::MaxRequestId,
                     MaxRequestId::new(limit).encode(),
                 );
                 self.to_peer(raise);
             }
-            "receive" => self.receive(after).await,
+            "receive" => self.receive(&step.state).await,
             "streamEnd" => {
                 self.to_receive_task = None;
                 self.peer.to_us.clear();
@@ -579,20 +542,67 @@ impl Driver {
         settle().await;
     }
 
+    async fn check(&mut self, model: &Observed) {
+        assert_eq!(self.observed(model), *model);
+    }
+}
+
+impl Driver {
+    fn caller(&mut self, name: &str) -> &mut Caller {
+        self.callers.get_mut(name).unwrap()
+    }
+
+    fn take_stage(&mut self, name: &str) -> Stage {
+        std::mem::replace(&mut self.caller(name).stage, Stage::Idle)
+    }
+
+    fn requesting(&mut self, name: &str) -> &mut Requesting {
+        let Stage::Requesting(requesting) = &mut self.caller(name).stage else {
+            panic!("{name} is not requesting");
+        };
+        requesting
+    }
+
+    async fn hold_control_stream(&mut self) {
+        let connection = self.connection.clone();
+        let (release, released) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let _held = ControlChannel::of(&connection).hold_send_stream().await;
+            let _ = released.await;
+        });
+        settle().await;
+        self.held = Some(release);
+    }
+
+    /// Lets the write of a caller in state `before` go on: releases the held
+    /// control stream, or the rest of a stalled message.
+    fn continue_write(&mut self, before: &CallerState) {
+        match before {
+            CallerState::Writing(_) => {
+                let held = self
+                    .held
+                    .take()
+                    .expect("the driver holds the control stream");
+                held.send(()).unwrap();
+            }
+            CallerState::WritingPartial(_) => self.control.resume.notify_one(),
+            other => panic!("the model writes for a caller in {other:?}"),
+        }
+    }
+
     fn to_peer(&self, bytes: Bytes) {
         let to_receive_task = self.to_receive_task.as_ref().unwrap();
         to_receive_task.send(bytes).unwrap();
     }
 
-    async fn receive(&mut self, after: &ModelState) {
-        let (id, ok) = self.peer.to_us.pop_front().unwrap();
+    async fn receive(&mut self, after: &Observed) {
+        let Answer { id, ok } = self.peer.to_us.pop_front().unwrap();
         if ok {
             self.peer.ok_received.insert(id);
         }
         self.to_peer(response(id, ok));
         settle().await;
         let handed = after
-            .observed
             .callers
             .iter()
             .find(|(name, state)| {
@@ -657,21 +667,18 @@ impl Driver {
         close.is_some_and(|close| close.code == Some(Version::Draft14.termination_code(code)))
     }
 
-    fn observed(&self) -> Observed {
+    fn observed(&self, model: &Observed) -> Observed {
         let callers: BTreeMap<String, CallerState> = self
             .callers
             .iter()
             .map(|(name, caller)| (name.clone(), self.caller_state(caller)))
             .collect();
         let channel = ControlChannel::of(&self.connection);
-        let (holder, request_ids) = match channel.request_ids.try_lock() {
-            Ok(ids) => (
-                None,
-                Some(RequestIds {
-                    next: model_id(ids.next),
-                    blocked_on: ids.blocked.map_or(-1, model_id),
-                }),
-            ),
+        let (holder, next_id, blocked_on) = match channel.request_ids.try_lock() {
+            Ok(ids) => {
+                let blocked_on = ids.blocked.map_or(-1, model_id);
+                (String::new(), model_id(ids.next), blocked_on)
+            }
             Err(_) => {
                 let mut requesting = self
                     .callers
@@ -679,7 +686,7 @@ impl Driver {
                     .filter(|(_, caller)| matches!(caller.stage, Stage::Requesting(_)));
                 let (name, _) = requesting.next().expect("a caller holds request_ids");
                 assert!(requesting.next().is_none(), "two callers request at once");
-                (Some(name.clone()), None)
+                (name.clone(), model.next_id, model.blocked_on)
             }
         };
         let (inflight, stream_closed) = match &*channel.inflight_requests.lock().unwrap() {
@@ -699,7 +706,8 @@ impl Driver {
         Observed {
             callers,
             holder,
-            request_ids,
+            next_id,
+            blocked_on,
             peer_limit: model_id(limit.min(wire_id(MAX_ID))),
             blocked_sent: control
                 .sent
@@ -752,7 +760,7 @@ impl Driver {
     fn withdrawn(&self) -> BTreeMap<i64, usize> {
         let mut withdrawn: BTreeMap<i64, usize> = (0..MAX_ID).map(|id| (id, 0)).collect();
         let events = self.telemetry.events(WITHDRAWAL);
-        for event in &events[self.earlier_withdrawals..] {
+        for event in &events {
             let success = event
                 .field("response")
                 .is_some_and(|response| response.starts_with("TrackStatusOk"));
@@ -765,117 +773,9 @@ impl Driver {
     }
 }
 
-fn caller_state(value: &Value) -> CallerState {
-    let inner = &value["value"];
-    match tag(value) {
-        "CIdle" => CallerState::Idle,
-        "CBlocked" => CallerState::Blocked,
-        "CWriting" => CallerState::Writing(int(inner)),
-        "CWritingPartial" => CallerState::WritingPartial(int(inner)),
-        "CAwaiting" => CallerState::Awaiting(int(inner)),
-        "CDropping" => CallerState::Dropping(int(inner)),
-        "CHasResponse" => CallerState::HasResponse {
-            id: int(&inner["id"]),
-            ok: boolean(&inner["ok"]),
-        },
-        other => panic!("unknown Caller {other}"),
-    }
-}
-
-fn entry_state(value: &Value) -> EntryState {
-    match tag(value) {
-        "Waiting" => EntryState::Waiting(value["value"].as_str().unwrap().to_string()),
-        "Abandoned" => EntryState::Abandoned,
-        other => panic!("unknown Entry {other}"),
-    }
-}
-
-fn ids(value: &Value) -> Vec<i64> {
-    value.as_array().unwrap().iter().map(int).collect()
-}
-
-fn id_set(value: &Value) -> BTreeSet<i64> {
-    set(value).iter().map(int).collect()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let model = var(state, "s");
-    let holder = model["holder"].as_str().unwrap();
-    let holder = (!holder.is_empty()).then(|| holder.to_string());
-    let request_ids = holder.is_none().then(|| RequestIds {
-        next: int(&model["nextId"]),
-        blocked_on: int(&model["blockedOn"]),
-    });
-    let response = nondet(state, "id").map(|id| (int(id), boolean(nondet(state, "ok").unwrap())));
-    ModelState {
-        action: action(state).to_string(),
-        caller: nondet(state, "c").map(|c| c.as_str().unwrap().to_string()),
-        response,
-        observed: Observed {
-            callers: map(&model["callers"])
-                .map(|(name, caller)| (name.as_str().unwrap().to_string(), caller_state(caller)))
-                .collect(),
-            holder,
-            request_ids,
-            peer_limit: int(&model["peerLimit"]),
-            blocked_sent: ids(&model["blockedSent"]),
-            inflight: map(&model["inflight"])
-                .map(|(id, entry)| (int(id), entry_state(entry)))
-                .collect(),
-            stream_closed: boolean(&model["streamClosed"]),
-            send_broken: boolean(&model["sendBroken"]),
-            wire: ids(&model["wire"]),
-            torn: boolean(&model["torn"]),
-            to_us: model["toUs"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|r| (int(&r["id"]), boolean(&r["ok"])))
-                .collect(),
-            answered: id_set(&model["answered"]),
-            ok_received: id_set(&model["okReceived"]),
-            accepted: id_set(&model["accepted"]),
-            withdrawn: map(&model["withdrawn"])
-                .map(|(id, count)| (int(id), usize::try_from(int(count)).unwrap()))
-                .collect(),
-            closed_abandoned: boolean(&model["closedAbandoned"]),
-            closed_unknown: boolean(&model["closedUnknown"]),
-        },
-    }
-}
-
-async fn replay(trace: &Trace, telemetry: &CapturedTelemetry) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let callers = states[0].observed.callers.keys().cloned();
-    let mut driver = Driver::new(telemetry, callers).await;
-    assert_eq!(driver.observed(), states[0].observed, "the initial state");
-    for (index, steps) in states.windows(2).enumerate() {
-        let [before, after] = steps else {
-            unreachable!("windows of two states")
-        };
-        driver.step(before, after).await;
-        assert_eq!(
-            driver.observed(),
-            after.observed,
-            "{} step {}: {} {:?} {:?}",
-            trace.path.display(),
-            index + 1,
-            after.action,
-            after.caller,
-            after.response,
-        );
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-    let (telemetry, _guard) = capture_warnings();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace, &telemetry).await;
-    }
+    replay_all::<Driver>();
 }

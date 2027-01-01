@@ -149,14 +149,15 @@ impl Robot {
         .await
     }
 
-    /// Ends the open episode with an `end` record in its group, and waits
-    /// until that record is written.
+    /// Ends the open episode with an `end` record, the last of its group, and
+    /// waits until that record is written and the group ended.
     ///
     /// The wait is on the relay: a caller that also reads `next_command` reads
     /// none during it, though the robot's loop keeps queuing them. The episode
     /// ends before the write, so it has ended even when this fails or is
-    /// dropped. `Ok` does not mean the relay has the record: `Session::close`
-    /// discards what is not yet acknowledged of a group still open.
+    /// dropped. `Ok` does not mean the record was sent: with no subscriber, or
+    /// while the session reconnects, it is only cached for `FETCH`.
+    /// `Session::close` waits until the relay acknowledges what was sent.
     ///
     /// Fails when no episode is open, once the relay session has ended, when
     /// too many episode records wait for the relay, and when the write fails.
@@ -200,6 +201,7 @@ mod tests {
         time::{Duration, Instant},
     };
 
+    use moqt::client::SubscriptionEvent;
     use serde_json::json;
 
     use super::*;
@@ -423,6 +425,37 @@ mod tests {
             decode_object::<Episode>(&end.payload).unwrap()[0].data,
             Episode::End { id, success: true }
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_group_of_an_episode_ends_with_its_end_record() {
+        // Arrange
+        let mut room = TestRoom::spawn("episode-group-end", ROOM).await;
+        let robot = TestRobot::run(&mut room, NEVER_STALE).await;
+        let episodes = room.robot_track(TrackKind::Episode).await;
+        robot
+            .robot
+            .start_episode("put the cup on the tray".to_string(), false)
+            .await
+            .unwrap();
+
+        // Act
+        robot.robot.end_episode(true).await.unwrap();
+
+        // Assert
+        let mut events = Vec::new();
+        for _ in 0..3 {
+            events.push(within(episodes.next_event()).await.unwrap().unwrap());
+        }
+        let [
+            SubscriptionEvent::Object(start),
+            SubscriptionEvent::Object(end),
+            SubscriptionEvent::EndOfGroup { group_id, .. },
+        ] = &events[..]
+        else {
+            panic!("start, end and End of Group, got {events:?}");
+        };
+        assert_eq!((start.group_id, end.group_id), (*group_id, *group_id));
     }
 
     #[tokio::test(flavor = "multi_thread")]

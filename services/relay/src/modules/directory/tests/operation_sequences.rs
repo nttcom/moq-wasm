@@ -1,3 +1,4 @@
+use crate::modules::data_plane::cache::store::TrackCacheStore;
 use crate::modules::test_support::ns;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -774,8 +775,12 @@ impl Harness {
                 }
                 let failure = publishers.is_empty().then(creation_failure);
                 self.subscribe_publishers(reservation.entry(), publishers);
-                self.directory
-                    .pending_producer_ended(reservation.entry(), failure, lookup);
+                self.directory.pending_producer_ended(
+                    &TrackCacheStore::new(),
+                    reservation.entry(),
+                    failure,
+                    lookup,
+                );
                 Some(SubscribeStage::Waiting(creation, reservation))
             }
             SubscribeStage::Waiting(creation, reservation) => {
@@ -840,8 +845,12 @@ impl Harness {
                 upstream.claimed = true;
             } else {
                 let upstream = self.upstream_subscribes.remove(index);
-                self.directory
-                    .pending_producer_ended(&upstream.entry, None, upstream.attempt);
+                self.directory.pending_producer_ended(
+                    &TrackCacheStore::new(),
+                    &upstream.entry,
+                    None,
+                    upstream.attempt,
+                );
             }
             return;
         }
@@ -875,8 +884,12 @@ impl Harness {
         };
         self.directory
             .end_upstream_subscribe(&upstream.entry, publisher_session_id);
-        self.directory
-            .pending_producer_ended(&upstream.entry, failure, upstream.attempt);
+        self.directory.pending_producer_ended(
+            &TrackCacheStore::new(),
+            &upstream.entry,
+            failure,
+            upstream.attempt,
+        );
     }
 
     fn forward_publish(&mut self, slot: usize, track: usize, blocked: bool) {

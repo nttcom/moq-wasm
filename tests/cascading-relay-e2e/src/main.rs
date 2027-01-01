@@ -8,8 +8,8 @@ use std::{
 use anyhow::{Context as _, bail};
 use bytes::Bytes;
 use e2e_client::{
-    connect_with, receive_fetch, receive_one_object, retry_connect, send_object_at, subscribe,
-    unique_id,
+    accept_and_receive_fetch, connect_with, receive_one_object, retry_connect, send_object_at,
+    subscribe, unique_id,
 };
 use moqt::{
     CertificateVerification, ClientConfig, RequestErrorCode, Session, SessionEvent, Subscription,
@@ -1121,8 +1121,7 @@ async fn joining_fetch_payloads(
         .fetch_relative_joining(subscription, 0, FetchOption::default())
         .await
         .context("joining fetch was rejected")?;
-    let receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    let objects = receive_fetch(receiver).await?;
+    let objects = accept_and_receive_fetch(&mut subscriber, &handle).await?;
     Ok(objects
         .into_iter()
         .map(|object| object.payload.to_vec())

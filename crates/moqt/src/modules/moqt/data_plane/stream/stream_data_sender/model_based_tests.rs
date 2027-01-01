@@ -8,15 +8,11 @@ use std::{
 };
 
 use bytes::{Bytes, BytesMut};
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 
 use super::*;
-use crate::modules::{
-    moqt::data_plane::stream::unacknowledged_streams::UnacknowledgedStreams,
-    test_support::quint_replay::{
-        Trace, action, boolean, int, map, nondet, set, traces, uint, var,
-    },
-};
+use crate::modules::moqt::data_plane::stream::unacknowledged_streams::UnacknowledgedStreams;
 use crate::{
     modules::transport::transport_send_stream::{TransportSendError, TransportSendStream},
     object::{
@@ -116,14 +112,9 @@ impl TransportSendStream for MockSendStream {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelState {
-    action: String,
-    id: Option<u64>,
-    bad: Option<bool>,
-    mask: Option<u64>,
-    len: Option<u64>,
-    n: Option<u64>,
     streams: BTreeSet<u64>,
     dead: BTreeSet<u64>,
     ever_dead: BTreeSet<u64>,
@@ -134,53 +125,6 @@ struct ModelState {
     expected_payload: BTreeMap<u64, i64>,
     sent_payload: BTreeMap<u64, i64>,
     sent_at_drop: BTreeMap<u64, i64>,
-}
-
-fn u64_set(value: &Value) -> BTreeSet<u64> {
-    set(value).iter().map(uint).collect()
-}
-
-fn i64_map(value: &Value) -> BTreeMap<u64, i64> {
-    map(value)
-        .map(|(key, value)| (uint(key), int(value)))
-        .collect()
-}
-
-fn ids_map(value: &Value) -> BTreeMap<u64, Vec<u64>> {
-    map(value)
-        .map(|(key, value)| {
-            (
-                uint(key),
-                value
-                    .as_array()
-                    .expect("the sent ids list")
-                    .iter()
-                    .map(uint)
-                    .collect(),
-            )
-        })
-        .collect()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    ModelState {
-        action: action(state).to_owned(),
-        id: nondet(state, "id").map(uint),
-        bad: nondet(state, "bad").map(boolean),
-        mask: nondet(state, "mask").map(uint),
-        len: nondet(state, "len").map(uint),
-        n: nondet(state, "n").map(uint),
-        streams: u64_set(var(state, "streams")),
-        dead: u64_set(var(state, "dead")),
-        ever_dead: u64_set(var(state, "everDead")),
-        prev_id: i64_map(var(state, "prevId")),
-        payload_remaining: int(var(state, "payloadRemaining")),
-        phase: var(state, "phase").as_str().expect("phase").to_owned(),
-        sent_ids: ids_map(var(state, "sentIds")),
-        expected_payload: i64_map(var(state, "expectedPayload")),
-        sent_payload: i64_map(var(state, "sentPayload")),
-        sent_at_drop: i64_map(var(state, "sentAtDrop")),
-    }
 }
 
 fn failed(mask: u64, stream: u64) -> bool {
@@ -220,8 +164,10 @@ struct Driver {
     sent_at_drop: BTreeMap<u64, i64>,
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let mut fails = Vec::new();
         let streams = STREAMS
@@ -247,6 +193,7 @@ impl Driver {
                 subgroup_id: 0,
                 publisher_priority: 7,
                 ends_group: false,
+                first_object: false,
             })
             .await
             .expect("the subgroup header is sent on both streams");
@@ -266,6 +213,86 @@ impl Driver {
         }
     }
 
+    async fn step(&mut self, before: &ModelState, step: &Step<ModelState>) {
+        // The Rust type has no closed state: callers stop using a sender once
+        // it is closed or reset, so every model action on it is a stutter.
+        if before.phase == "closedFin" || before.phase == "closedReset" {
+            assert!(self.calls.lock().unwrap().is_empty());
+            return;
+        }
+        match step.action.as_str() {
+            "sendObject" => {
+                let id = step.pick("id");
+                let bad = step.pick("bad");
+                self.configure(step.pick("mask"));
+                let result = self.sender.send_object(&object(id, bad)).await;
+                self.observe_object_action(result.is_ok(), id, None);
+            }
+            "beginObject" => {
+                let id = step.pick("id");
+                let bad = step.pick("bad");
+                let len: u64 = step.pick("len");
+                self.configure(step.pick("mask"));
+                let result = self
+                    .sender
+                    .begin_object(&object(id, bad), usize::try_from(len).unwrap())
+                    .await;
+                self.observe_object_action(result.is_ok(), id, Some(len));
+            }
+            "sendPayload" => {
+                let n = step.pick("n");
+                self.configure(step.pick("mask"));
+                let data = Bytes::from(vec![0u8; n]);
+                let result = self.sender.send_payload(&data).await;
+                self.observe_payload_action(result.is_ok());
+            }
+            "close" => {
+                self.configure(step.pick("mask"));
+                let result = self.sender.close().await;
+                self.observe_stream_action(result.is_ok());
+            }
+            "reset" => {
+                self.configure(step.pick("mask"));
+                let result = self.sender.reset(DataStreamResetCode::InternalError).await;
+                self.observe_stream_action(result.is_ok());
+            }
+            "stutter" => {}
+            other => panic!("unknown action {other}"),
+        }
+    }
+
+    async fn check(&mut self, model: &ModelState) {
+        assert_eq!(
+            self.sender.streams.len(),
+            model.streams.len(),
+            "the number of wire streams"
+        );
+        assert_eq!(self.streams, model.streams, "the surviving streams");
+        assert_eq!(
+            i64::try_from(self.sender.payload_remaining).unwrap(),
+            model.payload_remaining,
+            "the remaining payload"
+        );
+        assert_eq!(self.dead, model.dead, "the dead streams");
+        assert_eq!(self.ever_dead, model.ever_dead, "the ever-dead streams");
+        assert_eq!(self.prev_id, model.prev_id, "the previous object ids");
+        assert_eq!(self.sent_ids, model.sent_ids, "the accepted object ids");
+        assert_eq!(
+            self.expected_payload, model.expected_payload,
+            "the announced payload lengths"
+        );
+        assert_eq!(
+            self.sent_payload, model.sent_payload,
+            "the payload bytes sent"
+        );
+        assert_eq!(
+            self.sent_at_drop, model.sent_at_drop,
+            "the payload bytes frozen at drop"
+        );
+    }
+}
+
+impl Driver {
     fn configure(&self, mask: u64) {
         for id in STREAMS {
             let fail = self.dead.contains(&id) || failed(mask, id);
@@ -275,54 +302,6 @@ impl Driver {
             state.reset = fail;
         }
         self.calls.lock().unwrap().clear();
-    }
-
-    async fn step(&mut self, before: &ModelState, after: &ModelState) {
-        // The Rust type has no closed state: callers stop using a sender once
-        // it is closed or reset, so every model action on it is a stutter.
-        if before.phase == "closedFin" || before.phase == "closedReset" {
-            assert!(self.calls.lock().unwrap().is_empty());
-            return;
-        }
-        match after.action.as_str() {
-            "sendObject" => {
-                let id = after.id.expect("sendObject picks id");
-                let bad = after.bad.expect("sendObject picks bad");
-                self.configure(after.mask.expect("sendObject picks mask"));
-                let result = self.sender.send_object(&object(id, bad)).await;
-                self.observe_object_action(result.is_ok(), id, None);
-            }
-            "beginObject" => {
-                let id = after.id.expect("beginObject picks id");
-                let bad = after.bad.expect("beginObject picks bad");
-                let len = after.len.expect("beginObject picks len");
-                self.configure(after.mask.expect("beginObject picks mask"));
-                let result = self
-                    .sender
-                    .begin_object(&object(id, bad), usize::try_from(len).unwrap())
-                    .await;
-                self.observe_object_action(result.is_ok(), id, Some(len));
-            }
-            "sendPayload" => {
-                let n = after.n.expect("sendPayload picks n");
-                self.configure(after.mask.expect("sendPayload picks mask"));
-                let data = Bytes::from(vec![0u8; usize::try_from(n).unwrap()]);
-                let result = self.sender.send_payload(&data).await;
-                self.observe_payload_action(result.is_ok());
-            }
-            "close" => {
-                self.configure(after.mask.expect("close picks mask"));
-                let result = self.sender.close().await;
-                self.observe_stream_action(result.is_ok());
-            }
-            "reset" => {
-                self.configure(after.mask.expect("reset picks mask"));
-                let result = self.sender.reset(DataStreamResetCode::InternalError).await;
-                self.observe_stream_action(result.is_ok());
-            }
-            "stutter" => {}
-            other => panic!("unknown action {other}"),
-        }
     }
 
     fn observe_object_action(&mut self, ok: bool, object_id: u64, payload_len: Option<u64>) {
@@ -391,69 +370,11 @@ impl Driver {
         assert!(next.is_subset(&self.streams), "a stream came back");
         self.streams = next;
     }
-
-    fn check(&self, model: &ModelState) {
-        assert_eq!(
-            self.sender.streams.len(),
-            model.streams.len(),
-            "the number of wire streams"
-        );
-        assert_eq!(self.streams, model.streams, "the surviving streams");
-        assert_eq!(
-            i64::try_from(self.sender.payload_remaining).unwrap(),
-            model.payload_remaining,
-            "the remaining payload"
-        );
-        assert_eq!(self.dead, model.dead, "the dead streams");
-        assert_eq!(self.ever_dead, model.ever_dead, "the ever-dead streams");
-        assert_eq!(self.prev_id, model.prev_id, "the previous object ids");
-        assert_eq!(self.sent_ids, model.sent_ids, "the accepted object ids");
-        assert_eq!(
-            self.expected_payload, model.expected_payload,
-            "the announced payload lengths"
-        );
-        assert_eq!(
-            self.sent_payload, model.sent_payload,
-            "the payload bytes sent"
-        );
-        assert_eq!(
-            self.sent_at_drop, model.sent_at_drop,
-            "the payload bytes frozen at drop"
-        );
-    }
 }
 
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new().await;
-    driver.check(&states[0]);
-    for (index, pair) in states.windows(2).enumerate() {
-        eprintln!(
-            "{} step {}: {} {:?}",
-            trace.path.display(),
-            index + 1,
-            pair[1].action,
-            (
-                pair[1].id,
-                pair[1].bad,
-                pair[1].mask,
-                pair[1].len,
-                pair[1].n
-            )
-        );
-        driver.step(&pair[0], &pair[1]).await;
-        driver.check(&pair[1]);
-    }
-}
-
-#[tokio::test]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

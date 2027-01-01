@@ -483,7 +483,7 @@ impl OutgoingRequestTask {
             scope,
             SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler {
                 track_namespace: namespace,
-                request_id: Some(request_id.get()),
+                request_id: Some(scope.connection.logical_request_id(request_id).get()),
             }),
         );
     }

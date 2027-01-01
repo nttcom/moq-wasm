@@ -820,7 +820,7 @@ mod tests {
         // Act: the subscriber sends nothing more for it, so write it directly
         connection
             .control
-            .send_subscribe_update(reservation, update)
+            .send_subscribe_update(reservation, update, false)
             .await
             .unwrap();
 

@@ -145,6 +145,10 @@ impl IncomingRequestTask {
                     moved_sender,
                 }) => {
                     let Err((code, reason)) = decision else {
+                        context.connection.peer_namespaces.move_subscription(
+                            context.connection.logical_request_id(request_id),
+                            prefix.clone(),
+                        );
                         kind = context
                             .channel()
                             .move_namespace_subscription(request_id, &kind, prefix, &sender)
@@ -218,7 +222,7 @@ impl IncomingRequestTask {
                             .push(Box::pin(after_answer(answer_written.clone(), answer))),
                         FollowUp::Done => return,
                         FollowUp::Finish => {
-                            publish_done_received(&context, request_id).await;
+                            publish_done_received(&context, request_id, update_answers.len()).await;
                             return;
                         }
                     }
@@ -271,7 +275,7 @@ impl IncomingRequestTask {
         }
         if request_namespace(&message).is_some_and(is_not_for_applications) {
             // A Joining FETCH may name the refused SUBSCRIBE.
-            channel.mark_delivered(request_id);
+            channel.mark_settled(request_id);
             Self::reject(
                 sender,
                 RequestErrorCode::TrackDoesNotExist,
@@ -292,6 +296,7 @@ impl IncomingRequestTask {
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
         if let Message::Publish { publish } = &message {
             if let Some(rejection) = refused_track(request_id, &publish.track_properties) {
+                channel.mark_settled(request_id);
                 Self::reject(sender, rejection.code, &rejection.reason).await;
                 return None;
             }
@@ -310,7 +315,10 @@ impl IncomingRequestTask {
             .await
             {
                 Ok(Some(admission)) => admission,
-                Ok(None) => return None,
+                Ok(None) => {
+                    channel.mark_settled(request_id);
+                    return None;
+                }
                 Err(()) => Admission::Duplicate,
             };
             match admission {
@@ -488,8 +496,12 @@ impl IncomingRequestTask {
                     RequestStreamKind::SubscribeNamespace(_) => NamespaceInterest::Namespaces,
                     _ => NamespaceInterest::Tracks,
                 };
-                let (handler, answer_receiver) =
-                    SubscribeNamespaceUpdateHandler::new(request_id, prefix, &new_prefix, interest);
+                let (handler, answer_receiver) = SubscribeNamespaceUpdateHandler::new(
+                    scope.connection.logical_request_id(request_id),
+                    prefix,
+                    &new_prefix,
+                    interest,
+                );
                 emit(scope, SessionEvent::SubscribeNamespaceUpdate(handler));
                 *updated_kind = updated_kind.with_namespace_prefix(new_prefix.clone());
                 FollowUp::Answer(Box::pin(namespace_prefix_answer(
@@ -566,6 +578,7 @@ impl IncomingRequestTask {
         let stream = scope
             .channel()
             .take_incoming(request_id, RequestEnd::PeerWithdrawal)?;
+        let logical_id = scope.connection.logical_request_id(request_id).get();
         let event = match kind {
             RequestStreamKind::Subscribe => SessionEvent::Unsubscribe(UnsubscribeHandler::new(
                 scope.session.clone(),
@@ -575,7 +588,7 @@ impl IncomingRequestTask {
             RequestStreamKind::PublishNamespace(namespace) => {
                 SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler {
                     track_namespace: namespace,
-                    request_id: Some(request_id.get()),
+                    request_id: Some(logical_id),
                 })
             }
             RequestStreamKind::SubscribeNamespace(prefix) => {
@@ -583,14 +596,14 @@ impl IncomingRequestTask {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler {
                     track_namespace_prefix: prefix,
                     interest: NamespaceInterest::Namespaces,
-                    request_id: Some(request_id.get()),
+                    request_id: Some(logical_id),
                 })
             }
             RequestStreamKind::SubscribeTracks(prefix) => {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler {
                     track_namespace_prefix: prefix,
                     interest: NamespaceInterest::Tracks,
-                    request_id: Some(request_id.get()),
+                    request_id: Some(logical_id),
                 })
             }
             RequestStreamKind::Publish => SessionEvent::PublishDone(PublishDoneHandler::new(
@@ -714,14 +727,14 @@ fn request_namespace(message: &Message) -> Option<&TrackNamespace> {
 /// The peer's PUBLISH_DONE ends the subscription. A PUBLISH still unanswered
 /// keeps this side's half open for its one PUBLISH_OK or REQUEST_ERROR
 /// (§5.1).
-async fn publish_done_received(scope: &Scope, request_id: WireRequestId) {
+async fn publish_done_received(scope: &Scope, request_id: WireRequestId, updates_due: usize) {
     {
         let mut requests = scope.channel().requests();
         let requests = &mut *requests;
         if let Some(stream) = requests.incoming.get_mut(&request_id)
             && !*stream.answer_written.borrow()
         {
-            stream.publish_done_received = true;
+            stream.publish_done_received = Some(updates_due);
             requests.subscriptions.ended(request_id);
             return;
         }
@@ -729,8 +742,9 @@ async fn publish_done_received(scope: &Scope, request_id: WireRequestId) {
     if let Some(stream) = scope
         .channel()
         .take_incoming(request_id, RequestEnd::PeerWithdrawal)
+        && let Err(error) = stream.end_done_publish(updates_due).await
     {
-        end_stream(&stream).await;
+        tracing::debug!(%error, "could not end the stream of a request the peer ended");
     }
 }
 

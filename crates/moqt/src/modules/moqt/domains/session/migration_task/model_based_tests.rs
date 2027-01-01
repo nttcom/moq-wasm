@@ -7,6 +7,7 @@ use std::{
 use async_trait::async_trait;
 use bytes::Bytes;
 use futures::FutureExt;
+use quint_replay::{Trace, action, boolean, map, nondet, set, tag, traces, uint, var};
 use serde_json::Value;
 use tokio::{
     sync::{Notify, oneshot},
@@ -32,7 +33,6 @@ use crate::{
         },
         test_support::{
             in_memory_connection, next_event,
-            quint_replay::{Trace, action, boolean, map, nondet, set, tag, traces, uint, var},
             scripted_endpoint::{Attempt, ScriptedEndpoint},
             settle, within,
         },

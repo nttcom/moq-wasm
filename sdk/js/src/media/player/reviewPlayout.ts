@@ -28,7 +28,9 @@ export class ReviewPlayout implements ClockFollower {
   constructor(
     show: (frame: VideoFrame) => void,
     private readonly onError: (message: string) => void,
-    private clock: ReviewClock
+    private clock: ReviewClock,
+    /// Called when the clock, held for a player still loading, starts.
+    private readonly onStart: () => void = () => {}
   ) {
     this.video = new VideoPlayout((frame) => {
       show(frame)
@@ -74,6 +76,7 @@ export class ReviewPlayout implements ClockFollower {
     for (const { chunks, config } of this.heldAudio.splice(0)) {
       this.decodeAudio(chunks, config)
     }
+    this.onStart()
   }
 
   followPause(paused: boolean, pausedForMs: number): void {

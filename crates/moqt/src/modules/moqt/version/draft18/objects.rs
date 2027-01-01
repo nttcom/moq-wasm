@@ -111,6 +111,7 @@ const PROPERTIES_BIT: u64 = 0x01;
 const SUBGROUP_ID_MODE_MASK: u64 = 0x06;
 const SUBGROUP_END_OF_GROUP: u64 = 0x08;
 const SUBGROUP_DEFAULT_PRIORITY: u64 = 0x20;
+const SUBGROUP_FIRST_OBJECT: u64 = 0x40;
 
 fn is_subgroup_type(stream_type: u64) -> bool {
     stream_type & !0x7F == 0 && stream_type & 0x10 != 0
@@ -124,6 +125,7 @@ pub(crate) struct SubgroupHeader {
     pub(crate) publisher_priority: Option<u8>,
     pub(crate) properties: bool,
     pub(crate) end_of_group: bool,
+    pub(crate) first_object: bool,
 }
 
 fn get_subgroup_header(
@@ -150,6 +152,7 @@ fn get_subgroup_header(
         publisher_priority,
         properties: stream_type & PROPERTIES_BIT != 0,
         end_of_group: stream_type & SUBGROUP_END_OF_GROUP != 0,
+        first_object: stream_type & SUBGROUP_FIRST_OBJECT != 0,
     })
 }
 
@@ -433,6 +436,7 @@ impl SubgroupState {
             subgroup_id: self.header.subgroup_id?,
             publisher_priority: self.priority(),
             ends_group: self.header.end_of_group,
+            first_object: self.header.first_object,
         })
     }
 
@@ -829,6 +833,9 @@ impl SubgroupEncoder {
         if start.ends_group {
             stream_type |= SUBGROUP_END_OF_GROUP;
         }
+        if start.first_object {
+            stream_type |= SUBGROUP_FIRST_OBJECT;
+        }
         let mut buf = BytesMut::new();
         put_vi64(&mut buf, stream_type);
         put_vi64(&mut buf, self.track_alias);
@@ -1191,6 +1198,7 @@ mod tests {
                 subgroup_id: 2,
                 publisher_priority: 128,
                 ends_group: true,
+                first_object: false,
             })
             .unwrap();
         stream.extend_from_slice(&encoder.object(&with_property).unwrap());
@@ -1221,6 +1229,7 @@ mod tests {
                 subgroup_id: 2,
                 publisher_priority: 128,
                 ends_group: true,
+                first_object: false,
             })
         );
         let mut sorted = with_property.clone();
@@ -1237,6 +1246,33 @@ mod tests {
     }
 
     #[test]
+    fn the_first_object_bit_is_sent_as_0x40_and_read_back() {
+        for first_object in [false, true] {
+            // Arrange
+            let start = SubgroupStart {
+                group_id: 3,
+                subgroup_id: 0,
+                publisher_priority: 128,
+                ends_group: false,
+                first_object,
+            };
+            let mut encoder = SubgroupEncoder::new(Version::Draft18, WireTrackAlias::new(9));
+
+            // Act
+            let header = encoder.header(start).unwrap();
+            let stream_type = header[0];
+            let mut frames = frames(header).into_iter();
+            let StreamFrame::SubgroupHeader(decoded) = frames.next().unwrap() else {
+                panic!("expected the subgroup header");
+            };
+
+            // Assert
+            assert_eq!(stream_type & 0x40 != 0, first_object);
+            assert_eq!(SubgroupState::new(decoded).start(), Some(start));
+        }
+    }
+
+    #[test]
     fn a_field_cut_inside_its_payload_length_needs_more_data_and_leaves_the_buffer() {
         // Arrange: a 300-byte payload takes a two-byte length, 0x81 0x2c
         let payload: &'static [u8] = &[7; 300];
@@ -1248,6 +1284,7 @@ mod tests {
                 subgroup_id: 2,
                 publisher_priority: 128,
                 ends_group: false,
+                first_object: false,
             })
             .unwrap();
         let subgroup_object = subgroup_encoder.object(&sent).unwrap();
@@ -1287,6 +1324,7 @@ mod tests {
                 subgroup_id: 0,
                 publisher_priority: 128,
                 ends_group: false,
+                first_object: false,
             })
             .unwrap();
         let object = encoder
@@ -1337,6 +1375,7 @@ mod tests {
                 subgroup_id: 0,
                 publisher_priority: 128,
                 ends_group: false,
+                first_object: false,
             })
             .unwrap();
         stream.extend_from_slice(

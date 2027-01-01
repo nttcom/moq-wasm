@@ -489,13 +489,13 @@ export class RecordingPlayback {
 /// because the catalog keeps waiting for the publisher.
 async function awaitCatalogText(catalog: BroadcastCatalog): Promise<string> {
   const { promise, resolve, reject } = Promise.withResolvers<string>()
-  const where = catalog.namespace.join('/')
-  const timer = setTimeout(() => reject(new Error(`${where} has no catalog`)), CATALOG_WAIT_MS)
+  const fail = () => reject(new Error(`${catalog.namespace.join('/')} has no readable catalog`))
+  const timer = setTimeout(fail, CATALOG_WAIT_MS)
   const unlisten = catalog.listen({
     onCatalog: resolve,
     onPublisherAbsent: () => undefined,
-    onClosed: () => reject(new Error(`${where} catalog closed`)),
-    onDecryptionError: (reason) => reject(new Error(`${where} catalog cannot be decrypted: ${reason}`))
+    onClosed: fail,
+    onDecryptionError: fail
   })
   try {
     const [, text] = await Promise.all([catalog.start(), promise])

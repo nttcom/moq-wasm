@@ -17,6 +17,8 @@ use crate::modules::test_support::namespace_withdraw_steps::NamespaceWithdrawSte
 #[cfg(test)]
 use crate::modules::test_support::pending_fetch_steps::PendingFetchSteps;
 #[cfg(test)]
+use crate::modules::test_support::retire_steps::RetireSteps;
+#[cfg(test)]
 use crate::modules::test_support::subscription_steps::SubscriptionSteps;
 #[cfg(test)]
 use crate::modules::test_support::track_reader_steps::TrackReaderSteps;
@@ -30,7 +32,8 @@ use crate::{
             control_plane::{
                 constants::TerminationErrorCode,
                 control_messages::messages::{
-                    publish_namespace_done::PublishNamespaceDone, unsubscribe::Unsubscribe,
+                    publish_namespace_done::PublishNamespaceDone, publish_ok::PublishOk,
+                    unsubscribe::Unsubscribe,
                 },
                 namespace_interest::NamespaceInterest,
             },
@@ -40,17 +43,19 @@ use crate::{
             },
             domains::{
                 connection::{
-                    Connection, LogicalRequestId, LogicalTrackAlias, ServedRequest, SinkReceiver,
-                    WireRequestId, WireTrackAlias,
+                    Connection, LogicalRequestId, LogicalTrackAlias, PeerNamespaces, ServedRequest,
+                    SinkReceiver, WireRequestId, WireTrackAlias,
                 },
                 request_failure::RequestFailure,
                 session_events::SessionEventSender,
+                subscription::{PublisherInitiatedSubscription, Subscription},
             },
             runtime::dispatch::incoming_object::{IncomingObjectReceiver, incoming_object_channel},
             version::{Notification, Version},
         },
         transport::transport_stats::TransferredBytes,
     },
+    object::ContentExists,
     publish::{PublishDoneCode, PublishOption},
     subscribe::SubscribeOption,
 };
@@ -74,6 +79,13 @@ pub(crate) struct SessionContext {
     /// withdrawal decided from the records never ends a subscription sent
     /// after its decision.
     pub(crate) namespace_writes: tokio::sync::Mutex<()>,
+    /// Held by `announce` until the record of a send that failed is discarded:
+    /// the Request ID it left unused could otherwise be another announce's
+    /// record by then.
+    pub(crate) announcing: tokio::sync::Mutex<()>,
+    /// The record of every connection, so `publish_namespace_cancel` reaches a
+    /// held one too.
+    peer_namespaces: std::sync::Mutex<Vec<Weak<PeerNamespaces>>>,
     published_namespaces: std::sync::Mutex<BTreeMap<LogicalRequestId, TrackNamespace>>,
     publish_subscriptions: std::sync::Mutex<PublishSubscriptions>,
     served_changed: watch::Sender<()>,
@@ -82,6 +94,8 @@ pub(crate) struct SessionContext {
     pub(crate) subscription_steps: SubscriptionSteps,
     #[cfg(test)]
     pub(crate) namespace_steps: NamespaceSteps,
+    #[cfg(test)]
+    pub(crate) retire_steps: RetireSteps,
     #[cfg(test)]
     pub(crate) namespace_withdraw_steps: NamespaceWithdrawSteps,
     #[cfg(test)]
@@ -107,25 +121,67 @@ pub(crate) struct PublishSubscription {
     pub(crate) track_namespace: TrackNamespace,
     pub(crate) track_name: TrackName,
     pub(crate) option: PublishOption,
-    pub(crate) targets: Vec<PublishSubscriptionTarget>,
+    /// The track's Largest Object, when its publisher keeps it current.
+    pub(crate) largest: Option<watch::Receiver<ContentExists>>,
+    /// The connections that take the PUBLISH.
+    pub(crate) targets: watch::Sender<Vec<PublishSubscriptionTarget>>,
 }
 
 impl PublishSubscription {
-    fn leave(&mut self, connection: &Connection) -> bool {
-        self.targets.retain(|target| {
+    /// Returns whether another connection still takes the PUBLISH. Otherwise
+    /// the caller removes it, and its followers never see an empty list, which
+    /// would tell them to drop what the application's release still needs.
+    fn leave(&self, connection: &Connection) -> bool {
+        let mut targets = self.targets.borrow().clone();
+        let taking = targets.len();
+        targets.retain(|target| {
             target
                 .connection
                 .upgrade()
                 .is_some_and(|target| !std::ptr::eq(&*target, connection))
         });
-        !self.targets.is_empty()
+        if targets.is_empty() {
+            return false;
+        }
+        if targets.len() != taking {
+            self.targets.send_replace(targets);
+        }
+        true
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct PublishSubscriptionTarget {
     pub(crate) connection: Weak<Connection>,
     pub(crate) track_alias: WireTrackAlias,
-    pub(crate) request_id: WireRequestId,
+    /// The PUBLISH_OK this connection accepted the PUBLISH with, carrying its
+    /// wire Request ID.
+    pub(crate) publish_ok: PublishOk,
+    /// What the PUBLISH to this connection reported.
+    pub(crate) content_exists: ContentExists,
+}
+
+impl PublishSubscriptionTarget {
+    /// `published`, as this connection accepted it.
+    pub(crate) fn subscription(&self, published: &Subscription) -> Subscription {
+        Subscription::PublisherInitiated(
+            PublisherInitiatedSubscription::new(
+                published.track_namespace().clone(),
+                published.track_name().clone(),
+                self.track_alias.get(),
+                PublishOk {
+                    request_id: published.request_id(),
+                    ..self.publish_ok.clone()
+                },
+                published.track_properties().clone(),
+            )
+            .with_content_exists(self.content_exists),
+        )
+    }
+
+    pub(crate) fn request_id(&self) -> WireRequestId {
+        WireRequestId::new(self.publish_ok.request_id)
+    }
 }
 
 #[derive(Clone)]
@@ -138,7 +194,7 @@ impl PublishDoneInfo {
     pub(crate) fn track_ended() -> Self {
         Self {
             code: PublishDoneCode::TrackEnded,
-            error_reason: String::new(),
+            error_reason: "track ended".to_string(),
         }
     }
 }
@@ -146,9 +202,26 @@ impl PublishDoneInfo {
 #[derive(Default)]
 struct PublishSubscriptions {
     active: HashMap<LogicalRequestId, PublishSubscription>,
+    /// PUBLISHes sent and not yet recorded, which the peer's UNSUBSCRIBE
+    /// takes out so that `publish` does not record them. Each has a token:
+    /// a send that failed leaves its Request ID to the next PUBLISH before
+    /// it is dropped here.
+    unanswered: HashMap<LogicalRequestId, u64>,
+    last_token: u64,
     /// Publications that ended while a migration attempt was pending; its
     /// PUBLISH replay consults this when the track is already gone.
     ended: HashMap<LogicalRequestId, PublishDoneInfo>,
+}
+
+impl PublishSubscriptions {
+    /// Takes out the note of the PUBLISH `token`, and says whether it was there.
+    fn take_unanswered(&mut self, request_id: LogicalRequestId, token: u64) -> bool {
+        let noted = self.unanswered.get(&request_id) == Some(&token);
+        if noted {
+            self.unanswered.remove(&request_id);
+        }
+        noted
+    }
 }
 
 struct Connections {
@@ -229,6 +302,16 @@ impl PublishedNamespaceRecord {
         self.settled = true;
     }
 
+    /// Removes the record of a PUBLISH_NAMESPACE that was not sent, under
+    /// the `carried` lock it was recorded with, so that no move sends it.
+    pub(crate) fn discard(mut self, carried: Option<&CarriedGuard>) {
+        self.settled = true;
+        lock_ignoring_poison(&self.session.published_namespaces).remove(&self.request_id);
+        if let Some(carried) = carried {
+            carried.update(|carried| carried.published_namespaces.remove(&self.request_id));
+        }
+    }
+
     pub(crate) async fn forget(mut self) {
         self.settled = true;
         lock_ignoring_poison(&self.session.published_namespaces).remove(&self.request_id);
@@ -252,6 +335,34 @@ impl Drop for PublishedNamespaceRecord {
                 .forget_carried_namespaces(None, |id, _| *id == request_id)
                 .await;
         });
+    }
+}
+
+/// A PUBLISH between its send and its record. Dropping it forgets it.
+pub(crate) struct UnansweredPublish {
+    session: Arc<SessionContext>,
+    request_id: LogicalRequestId,
+    token: u64,
+}
+
+impl UnansweredPublish {
+    /// Records the answered PUBLISH, unless the peer has unsubscribed it
+    /// meanwhile.
+    pub(crate) fn record(self, publish_subscription: PublishSubscription) {
+        let mut publish_subscriptions = self.session.publish_subscriptions();
+        if publish_subscriptions.take_unanswered(self.request_id, self.token) {
+            publish_subscriptions
+                .active
+                .insert(self.request_id, publish_subscription);
+        }
+    }
+}
+
+impl Drop for UnansweredPublish {
+    fn drop(&mut self) {
+        self.session
+            .publish_subscriptions()
+            .take_unanswered(self.request_id, self.token);
     }
 }
 
@@ -293,6 +404,7 @@ impl SessionContext {
         event_sender: SessionEventSender,
         follows_go_away: bool,
     ) -> Self {
+        let first_peer_namespaces = Arc::downgrade(&connection.peer_namespaces);
         Self {
             id: NEXT_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             connections: std::sync::Mutex::new(Connections {
@@ -308,6 +420,8 @@ impl SessionContext {
             ledger_budget: Arc::new(LedgerBudget::new(object_ledger::MAX_ENTRIES)),
             carried: follows_go_away.then(tokio::sync::RwLock::default),
             namespace_writes: tokio::sync::Mutex::new(()),
+            announcing: tokio::sync::Mutex::new(()),
+            peer_namespaces: std::sync::Mutex::new(vec![first_peer_namespaces]),
             published_namespaces: std::sync::Mutex::default(),
             publish_subscriptions: std::sync::Mutex::default(),
             served_changed: watch::channel(()).0,
@@ -316,6 +430,8 @@ impl SessionContext {
             subscription_steps: SubscriptionSteps::default(),
             #[cfg(test)]
             namespace_steps: NamespaceSteps::default(),
+            #[cfg(test)]
+            retire_steps: RetireSteps::default(),
             #[cfg(test)]
             namespace_withdraw_steps: NamespaceWithdrawSteps::default(),
             #[cfg(test)]
@@ -519,6 +635,10 @@ impl SessionContext {
     /// Makes `connection` the target of requests received while a migration
     /// attempt prepares it.
     pub(crate) fn set_migrating(&self, connection: Arc<Connection>) {
+        let mut records = lock_ignoring_poison(&self.peer_namespaces);
+        records.retain(|record| record.strong_count() > 0);
+        records.push(Arc::downgrade(&connection.peer_namespaces));
+        drop(records);
         lock_ignoring_poison(&self.connections).migrating = Some(connection);
     }
 
@@ -536,6 +656,14 @@ impl SessionContext {
         if cleared {
             self.publish_subscriptions().ended.clear();
         }
+    }
+
+    /// The records of every connection still open or held after it retired.
+    pub(crate) fn peer_namespaces(&self) -> Vec<Arc<PeerNamespaces>> {
+        lock_ignoring_poison(&self.peer_namespaces)
+            .iter()
+            .filter_map(Weak::upgrade)
+            .collect()
     }
 
     pub(crate) fn migrating_connection(&self) -> Option<Arc<Connection>> {
@@ -567,14 +695,21 @@ impl SessionContext {
         ended
     }
 
-    pub(crate) fn add_publish_subscription(
-        &self,
+    /// Notes the PUBLISH `request_id` before it is sent, for its answer to
+    /// record.
+    pub(crate) fn unanswered_publish(
+        self: &Arc<Self>,
         request_id: LogicalRequestId,
-        publish_subscription: PublishSubscription,
-    ) {
-        self.publish_subscriptions()
-            .active
-            .insert(request_id, publish_subscription);
+    ) -> UnansweredPublish {
+        let mut publish_subscriptions = self.publish_subscriptions();
+        publish_subscriptions.last_token += 1;
+        let token = publish_subscriptions.last_token;
+        publish_subscriptions.unanswered.insert(request_id, token);
+        UnansweredPublish {
+            session: self.clone(),
+            request_id,
+            token,
+        }
     }
 
     pub(crate) fn remove_publish_subscription(
@@ -587,7 +722,7 @@ impl SessionContext {
         if self.migrating_connection().is_some() {
             publish_subscriptions.ended.insert(request_id, done);
         }
-        for target in &publish_subscription.targets {
+        for target in &*publish_subscription.targets.borrow() {
             if let Some(connection) = target.connection.upgrade() {
                 connection.serve(request_id, ServedRequest::OutgoingPublish);
             }
@@ -612,11 +747,24 @@ impl SessionContext {
             .map(|publish_subscription| {
                 publish_subscription
                     .targets
+                    .borrow()
                     .iter()
                     .filter_map(|target| Some((target.connection.upgrade()?, target.track_alias)))
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    /// `None` when no connection takes the PUBLISH `request_id`, or it was
+    /// not sent by a session that follows GOAWAY.
+    pub(crate) fn publish_targets(
+        &self,
+        request_id: LogicalRequestId,
+    ) -> Option<watch::Receiver<Vec<PublishSubscriptionTarget>>> {
+        self.publish_subscriptions()
+            .active
+            .get(&request_id)
+            .map(|publish_subscription| publish_subscription.targets.subscribe())
     }
 
     pub(crate) fn has_publish_subscription(&self, request_id: LogicalRequestId) -> bool {
@@ -627,7 +775,7 @@ impl SessionContext {
 
     pub(crate) fn publish_subscription_requests(
         &self,
-    ) -> Vec<(LogicalRequestId, TrackNamespace, TrackName, PublishOption)> {
+    ) -> Vec<(LogicalRequestId, TrackNamespace, TrackName)> {
         self.publish_subscriptions()
             .active
             .iter()
@@ -636,10 +784,25 @@ impl SessionContext {
                     *request_id,
                     publish_subscription.track_namespace.clone(),
                     publish_subscription.track_name.clone(),
-                    publish_subscription.option.clone(),
                 )
             })
             .collect()
+    }
+
+    /// The options to send the PUBLISH `request_id` with again: those it was
+    /// first sent with, reporting the Largest Object of now. `None` once no
+    /// connection takes it.
+    pub(crate) fn publish_subscription_option(
+        &self,
+        request_id: LogicalRequestId,
+    ) -> Option<PublishOption> {
+        let publish_subscriptions = self.publish_subscriptions();
+        let publish_subscription = publish_subscriptions.active.get(&request_id)?;
+        let mut option = publish_subscription.option.clone();
+        if let Some(largest) = &publish_subscription.largest {
+            option.content_exists = *largest.borrow();
+        }
+        Some(option)
     }
 
     /// Returns whether the publication is still active and took the target;
@@ -653,7 +816,9 @@ impl SessionContext {
         let Some(publish_subscription) = publish_subscriptions.active.get_mut(&request_id) else {
             return false;
         };
-        publish_subscription.targets.push(target);
+        publish_subscription
+            .targets
+            .send_modify(|targets| targets.push(target));
         true
     }
 
@@ -663,9 +828,10 @@ impl SessionContext {
         connection: &Connection,
     ) -> bool {
         let mut publish_subscriptions = self.publish_subscriptions();
+        publish_subscriptions.unanswered.remove(&request_id);
         let still_published = publish_subscriptions
             .active
-            .get_mut(&request_id)
+            .get(&request_id)
             .is_some_and(|publish_subscription| publish_subscription.leave(connection));
         if !still_published
             && publish_subscriptions.active.remove(&request_id).is_some()
@@ -687,7 +853,7 @@ impl SessionContext {
                 .active
                 .values()
                 .any(|publish_subscription| {
-                    publish_subscription.targets.iter().any(|target| {
+                    publish_subscription.targets.borrow().iter().any(|target| {
                         target
                             .connection
                             .upgrade()
@@ -720,6 +886,13 @@ impl SessionContext {
 
     pub(crate) fn connection(&self) -> Arc<Connection> {
         lock_ignoring_poison(&self.connections).current.clone()
+    }
+
+    /// Whether a connection the session loses now may still be replaced: the
+    /// session follows GOAWAY, which also reconnects it, has not ended, and
+    /// this side is not closing it.
+    pub(crate) fn replaces_lost_connections(&self) -> bool {
+        self.follows_go_away() && !*self.moves.borrow() && !self.connection().closed_locally()
     }
 
     pub(crate) fn live_connections(&self) -> Vec<Arc<Connection>> {
@@ -1022,11 +1195,10 @@ impl fmt::Debug for SessionContext {
 
 #[cfg(test)]
 mod tests {
-    use crate::SessionEvent;
-    use crate::TrackNamespace;
     use crate::modules::moqt::domains::session_events::MAX_UNREAD_EVENTS;
     use crate::modules::{
         moqt::{
+            control_plane::control_messages::messages::publish_ok::PublishOk,
             domains::{
                 connection::{
                     IncomingObjectNotification, LogicalRequestId, LogicalTrackAlias, WireRequestId,
@@ -1037,18 +1209,37 @@ mod tests {
             runtime::dispatch::incoming_object::IncomingObject,
         },
         test_support::{
-            DRAFTS, connected_sessions, connected_sessions_following_go_away, datagram_object,
-            next_event, notify_datagram, register_and_take_data_receiver,
-            spawn_connected_native_sessions, subscription,
+            DRAFTS, accept_publish, connected_sessions, connected_sessions_following_go_away,
+            datagram_object, next_event, notify_datagram, register_and_take_data_receiver,
+            spawn_connected_native_sessions, subscription, within,
         },
     };
     use crate::publish::PublishOption;
+    use crate::subscribe::FilterType;
+    use crate::{Session, SessionEvent, Subscription, TrackNamespace};
     use futures::FutureExt;
     use std::sync::Arc;
+    use tokio::sync::watch;
 
     const REQUEST_ID: u64 = 1;
     const OTHER_REQUEST_ID: u64 = 3;
     const TRACK_ALIAS: u64 = 5;
+
+    async fn publish_track(client: &Session, server: &Session) -> Subscription {
+        let publisher = client.publisher();
+        let (published, _accepted) = within(async {
+            tokio::join!(
+                publisher.publish(
+                    TrackNamespace::from(["ns"]),
+                    "track".into(),
+                    PublishOption::default()
+                ),
+                accept_publish(server)
+            )
+        })
+        .await;
+        published.unwrap()
+    }
 
     #[tokio::test]
     async fn pending_fetch_receivers_have_one_owner_per_logical_id() {
@@ -1110,6 +1301,49 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_target_takes_the_publish_by_its_own_publish_ok() {
+        // Arrange: the first connection accepted it otherwise
+        let (client, server) =
+            connected_sessions_following_go_away("target-settings", super::Version::Draft18).await;
+        let published = publish_track(&client, &server).await;
+        let targets = client.context().publish_targets(published.logical_id());
+        let mut target = targets.unwrap().borrow()[0].clone();
+        target.publish_ok = PublishOk {
+            request_id: 1_000,
+            forward: !published.forward(),
+            subscriber_priority: 7,
+            filter_type: FilterType::NextGroupStart,
+            ..target.publish_ok
+        };
+
+        // Act
+        let taken = target.subscription(&published);
+
+        // Assert
+        assert_eq!(taken.logical_id(), published.logical_id());
+        assert_eq!(taken.forward(), !published.forward());
+        assert_eq!(taken.subscriber_priority(), 7);
+        assert_eq!(taken.filter_type(), FilterType::NextGroupStart);
+    }
+
+    #[tokio::test]
+    async fn the_last_connection_to_leave_a_publish_is_not_told_as_an_empty_list() {
+        // Arrange
+        let (client, server) =
+            connected_sessions_following_go_away("last-target", super::Version::Draft18).await;
+        let request_id = publish_track(&client, &server).await.logical_id();
+        let context = client.context();
+        let targets = context.publish_targets(request_id).unwrap();
+
+        // Act
+        let still_taken = context.leave_publish_subscription(request_id, &context.connection());
+
+        // Assert
+        assert!(!still_taken);
+        assert_eq!(targets.borrow().len(), 1);
+    }
+
+    #[tokio::test]
     async fn clearing_a_cancelled_migration_frees_the_slot_and_forgets_ended_publishes() {
         // Arrange: a PUBLISH ends while an attempt prepares another connection
         let (client, _server) =
@@ -1120,15 +1354,15 @@ mod tests {
         let attempt = other.subscriber().session.connection();
         let request_id = LogicalRequestId::new(REQUEST_ID);
         context.set_migrating(attempt.clone());
-        context.add_publish_subscription(
-            request_id,
-            PublishSubscription {
+        context
+            .unanswered_publish(request_id)
+            .record(PublishSubscription {
                 track_namespace: TrackNamespace::from(["ns"]),
                 track_name: "track".into(),
                 option: PublishOption::default(),
-                targets: Vec::new(),
-            },
-        );
+                largest: None,
+                targets: watch::Sender::default(),
+            });
         context.remove_publish_subscription(request_id, PublishDoneInfo::track_ended());
 
         // Act: a connection that is not in the slot, then the one that is

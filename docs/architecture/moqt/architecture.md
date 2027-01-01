@@ -89,7 +89,7 @@ Everything above `version` works on draft-independent intents, with the draft-14
   - On draft-18, a peer's second request of the same kind waits up to 1 s for the role, without blocking other requests, because a new SUBSCRIBE can overtake the reset of the old one's stream. One release admits at most one waiter. draft-14 accepts it at once.
   - This side may send a second request of the same kind. The caller's previous one may still be unsubscribing, and the peer decides.
   - A late response never restores a request that was replaced.
-- **Ending a draft-18 request**: before this side sends the last message, it stops reading, so a later `REQUEST_UPDATE` raises no event. Update answers the application already gave are written before `PUBLISH_DONE`. A `PUBLISH_DONE` received before this side answered the `PUBLISH` keeps its half open for that answer (§5.1).
+- **Ending a draft-18 request**: before this side sends the last message, it stops reading, so a later `REQUEST_UPDATE` raises no event. Update answers the application already gave are written before `PUBLISH_DONE`. A `PUBLISH_DONE` received before this side answered the `PUBLISH` keeps its half open for that answer (§5.1), and a `REQUEST_OK` still owed to a `REQUEST_UPDATE` follows a `PUBLISH_OK` (§10.9).
 - **Joining FETCH on draft-18** waits for the subscription it names only while that Request ID can still arrive: one of the peer's, smaller than the FETCH's own.
 
 ### Draft-14 vs. Draft-18 Mapping
@@ -101,7 +101,7 @@ Everything above `version` works on draft-independent intents, with the draft-14
 | `TrackProperties` | Mapped to parameters and Group Order | The received bytes are kept unless a setter changed them (§2.5). A malformed Immutable Property is `MALFORMED_TRACK`, an unknown Mandatory Property `UNSUPPORTED_EXTENSION` (§2.5.1). |
 | Namespace subscription | One `SUBSCRIBE_NAMESPACE` for namespaces and tracks | `SUBSCRIBE_NAMESPACE` and `SUBSCRIBE_TRACKS`. A `NAMESPACE` reaches the application as `PUBLISH_NAMESPACE` with a made-up ID counting down from the top, which no peer request takes. |
 | `PUBLISH` for a namespace subscription | No `PUBLISH_BLOCKED` | Sent only if a stream can open at once, else `PUBLISH_BLOCKED` (§6.1) |
-| Updates | `SUBSCRIBE_UPDATE` has no response (§9.10) | Each `REQUEST_UPDATE` is answered, in arrival order and after the request's own answer. One left unanswered for 10 s fails, and the application must send `PUBLISH_DONE` `UPDATE_FAILED` (§10.9.1). A started write finishes even if the caller drops, so answers match their updates. |
+| Updates | `SUBSCRIBE_UPDATE` has no response (§9.10) and always states its range. `OriginalPublisher` does not let one move the start back. | Each `REQUEST_UPDATE` is answered, in arrival order and after the request's own answer. One left unanswered for 10 s fails, and the application must send `PUBLISH_DONE` `UPDATE_FAILED` (§10.9.1). A started write finishes even if the caller drops, so answers match their updates. A priority or Forward State update leaves `SUBSCRIPTION_FILTER` out, as a restated relative one could move the start (§10.9); `end_before_group` states it, also when a dropped call recorded the same end. |
 | `REDIRECT` | None; sent as `INTERNAL_ERROR` | `REQUEST_ERROR` with the target (§10.6.1). A received one fails the request with `RequestFailure::Redirected`. A Redirect that the peer would close the session over is answered with `INTERNAL_ERROR`. |
 | Data plane | Fields in full | Delta-encoded FETCH objects. A missing priority is the track's default (§12.4). |
 
@@ -151,7 +151,7 @@ Each connection opens one data stream at a time through its `StreamOpenQueue`. T
 - `subscribe_group_start` (draft-18 §5.1.3.1) asks for a new group when the current one is already long, and falls back to the Joining FETCH after 1 s. What arrives meanwhile is held and replayed after the FETCH, even if the FETCH fails. If a new group's first object arrives in time, what was held is skipped. If the track ends during the wait, the reader yields what was held and ends. It sends no FETCH then, because nothing bounds the wait for a stream that never arrives.
 
 ### `OriginalPublisher` (`domains/original_publisher.rs`)
-Opt-in state of an Original Publisher; relays do not use it. Each track has one numbering, one cache, and one outlet with a send task per subscription.
+Opt-in state of an Original Publisher; relays do not use it. Each track has one numbering, one cache, and one outlet with a send task per subscription; a `PUBLISH` of a session that follows `GOAWAY` has one per connection that takes it ([`session-migration.md`](session-migration.md) "Publishing to both connections").
 
 **Writes**
 - A write is numbered, cached and queued on every outlet under one lock, so all sessions get the same order. Replies are awaited after unlocking.
@@ -165,14 +165,14 @@ Opt-in state of an Original Publisher; relays do not use it. Each track has one 
 - `publish` calls run one at a time. `release` and `end_track` wait for them, so an `UNSUBSCRIBE` right after `PUBLISH_OK` finds its outlet.
 - A `PUBLISH` the peer unsubscribed from is not sent again on that connection, only after the session moved to a later one.
 - A session never has both a subscribed and a published outlet for one track.
-- In Forward State 0 an outlet sends nothing and leaves its group. That stream is reset, because a FIN would say the group is complete. On resume, the outlet opens a new stream inside the current group (§11.4.3). A group whose stream was lost, as after STOP_SENDING, stays skipped.
+- In Forward State 0 an outlet sends nothing. A group that got every object ends as usual once a later one starts. A group that has an object withheld is left, and its stream is reset when the outlet next opens one or ends, because a FIN would say the group is complete, and an earlier reset would discard what the peer has not read yet. On resume, the outlet opens a new stream inside the current group (§11.4.3). A group whose stream was lost, as after STOP_SENDING, stays skipped.
 - `publish_on_demand` starts in Forward State 0 and reports whether anyone wants the objects (§10.10). `subscribed` tells a track nobody takes from one that is only paused.
 - `end_track` withdraws an unanswered `PUBLISH`, finishes the open groups, and sends `PUBLISH_DONE` with the exact Stream Count. Numbering and cache stay for FETCH and a later publish.
 - `handle(event)` answers the requests of registered tracks and returns every other event. An update is applied and also returned.
 
 ### `NamespaceWatchers` & `client`
 
-`NamespaceWatchers` (crate-internal) answers `PUBLISH_NAMESPACE` and tells every watcher whose prefix matches. A watcher holds at most one pending event per namespace, the latest, so a slow reader's memory is bounded by the peer's namespaces.
+`NamespaceWatchers` (crate-internal) answers `PUBLISH_NAMESPACE` and tells every watcher whose prefix matches. A namespace is withdrawn only once no request that announced it is left: on draft-18 the end of an older request can arrive after the namespace was published again. A watcher holds at most one pending event per namespace, the latest, so a slow reader's memory is bounded by the peer's namespaces.
 
 #### `client` — the client session
 The client entry point for every language (`modules/client/`, API in [`sdk.md`](sdk.md)). It wraps `moqt::Session`, and one event loop passes each event through `Routes`.
@@ -183,7 +183,7 @@ The client entry point for every language (`modules/client/`, API in [`sdk.md`](
 - The tables are never locked across an `.await`.
 - The end of the session ends every watch, `done`, `next_subscriber` and `demand_change`. One registered after that is already ended.
 - A `Subscription` is read by object or by group, whichever is called first.
-- Dropping a `Subscription` or a `NamespaceWatch` that has not ended sends its unsubscribe from a spawned task, so nothing is sent outside a runtime.
+- Dropping a `Subscription`, a `NamespaceWatch` or a `TrackWatch` that has not ended sends its unsubscribe from a spawned task, so nothing is sent outside a runtime.
 - A new watch of the same prefix sends its `SUBSCRIBE_NAMESPACE` only after that `UNSUBSCRIBE_NAMESPACE`. The draft-14 message names only the prefix, so in the other order it would end the new watch.
 - GOAWAY and reconnects stay in `moqt::Session`.
 
@@ -224,6 +224,7 @@ Each outbound request runs in its own span, with the wire `request_id` of its la
 
 **Streams**
 - **A dropped send stream is reset, never finished** (draft-14 §10.4.3). A FIN would make a partial subgroup look complete.
+- **On WebTransport, a stream dropped after the close was requested stays open until the connection has closed.** The close code goes out later, and a peer that first sees the draft-18 control stream end closes with `PROTOCOL_VIOLATION` (§3.3) and reports no code.
 - **A reset ends a send that waits for flow control** (draft-18 §5.2). Otherwise a requester that reads nothing could not have its `FETCH` cancelled.
 - **Length caps**: a payload above 16 MiB, or extension headers above 128 KiB, fail the stream (§12.1, §13.5). Longer extension headers are not sent either.
 - **Object streams can overtake the draft-18 control stream** (§3.3). Up to 100 are held unread until the session is set up, and further ones are stopped. Streams are read for their type one at a time, so one that sends nothing delays the control stream.

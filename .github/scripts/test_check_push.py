@@ -21,6 +21,11 @@ def result(returncode=0, stderr="", stdout=""):
 
 
 class PushDirectories(unittest.TestCase):
+    def setUp(self):
+        exists = mock.patch.object(hook.os.path, "isdir", return_value=True)  # `/repo` is made up.
+        exists.start()
+        self.addCleanup(exists.stop)
+
     def test_push_commands_and_their_checkouts(self):
         self.assertEqual(hook.push_directories("git push -u origin b", "/repo"), ["/repo"])
         self.assertEqual(hook.push_directories("cd sub && git push", "/repo"), ["/repo/sub"])
@@ -41,16 +46,16 @@ class PushDirectories(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(hook.push_directories(command, "/repo"), ["/repo"])
 
-    def test_a_cd_in_a_subshell_ends_with_the_subshell(self):
+    def test_a_push_after_or_in_a_subshell_checks_both_directories(self):
         for command in (
             "(cd other && ls); git push",
             "(cd other); git push",
             "x=$(cd other && pwd)\ngit push",
             "(cd other; ls) && git push",
+            "(cd other && git push)",
         ):
             with self.subTest(command=command):
-                self.assertEqual(hook.push_directories(command, "/repo"), ["/repo"])
-        self.assertEqual(hook.push_directories("(cd other && git push)", "/repo"), ["/repo/other"])
+                self.assertEqual(hook.push_directories(command, "/repo"), ["/repo", "/repo/other"])
 
     def test_a_push_after_a_conditional_cd_checks_both_directories(self):
         for command in (
@@ -67,11 +72,25 @@ class PushDirectories(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(sorted(hook.push_directories(command, "/repo")), ["/repo", "/repo/other"])
 
-    def test_a_push_inside_a_branch_follows_the_cd_of_that_branch_only(self):
-        self.assertEqual(hook.push_directories("if true; then cd other && git push; fi", "/repo"), ["/repo/other"])
-        self.assertEqual(hook.push_directories("if true; then cd other; else git push; fi", "/repo"), ["/repo"])
-        self.assertEqual(hook.push_directories("case x in a) cd other;; b) git push;; esac", "/repo"), ["/repo"])
-        self.assertEqual(hook.push_directories("cd other || exit 1; git push", "/repo"), ["/repo/other"])
+    def test_a_push_inside_a_branch_or_after_or_checks_every_visited_directory(self):
+        for command in (
+            "if true; then cd other && git push; fi",
+            "if true; then cd other; else git push; fi",
+            "case x in a) cd other;; b) git push;; esac",
+            "cd other || exit 1; git push",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(hook.push_directories(command, "/repo"), ["/repo", "/repo/other"])
+
+    def test_a_cd_after_or_may_start_from_either_directory(self):
+        self.assertEqual(
+            sorted(hook.push_directories("cd a || cd b; git push", "/repo")), ["/repo", "/repo/a", "/repo/a/b", "/repo/b"]
+        )
+
+    def test_after_a_branch_only_existing_directories_are_followed(self):
+        existing = {"/repo", "/repo/a", "/repo/b"}
+        with mock.patch.object(hook.os.path, "isdir", side_effect=existing.__contains__):
+            self.assertEqual(hook.push_directories("(cd a); (cd b); git push", "/repo"), ["/repo", "/repo/a", "/repo/b"])
 
     def test_non_push_commands_are_ignored(self):
         for command in ("git status", "echo git push", "git log --grep push", "cd sub && git status", "git push origin --delete b"):
@@ -99,6 +118,21 @@ class Check(unittest.TestCase):
     def test_other_cargo_failures_pass(self):
         with mock.patch.object(hook, "run", return_value=result(1, stderr="error: failed to download from the registry")):
             self.assertIsNone(hook.check("/repo"))
+
+    def test_main_checks_a_workspace_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Path(directory, "Cargo.toml").write_text("")
+            Path(directory, "a").mkdir()
+            Path(directory, "b").mkdir()
+
+            def run(checkout, *arguments):
+                return result(stdout=f"{directory}/Cargo.toml\n") if arguments[1] == "locate-project" else result()
+
+            call = {"tool_input": {"command": "(cd a); (cd b); git push"}, "cwd": directory}
+            with mock.patch("sys.stdin", io.StringIO(json.dumps(call))), mock.patch.object(hook, "run", side_effect=run) as ran:
+                hook.main()
+            checked = [each.args[0] for each in ran.call_args_list if each.args[2] == "metadata"]
+            self.assertEqual(checked, [directory])
 
     def test_main_lets_a_push_from_an_expanded_path_through(self):
         with tempfile.TemporaryDirectory() as directory:

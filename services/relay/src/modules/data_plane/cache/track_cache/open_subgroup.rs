@@ -1,6 +1,6 @@
 use std::{
     ops::Range,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use tokio::time::Instant;
@@ -38,12 +38,30 @@ pub(crate) struct OpenSubgroupGuard<'a> {
     publisher_peer: SessionPeer,
     epoch: SubgroupEpoch,
     first_object_id: OnceLock<u64>,
+    /// The stream's header said its first object is the subgroup's first.
+    from_first_object: bool,
+    last_object_id: Mutex<Option<u64>>,
     finished: bool,
 }
 
 impl<'a> OpenSubgroupGuard<'a> {
-    pub(crate) fn insert(&self, object: CachedObject) -> Result<(), TrackMalformed> {
+    pub(crate) fn with_first_object(mut self, from_first_object: bool) -> Self {
+        self.from_first_object = from_first_object;
+        self
+    }
+
+    fn starts_subgroup(&self, object_id: u64) -> bool {
+        self.from_first_object
+            && self
+                .first_object_id
+                .get()
+                .is_none_or(|&first| first == object_id)
+    }
+
+    pub(crate) fn insert(&self, mut object: CachedObject) -> Result<(), TrackMalformed> {
         let object_id = object.object.location.object_id;
+        object.starts_subgroup = self.starts_subgroup(object_id);
+        object.follows = self.last_object_id().replace(object_id);
         if self.first_object_id.set(object_id).is_ok() {
             self.cache
                 .record_stream_start(self.key, self.epoch, object_id);
@@ -55,12 +73,25 @@ impl<'a> OpenSubgroupGuard<'a> {
         self.finished = true;
     }
 
+    fn last_object_id(&self) -> std::sync::MutexGuard<'_, Option<u64>> {
+        self.last_object_id
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn begin_object(
         &self,
         object: moqt::object::Object,
         payload_len: usize,
     ) -> PartialObjectWriter<'a> {
-        let partial = Arc::new(PartialObject::new(object, payload_len));
+        let starts_subgroup = self.starts_subgroup(object.location.object_id);
+        let follows = *self.last_object_id();
+        let partial = Arc::new(PartialObject::new(
+            object,
+            payload_len,
+            starts_subgroup,
+            follows,
+        ));
         let published = self.cache.publish_partial(&partial);
         PartialObjectWriter {
             cache: self.cache,
@@ -114,6 +145,7 @@ impl Drop for OpenSubgroupGuard<'_> {
             self.publisher_peer,
             self.epoch,
             self.first_object_id.get().copied(),
+            *self.last_object_id(),
             self.finished,
         );
     }
@@ -151,8 +183,17 @@ pub(crate) struct GroupRunsToken {
     _token: Arc<()>,
 }
 
-#[cfg(test)]
 impl NextObject {
+    /// See `CachedObject::starts_subgroup`.
+    pub(crate) fn starts_subgroup(&self) -> bool {
+        match self {
+            Self::Object(object) => object.starts_subgroup,
+            Self::Partial(partial) => partial.starts_subgroup,
+            Self::Evicted { .. } | Self::Finished | Self::Aborted => false,
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) fn unwrap(self) -> Arc<CachedObject> {
         match self {
             Self::Object(object) => object,
@@ -167,7 +208,7 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey, publisher_peer: SessionPeer) -
     }
     ledger.number_runs_of(key.group_id());
     if matches!(key, SubgroupKey::Datagram { .. }) {
-        ledger.record_if_reopening_aborted_datagrams(key);
+        ledger.record_reopening_if_aborted(key);
         if !ledger.is_open(key) {
             ledger.open_datagram_run(key);
         }
@@ -190,6 +231,7 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey, publisher_peer: SessionPeer) -
                 epoch: *last_open_epoch,
                 earliest_first_object_id: None,
                 any_finished: false,
+                lost_from: None,
             }
         });
     open.guards += 1;
@@ -270,6 +312,8 @@ impl TrackCache {
             publisher_peer,
             epoch,
             first_object_id: OnceLock::new(),
+            from_first_object: false,
+            last_object_id: Mutex::new(None),
             finished: false,
         }
     }
@@ -329,6 +373,7 @@ impl TrackCache {
         publisher_peer: SessionPeer,
         epoch: SubgroupEpoch,
         first_object_id: Option<u64>,
+        last_object_id: Option<u64>,
         finished: bool,
     ) {
         {
@@ -350,6 +395,13 @@ impl TrackCache {
             open.silent_guards -= usize::from(first_object_id.is_none());
             let is_stream = matches!(key, SubgroupKey::Stream { .. });
             open.any_finished |= finished;
+            if !finished {
+                // A datagram run may have lost any ID.
+                let from = last_object_id
+                    .filter(|_| is_stream)
+                    .map_or(ObjectCursor::At(0), ObjectCursor::after);
+                open.lost_from = Some(open.lost_from.map_or(from, |earlier| earlier.min(from)));
+            }
             if finished
                 && is_stream
                 && let Some(first) = first_object_id
@@ -376,6 +428,8 @@ impl TrackCache {
                 return;
             }
             let completed = finishes_every_stream || !is_stream && open.any_finished;
+            // Without such a stream the head of the run is missing.
+            let lost_from = open.lost_from.unwrap_or(ObjectCursor::At(0));
             live.open_subgroups.remove(&key);
             let stream_group_closed = is_stream && !live.has_open_stream();
             let knowledge_frontier = live.knowledge_frontier;
@@ -390,7 +444,7 @@ impl TrackCache {
                 ledger.finished_subgroups.insert(key);
             }
             if !completed {
-                ledger.aborted_subgroups.insert(key);
+                ledger.aborted_subgroups.insert(key, lost_from);
             }
             let group_complete = stream_group_closed && !ledger.is_group_aborted(group_id);
             // A group closed without a live object says nothing about its objects:
@@ -486,7 +540,9 @@ impl TrackCache {
                 (Some(object), None) => Some(NextObject::Object(object)),
                 (None, None) if run_end.is_some() => Some(NextObject::Aborted),
                 (None, None) if ledger.is_open_for(key, subscriber_peer) => None,
-                (None, None) if ledger.is_open(key) || ledger.aborted_subgroups.contains(&key) => {
+                (None, None)
+                    if ledger.is_open(key) || ledger.aborted_subgroups.contains_key(&key) =>
+                {
                     Some(NextObject::Aborted)
                 }
                 (None, None) => Some(NextObject::Finished),
@@ -499,6 +555,16 @@ impl TrackCache {
     /// forwarding from starting (draft-14 §9.2.1.3), and this one's began.
     pub(crate) fn begun_object(&self, at: moqt::object::Location) -> Option<Arc<CachedObject>> {
         self.read().objects().get(&at).cloned()
+    }
+
+    /// Whether the cache knows of every Object ID from `from` up to `until`
+    /// that it is an object it holds or does not exist (`KnownRanges`).
+    pub(crate) fn positions_decided(&self, group_id: u64, from: u64, until: u64) -> bool {
+        self.read().positions_decided(
+            group_id,
+            ObjectCursor::At(from),
+            LocationCursor::At(location(group_id, until)),
+        )
     }
 
     /// Whether a reader that read an aborted run to its end and missed no
@@ -633,7 +699,7 @@ impl TrackCache {
         end_exclusive: Option<u64>,
     ) -> Result<Option<Arc<CachedObject>>, FetchInterrupted> {
         self.wait_until(|ledger| {
-            if ledger.reopen_count_in_group(group_id) != reopen_count {
+            if ledger.reopen_count_in_group(group_id, end_exclusive) != reopen_count {
                 return Some(Err(FetchInterrupted::Incomplete));
             }
             let range_end = end_exclusive.map_or_else(

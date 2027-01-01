@@ -5,7 +5,8 @@ use std::{
 };
 
 use futures::FutureExt;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::{sync::oneshot, task::AbortHandle};
 use tracing::Span;
 
@@ -28,7 +29,7 @@ use crate::{
             },
             version::Version,
         },
-        test_support::{in_memory_connection, quint_replay, route_steps::RouteStep},
+        test_support::{in_memory_connection, route_steps::RouteStep},
     },
     namespace::NamespaceInterest,
     publish::{OriginalPublisher, PublishOption, Retention},
@@ -49,7 +50,8 @@ fn retention() -> Retention {
     Retention::For(Duration::from_secs(60))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Event {
     Subscribe,
     Publish,
@@ -59,7 +61,8 @@ enum Event {
     Disconnected,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Answer {
     AckSubscribeNamespace,
     RejectTrackDoesNotExist,
@@ -68,7 +71,8 @@ enum Answer {
     NoResponse,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Outcome {
     ConsumedBy(String),
     ServedSubscribe { writer: bool },
@@ -78,13 +82,15 @@ enum Outcome {
     Broke,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Consumed {
     NotConsumed,
     ConsumedAt(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Done {
     event: Event,
     snapshot: Vec<String>,
@@ -93,20 +99,23 @@ struct Done {
     outcome: Outcome,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Last {
     NoEvent,
     Done(Done),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum NextResult {
     NoNextCall,
     NextTrue,
     NextFalse,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Stage {
     Waiting,
     AtHandlers,
@@ -117,7 +126,8 @@ enum Stage {
     Aborted,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Observed {
     handlers: Vec<String>,
     origin_tracks: bool,
@@ -136,14 +146,6 @@ struct Observed {
     consumed_at: Consumed,
     last: Last,
     next_result: NextResult,
-}
-
-struct ModelState {
-    action: String,
-    h: Option<String>,
-    consume: Option<bool>,
-    serves: Option<bool>,
-    observed: Observed,
 }
 
 #[derive(Clone, Copy)]
@@ -229,8 +231,10 @@ impl Drop for Driver {
     }
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Observed;
+
+    async fn new(_index: usize, _steps: &[Step<Observed>]) -> Self {
         let (event_sender, event_receiver) = session_events::channel();
         let (connection, control_receiver, peer) = in_memory_connection(
             Version::Draft14,
@@ -288,6 +292,92 @@ impl Driver {
         driver
     }
 
+    async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
+        match step.action.as_str() {
+            "receive" => {
+                let event = step.state.current.clone();
+                self.receive(event).await;
+            }
+            "callHandler" => {
+                self.call_handler(step.pick("consume"), step.pick("serves"))
+                    .await;
+            }
+            "originStep" => self.origin_step().await,
+            "watchersStep" => self.watchers_step().await,
+            "answerStep" => self.answer_step().await,
+            "abortTask" => self.abort_task().await,
+            "closeSession" => self.close_session().await,
+            "dropSession" => self.drop_session().await,
+            "watchNamespaces" => {
+                let watch = self
+                    .routes
+                    .watchers
+                    .watch(TrackNamespace::from(["announced"]));
+                self.namespace_watches.push(watch);
+            }
+            "watchTrack" => {
+                self.writer = Some(TrackWriter::new(
+                    self.routes.clone(),
+                    track_namespace(),
+                    track_name(),
+                    None,
+                ));
+            }
+            "dropWriter" => drop(self.writer.take()),
+            "nextSubscriber" => {
+                let result = self
+                    .writer
+                    .as_ref()
+                    .expect("a TrackWriter is watched")
+                    .next_subscriber()
+                    .now_or_never()
+                    .expect("next_subscriber is ready when closed or a wake waits");
+                self.next_result = if result {
+                    NextResult::NextTrue
+                } else {
+                    NextResult::NextFalse
+                };
+            }
+            "registerTrack" => {
+                self.routes
+                    .origin
+                    .ensure_track(&track_namespace(), &track_name(), 0, retention())
+                    .await
+                    .unwrap();
+            }
+            "endTrack" => {
+                self.routes
+                    .origin
+                    .end_track(&track_namespace(), &track_name())
+                    .await
+                    .unwrap();
+            }
+            "addHandler" => {
+                let name = step.pick::<String>("h");
+                let handler = Arc::new(TestHandler::new(self.routes.origin.clone()));
+                let id = self.routes.add_handler(handler.clone()).0;
+                self.handlers.insert(id, handler);
+                self.handler_names.insert(id, name.clone());
+                self.name_to_id.insert(name, id);
+            }
+            "removeHandler" => {
+                let name = step.pick::<String>("h");
+                let id = self
+                    .name_to_id
+                    .remove(&name)
+                    .expect("the handler is registered");
+                self.routes.remove_handler(HandlerId(id));
+            }
+            other => panic!("unknown action {other}"),
+        }
+    }
+
+    async fn check(&mut self, model: &Observed) {
+        assert_eq!(self.observed().await, *model, "the code against the model");
+    }
+}
+
+impl Driver {
     fn route_held(&self) -> Option<RouteStep> {
         self.routes
             .route_steps
@@ -691,90 +781,6 @@ impl Driver {
         self.dispatch = None;
     }
 
-    async fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
-            "receive" => {
-                let event = after.observed.current.clone();
-                self.receive(event).await;
-            }
-            "callHandler" => {
-                self.call_handler(
-                    after.consume.expect("callHandler picks consume"),
-                    after.serves.unwrap_or(false),
-                )
-                .await;
-            }
-            "originStep" => self.origin_step().await,
-            "watchersStep" => self.watchers_step().await,
-            "answerStep" => self.answer_step().await,
-            "abortTask" => self.abort_task().await,
-            "closeSession" => self.close_session().await,
-            "dropSession" => self.drop_session().await,
-            "watchNamespaces" => {
-                let watch = self
-                    .routes
-                    .watchers
-                    .watch(TrackNamespace::from(["announced"]));
-                self.namespace_watches.push(watch);
-            }
-            "watchTrack" => {
-                self.writer = Some(TrackWriter::new(
-                    self.routes.clone(),
-                    track_namespace(),
-                    track_name(),
-                    None,
-                ));
-            }
-            "dropWriter" => drop(self.writer.take()),
-            "nextSubscriber" => {
-                let result = self
-                    .writer
-                    .as_ref()
-                    .expect("a TrackWriter is watched")
-                    .next_subscriber()
-                    .now_or_never()
-                    .expect("next_subscriber is ready when closed or a wake waits");
-                self.next_result = if result {
-                    NextResult::NextTrue
-                } else {
-                    NextResult::NextFalse
-                };
-            }
-            "registerTrack" => {
-                self.routes
-                    .origin
-                    .ensure_track(&track_namespace(), &track_name(), 0, retention())
-                    .await
-                    .unwrap();
-            }
-            "endTrack" => {
-                self.routes
-                    .origin
-                    .end_track(&track_namespace(), &track_name())
-                    .await
-                    .unwrap();
-            }
-            "addHandler" => {
-                let name = after.h.clone().expect("addHandler picks h");
-                let handler = Arc::new(TestHandler::new(self.routes.origin.clone()));
-                let id = self.routes.add_handler(handler.clone()).0;
-                self.handlers.insert(id, handler);
-                self.handler_names.insert(id, name.clone());
-                self.name_to_id.insert(name, id);
-            }
-            "removeHandler" => {
-                let name = after.h.clone().expect("removeHandler picks h");
-                let id = self
-                    .name_to_id
-                    .remove(&name)
-                    .expect("the handler is registered");
-                self.routes.remove_handler(HandlerId(id));
-            }
-            "init" => {}
-            other => panic!("unknown action {other}"),
-        }
-    }
-
     fn observed_stage(&self) -> Stage {
         if self.routes.route_finished() {
             return Stage::Finished;
@@ -872,161 +878,9 @@ fn answer_from_failure(failure: RequestFailure) -> Answer {
     }
 }
 
-fn parse_event(value: &Value) -> Event {
-    match value["tag"].as_str().unwrap() {
-        "Subscribe" => Event::Subscribe,
-        "Publish" => Event::Publish,
-        "SubscribeNamespace" => Event::SubscribeNamespace,
-        "NamespaceAnnounce" => Event::NamespaceAnnounce(value["value"].as_bool().unwrap()),
-        "Other" => Event::Other,
-        "Disconnected" => Event::Disconnected,
-        other => panic!("unknown Event {other}"),
-    }
-}
-
-fn parse_strings(value: &Value) -> Vec<String> {
-    value
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| item.as_str().unwrap().to_string())
-        .collect()
-}
-
-fn parse_consumed(value: &Value) -> Consumed {
-    match value["tag"].as_str().unwrap() {
-        "NotConsumed" => Consumed::NotConsumed,
-        "ConsumedAt" => Consumed::ConsumedAt(value["value"].as_str().unwrap().to_string()),
-        other => panic!("unknown Consumed {other}"),
-    }
-}
-
-fn parse_answer(value: &Value) -> Answer {
-    match value["tag"].as_str().unwrap() {
-        "AckSubscribeNamespace" => Answer::AckSubscribeNamespace,
-        "RejectTrackDoesNotExist" => Answer::RejectTrackDoesNotExist,
-        "RejectUninterested" => Answer::RejectUninterested,
-        other => panic!("unknown Answer {other}"),
-    }
-}
-
-fn parse_outcome(value: &Value) -> Outcome {
-    match value["tag"].as_str().unwrap() {
-        "ConsumedBy" => Outcome::ConsumedBy(value["value"].as_str().unwrap().to_string()),
-        "ServedSubscribe" => Outcome::ServedSubscribe {
-            writer: value["value"]["writer"].as_bool().unwrap(),
-        },
-        "WatchNotified" => Outcome::WatchNotified(value["value"].as_bool().unwrap()),
-        "Answered" => Outcome::Answered(parse_answer(&value["value"])),
-        "Ignored" => Outcome::Ignored,
-        "Broke" => Outcome::Broke,
-        other => panic!("unknown Outcome {other}"),
-    }
-}
-
-fn parse_last(value: &Value) -> Last {
-    match value["tag"].as_str().unwrap() {
-        "NoEvent" => Last::NoEvent,
-        "Done" => Last::Done(Done {
-            event: parse_event(&value["value"]["event"]),
-            snapshot: parse_strings(&value["value"]["snapshot"]),
-            called: parse_strings(&value["value"]["called"]),
-            consumed_at: parse_consumed(&value["value"]["consumedAt"]),
-            outcome: parse_outcome(&value["value"]["outcome"]),
-        }),
-        other => panic!("unknown Last {other}"),
-    }
-}
-
-fn parse_stage(value: &Value) -> Stage {
-    match value["tag"].as_str().unwrap() {
-        "Waiting" => Stage::Waiting,
-        "AtHandlers" => Stage::AtHandlers,
-        "AtOrigin" => Stage::AtOrigin,
-        "AtWatchers" => Stage::AtWatchers,
-        "AtAnswer" => Stage::AtAnswer,
-        "Finished" => Stage::Finished,
-        "Aborted" => Stage::Aborted,
-        other => panic!("unknown Stage {other}"),
-    }
-}
-
-fn parse_next(value: &Value) -> NextResult {
-    match value["tag"].as_str().unwrap() {
-        "NoNextCall" => NextResult::NoNextCall,
-        "NextTrue" => NextResult::NextTrue,
-        "NextFalse" => NextResult::NextFalse,
-        other => panic!("unknown NextResult {other}"),
-    }
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let s = quint_replay::var(state, "s");
-    ModelState {
-        action: quint_replay::action(state).to_string(),
-        h: quint_replay::nondet(state, "h").map(|value| value.as_str().unwrap().to_string()),
-        consume: quint_replay::nondet(state, "consume").and_then(|value| value.as_bool()),
-        serves: quint_replay::nondet(state, "serves").and_then(|value| value.as_bool()),
-        observed: Observed {
-            handlers: parse_strings(&s["handlers"]),
-            origin_tracks: s["originTracks"].as_bool().unwrap(),
-            writer: s["writer"].as_bool().unwrap(),
-            subscriber_closed: s["subscriberClosed"].as_bool().unwrap(),
-            wake_pending: s["wakePending"].as_bool().unwrap(),
-            watchers_open: s["watchersOpen"].as_bool().unwrap(),
-            ended_signal: s["endedSignal"].as_bool().unwrap(),
-            session_ended: s["sessionEnded"].as_bool().unwrap(),
-            session_dropped: s["sessionDropped"].as_bool().unwrap(),
-            stage: parse_stage(&s["stage"]),
-            current: parse_event(&s["current"]),
-            snapshot: parse_strings(&s["snapshot"]),
-            remaining: parse_strings(&s["remaining"]),
-            called: parse_strings(&s["called"]),
-            consumed_at: parse_consumed(&s["consumedAt"]),
-            last: parse_last(&s["last"]),
-            next_result: parse_next(&s["nextResult"]),
-        },
-    }
-}
-
-async fn replay(trace: &quint_replay::Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new().await;
-    assert_eq!(
-        driver.observed().await,
-        states[0].observed,
-        "the initial state"
-    );
-    for (index, pair) in states.windows(2).enumerate() {
-        let after = &pair[1];
-        eprintln!(
-            "{} step {}: {} h={:?} consume={:?}",
-            trace.path.display(),
-            index + 1,
-            after.action,
-            after.h,
-            after.consume
-        );
-        driver.step(after).await;
-        let observed = driver.observed().await;
-        assert_eq!(
-            observed,
-            after.observed,
-            "step {} ({})",
-            index + 1,
-            after.action
-        );
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = quint_replay::traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

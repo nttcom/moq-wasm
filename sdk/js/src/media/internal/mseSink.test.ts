@@ -1,65 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { FakeMediaSource, installFakeMediaSource } from '../testing/fakeMediaSource'
 import { MseSink } from './mseSink'
-
-class FakeSourceBuffer {
-  updating = false
-  removed = false
-  private readonly listeners: (() => void)[] = []
-
-  get buffered(): TimeRanges {
-    if (this.removed) {
-      throw new DOMException('This SourceBuffer has been removed from the parent media source.', 'InvalidStateError')
-    }
-    return { length: 0, start: () => 0, end: () => 0 } as TimeRanges
-  }
-
-  addEventListener(_type: 'updateend', listener: () => void): void {
-    this.listeners.push(listener)
-  }
-
-  appendBuffer(): void {
-    this.updating = true
-  }
-
-  remove(): void {
-    this.removed = true
-    if (this.updating) {
-      this.updating = false
-      for (const listener of this.listeners) {
-        listener()
-      }
-    }
-  }
-}
-
-class FakeMediaSource extends EventTarget {
-  static opened: FakeMediaSource | undefined
-  readyState: ReadyState = 'closed'
-  readonly sourceBuffers: FakeSourceBuffer[] = []
-
-  constructor() {
-    super()
-    FakeMediaSource.opened = this
-  }
-
-  addSourceBuffer(): FakeSourceBuffer {
-    const sourceBuffer = new FakeSourceBuffer()
-    this.sourceBuffers.push(sourceBuffer)
-    return sourceBuffer
-  }
-
-  open(): void {
-    this.readyState = 'open'
-    this.dispatchEvent(new Event('sourceopen'))
-  }
-
-  detach(): void {
-    this.readyState = 'closed'
-    for (const sourceBuffer of this.sourceBuffers) {
-      sourceBuffer.remove()
-    }
-  }
-}
 
 function fakeElement(): HTMLVideoElement {
   return {
@@ -75,11 +16,7 @@ function fakeElement(): HTMLVideoElement {
   } as unknown as HTMLVideoElement
 }
 
-test.beforeAll(() => {
-  Object.assign(globalThis, { MediaSource: FakeMediaSource })
-  URL.createObjectURL = () => 'blob:media-source'
-  URL.revokeObjectURL = () => undefined
-})
+test.beforeAll(() => installFakeMediaSource())
 
 test('closing a sink while it appends leaves the aborted append alone', async () => {
   // Arrange: the init segment is still being appended
@@ -93,4 +30,68 @@ test('closing a sink while it appends leaves the aborted append alone', async ()
   // Assert
   expect(close).not.toThrow()
   expect(sink.bufferedEnd()).toBeUndefined()
+})
+
+const VIDEO = { mimeType: 'video/mp4; codecs="avc1.42C01F"', initSegment: new Uint8Array([0]) }
+
+test('a sink asked to start past the end of its stream starts at the end', async () => {
+  // Arrange: as a seek to Number.POSITIVE_INFINITY in a video-only recording does
+  const element = fakeElement()
+  const sink = await MseSink.open(element, { video: VIDEO, startAtSeconds: Number.POSITIVE_INFINITY })
+  FakeMediaSource.opened!.sourceBuffers[0].finishAppend(4)
+
+  // Act
+  sink.finish()
+
+  // Assert: an element refuses a position that is not finite
+  expect(element.currentTime).toBe(4)
+  sink.close()
+})
+
+test('a fragment the buffer refuses does not leave the sink appending', async () => {
+  // Arrange: two fragments wait behind the init segment
+  const sink = await MseSink.open(fakeElement(), { video: VIDEO })
+  const [buffer] = FakeMediaSource.opened!.sourceBuffers
+  sink.appendVideo(new Uint8Array([1]))
+  sink.appendVideo(new Uint8Array([2]))
+  buffer.full = true
+
+  // Act: the first of them is refused once the init segment is in
+  expect(() => buffer.finishAppend(4)).toThrow('The SourceBuffer is full.')
+
+  // Assert
+  expect(sink.appending).toBe(false)
+  sink.close()
+})
+
+test('a sink does not end its stream before the updateend that takes the next fragment', async () => {
+  // Arrange: a fragment waits behind the init segment
+  const sink = await MseSink.open(fakeElement(), { video: VIDEO })
+  const [buffer] = FakeMediaSource.opened!.sourceBuffers
+  sink.appendVideo(new Uint8Array([1]))
+
+  // Act: the init segment is in, and its updateend is still to come
+  buffer.updating = false
+  sink.finish()
+
+  // Assert
+  expect(sink.appending).toBe(true)
+  expect(FakeMediaSource.opened!.readyState).toBe('open')
+  sink.close()
+})
+
+test('a sink whose element failed takes no more fragments', async () => {
+  // Arrange: a fragment the element could not decode
+  const element = fakeElement()
+  const sink = await MseSink.open(element, { video: VIDEO })
+  const [buffer] = FakeMediaSource.opened!.sourceBuffers
+  buffer.finishAppend(4)
+  Object.assign(element, { error: { code: 3 } })
+
+  // Act: a browser throws on this append
+  sink.appendVideo(new Uint8Array([1]))
+
+  // Assert
+  expect(buffer.updating).toBe(false)
+  sink.close()
 })

@@ -101,19 +101,22 @@ mod tests {
         auth::verified_token::VerifiedToken,
         domain::{
             request_key::UpstreamRequestKey, session_id::SessionId, session_peer::SessionPeer,
+            track_key::TrackKey,
         },
         namespace_registry::namespace_state::NamespaceSubscription,
         session::{
             handler::publish_namespace::PublishNamespaceHandler,
-            moqt_session_event::MoqtSessionEvent, session_repository::NewSession,
+            moqt_session_event::MoqtSessionEvent, session_queues::MAX_WAITING,
+            session_repository::NewSession,
         },
         test_support::{
             directory_fixtures::{client_subscription, namespaces_and_tracks},
             mock_session::{
                 FetchAnswer, MockFetchHandler, MockPublishHandler, MockPublishNamespaceHandler,
-                MockSubscribeHandler, RecordedControlMessages, SentPublish,
-                add_recorded_relay_session, mock_new_session, recorded_session_answering_fetch,
-                recorded_session_answering_subscribe, recorded_session_delaying_publish_namespace,
+                MockSubscribeHandler, MockSubscribeNamespaceHandler, RecordedControlMessages,
+                SentPublish, add_recorded_relay_session, mock_new_session,
+                recorded_session_answering_fetch, recorded_session_answering_subscribe,
+                recorded_session_delaying_publish_namespace,
                 recorded_session_holding_publish_namespace, wait_until,
             },
             running_session_workers::RunningSessionWorkers,
@@ -745,6 +748,109 @@ mod tests {
             .await
             .expect("the track should be offered once the namespace is announced");
         assert_eq!(subscriber.publish_namespaces(), ["ns/a"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prefix_over_more_namespaces_than_a_session_queue_holds_is_announced_in_full() {
+        // Arrange
+        let workers = RunningSessionWorkers::start();
+        let count = MAX_WAITING + 100;
+        for index in 0..count {
+            workers.namespaces.state().publish(
+                UpstreamRequestKey::new(SessionId::new(1), index as u64),
+                SessionPeer::Client,
+                &ns(&format!("ns/{index}")),
+            );
+        }
+        let subscriber = workers.register_session(SessionId::new(2)).await;
+
+        // Act
+        subscriber.send_event(MoqtSessionEvent::SubscribeNamespace(Box::new(
+            MockSubscribeNamespaceHandler::new("ns"),
+        )));
+        let settled = wait_until(|| {
+            !subscriber.closes().is_empty() || subscriber.publish_namespaces().len() == count
+        })
+        .await;
+
+        // Assert
+        assert!(subscriber.closes().is_empty(), "{:?}", subscriber.closes());
+        settled.expect("every namespace should be announced");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_late_namespace_subscriber_hears_of_every_namespace_before_their_tracks() {
+        // Arrange: tracks of two namespaces are published before the subscriber joins
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.register_session(SessionId::new(1)).await;
+        for track_namespace in ["ns/a", "ns/b"] {
+            publisher.send_event(publish_namespace(track_namespace));
+            publisher.send_event(publish(track_namespace, "track"));
+        }
+        wait_until(|| {
+            let directory = &workers.local_pub_sub_directory;
+            directory.published_tracks_under(&ns("ns")).len() == 2
+        })
+        .await
+        .expect("both tracks should be published");
+        let unwritten = Arc::new(tokio::sync::Semaphore::new(0));
+        let (session, subscriber) = recorded_session_delaying_publish_namespace(unwritten.clone());
+        workers.repo.lock().await.add(NewSession {
+            session_id: SessionId::new(2),
+            session,
+            session_span: tracing::Span::none(),
+            peer: SessionPeer::Client,
+            verified_token: VerifiedToken::full_access(),
+        });
+
+        // Act: only the first PUBLISH_NAMESPACE is written
+        subscriber.send_event(MoqtSessionEvent::SubscribeNamespace(Box::new(
+            MockSubscribeNamespaceHandler::new("ns"),
+        )));
+        unwritten.add_permits(1);
+
+        // Assert: no track is offered before the second one is written
+        let offered = || !subscriber.publishes().is_empty();
+        assert!(wait_until(offered).await.is_err());
+        unwritten.add_permits(1);
+        wait_for_publishes(&subscriber, 2)
+            .await
+            .expect("both tracks should be offered once their namespaces are announced");
+        assert_eq!(subscriber.publish_namespaces(), ["ns/a", "ns/b"]);
+    }
+
+    #[tokio::test]
+    async fn a_departed_publishers_largest_object_is_forgotten_beside_a_namespace_publisher() {
+        // Arrange: session 1 publishes the track, session 2 only its namespace
+        let workers = RunningSessionWorkers::start();
+        let publisher = workers.register_session(SessionId::new(1)).await;
+        workers.register_publisher(SessionId::new(2), "ns").await;
+        publisher.send_event(publish("ns", "track"));
+        wait_until(|| {
+            let directory = &workers.local_pub_sub_directory;
+            directory.published_tracks_under(&ns("ns")).len() == 1
+        })
+        .await
+        .expect("the track should be published");
+        let cache = workers
+            .cache_store
+            .get_or_create(&TrackKey::new(ns("ns"), "track"));
+        cache.note_largest(moqt::object::Location {
+            group_id: 10,
+            object_id: 0,
+        });
+
+        // Act
+        publisher.send_event(MoqtSessionEvent::Disconnected());
+        workers
+            .session_leaves(SessionId::new(1))
+            .await
+            .expect("the publisher should leave");
+
+        // Assert: the namespace's publisher may start the track over at lower Locations
+        wait_until(|| cache.largest_known().is_none())
+            .await
+            .expect("the departed publisher's Largest Object should be forgotten");
     }
 
     #[tokio::test]

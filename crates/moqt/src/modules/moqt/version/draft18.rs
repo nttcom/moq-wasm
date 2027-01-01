@@ -7,6 +7,7 @@ mod namespace_subscriptions;
 pub(crate) mod objects;
 pub(crate) mod parameters;
 mod publish_blocked;
+mod request_id_set;
 pub(crate) mod request_streams;
 mod request_updates;
 pub(crate) mod sent_requests;
@@ -22,6 +23,7 @@ use std::{
 };
 
 use bytes::BytesMut;
+use request_id_set::RequestIdSet;
 use tokio::sync::watch;
 
 use crate::{
@@ -140,8 +142,9 @@ struct RequestStream {
     /// the incoming entry goes without one (refused or cancelled).
     answer_written: watch::Sender<bool>,
     /// The peer's PUBLISH_DONE arrived before the PUBLISH was answered: the
-    /// answer ends this side's half.
-    publish_done_received: bool,
+    /// answer ends this side's half, after the REQUEST_OK still owed to this
+    /// many REQUEST_UPDATEs.
+    publish_done_received: Option<usize>,
 }
 
 impl RequestStream {
@@ -161,12 +164,23 @@ impl RequestStream {
             blocked_tracks: HashSet::new(),
             announced: Arc::default(),
             answer_written: watch::channel(false).0,
-            publish_done_received: false,
+            publish_done_received: None,
         }
     }
 }
 
 impl RequestStream {
+    /// Ends this side's half of a PUBLISH the peer is done with. An update on
+    /// a PUBLISH stream is accepted as it is, so only its REQUEST_OK is left to
+    /// write (§10.9).
+    async fn end_done_publish(&self, updates_due: usize) -> Result<(), TransportSendError> {
+        for _ in 0..updates_due {
+            let answer = messages::encode_request_update_ok(None).map_err(encode_error)?;
+            self.sender.send(&answer).await?;
+        }
+        self.sender.close().await
+    }
+
     /// Before the last message of a request this side ends: the reader reads
     /// no more. Dropping the guard, once the last message is written, stops the peer's
     /// half, so the reader does not outlive the request.
@@ -190,12 +204,14 @@ enum RequestEnd {
     PeerWithdrawal,
 }
 
-#[derive(Default)]
 struct Requests {
     outgoing: HashMap<WireRequestId, RequestStream>,
     incoming: HashMap<WireRequestId, RequestStream>,
-    peer_request_ids: HashSet<WireRequestId>,
-    delivered: HashSet<WireRequestId>,
+    peer_request_ids: RequestIdSet,
+    /// The peer's Request IDs a Joining FETCH has no reason to wait for: a
+    /// request delivered, or refused or withdrawn before delivery, and a
+    /// REQUEST_UPDATE.
+    settled: RequestIdSet,
     advertised: HashMap<TrackNamespace, WireRequestId>,
     withdrawn: HashSet<WireRequestId>,
     subscriptions: TrackSubscriptions,
@@ -211,7 +227,7 @@ pub(crate) struct ControlChannel {
     synthetic_request_id: AtomicU64,
     peer_parity: u64,
     requests: std::sync::Mutex<Requests>,
-    request_delivered: tokio::sync::Notify,
+    request_settled: tokio::sync::Notify,
     pub(super) peer_reads_trace_context: bool,
     namespace_writes: tokio::sync::Mutex<()>,
     binding: std::sync::OnceLock<Binding>,
@@ -249,6 +265,20 @@ fn encode_error(source: anyhow::Error) -> TransportSendError {
     TransportSendError::Unencodable { source }
 }
 
+impl Requests {
+    fn new(peer_first_request_id: u64) -> Self {
+        Self {
+            outgoing: HashMap::new(),
+            incoming: HashMap::new(),
+            peer_request_ids: RequestIdSet::new(peer_first_request_id),
+            settled: RequestIdSet::new(peer_first_request_id),
+            advertised: HashMap::new(),
+            withdrawn: HashSet::new(),
+            subscriptions: TrackSubscriptions::default(),
+        }
+    }
+}
+
 impl ControlChannel {
     fn new(control: StreamSender, first_request_id: u64, peer_reads_trace_context: bool) -> Self {
         Self {
@@ -258,8 +288,8 @@ impl ControlChannel {
             written_request_id_end: AtomicU64::new(first_request_id),
             synthetic_request_id: AtomicU64::new(u64::MAX - 1 + first_request_id),
             peer_parity: 1 - first_request_id,
-            requests: std::sync::Mutex::new(Requests::default()),
-            request_delivered: tokio::sync::Notify::new(),
+            requests: std::sync::Mutex::new(Requests::new(1 - first_request_id)),
+            request_settled: tokio::sync::Notify::new(),
             namespace_writes: tokio::sync::Mutex::new(()),
             binding: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -320,11 +350,7 @@ impl ControlChannel {
     }
 
     fn next_peer_request_id(&self) -> u64 {
-        self.requests()
-            .peer_request_ids
-            .iter()
-            .max()
-            .map_or(self.peer_parity, |largest| largest.get() + 2)
+        self.requests().peer_request_ids.past_largest()
     }
 
     fn deliver_request(
@@ -340,12 +366,12 @@ impl ControlChannel {
         requests.incoming.insert(request_id, stream);
         emit();
         drop(requests);
-        self.mark_delivered(request_id);
+        self.mark_settled(request_id);
     }
 
-    fn mark_delivered(&self, request_id: WireRequestId) {
-        self.requests().delivered.insert(request_id);
-        self.request_delivered.notify_waiters();
+    fn mark_settled(&self, request_id: WireRequestId) {
+        self.requests().settled.insert(request_id.get());
+        self.request_settled.notify_waiters();
     }
 
     /// Waits for the request a Joining FETCH names to be delivered first,
@@ -361,23 +387,22 @@ impl ControlChannel {
         if joining_request_id.get() % 2 != self.peer_parity || joining_request_id >= request_id {
             return;
         }
-        let delivered = async {
+        let settled = async {
             loop {
-                let notified = self.request_delivered.notified();
+                let notified = self.request_settled.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if self.requests().delivered.contains(&joining_request_id) {
+                if self.requests().settled.contains(joining_request_id.get()) {
                     return;
                 }
                 notified.await;
             }
         };
-        let _ = executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, delivered).await;
+        let _ = executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, settled).await;
     }
 
     fn accept_peer_request_id(&self, request_id: WireRequestId) -> bool {
-        request_id.get() % 2 == self.peer_parity
-            && self.requests().peer_request_ids.insert(request_id)
+        self.requests().peer_request_ids.insert(request_id.get())
     }
 
     fn synthetic_request_id(&self) -> WireRequestId {
@@ -637,18 +662,18 @@ impl ControlChannel {
             self.requests()
                 .incoming
                 .get_mut(&request_id)
-                .is_some_and(|open| {
+                .and_then(|open| {
                     if sent.is_ok() {
                         open.answer_written.send_replace(true);
                     }
                     open.publish_done_received
                 });
         // Its reader is gone, so the request ends here even if the write failed.
-        if publish_done_received
+        if let Some(updates_due) = publish_done_received
             && let Some(ended) = self.take_incoming(request_id, RequestEnd::Closed)
         {
             sent?;
-            return ended.sender.close().await;
+            return ended.end_done_publish(updates_due).await;
         }
         sent
     }
@@ -967,15 +992,17 @@ mod tests {
                 answer_at_withdrawal::{
                     for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
                 },
-                capture_telemetry, capture_warnings,
+                assert_unsubscribe_namespace_reports_its_withdrawals, capture_telemetry,
+                capture_warnings,
                 connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
                 data_receiver, datagram_object,
                 deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
                 holding_close::{CloseGate, in_memory_draft18_sessions_holding_accepted_close},
                 in_memory_draft18_sessions, in_memory_draft18_sessions_wrapping, location,
                 mandatory_track_properties, next_datagram, next_event, next_subgroup,
-                notify_datagram, published_track_between, read_fetch_objects, sent_update, settle,
-                spawn_connected_draft18_sessions,
+                notify_datagram, published_track_between, read_fetch_objects,
+                scripted_peer::{publish_done, request_go_away, request_update},
+                sent_update, settle, spawn_connected_draft18_sessions,
                 spawn_connected_draft18_sessions_following_go_away, subscribe_namespace_accepted,
                 subscribe_requested, subscribed_track_reader, subscription,
                 unread_events_at_the_limit, use_up_bidi_streams, wait_for_control_delivery, within,
@@ -1537,8 +1564,7 @@ mod tests {
             spawn_connected_draft18_sessions("draft18-publish-done-final", "moqt").await;
         let subscription = subscribed(&client, &server, SubscribeOption::default()).await;
         let stream = incoming_stream(&server, subscription.request_id());
-        let publish_done =
-            messages::encode_publish_done(PublishDoneCode::TrackEnded, 0, "done").unwrap();
+        let publish_done = publish_done();
 
         // Act
         stream.sender.send(&publish_done).await.unwrap();
@@ -1831,7 +1857,7 @@ mod tests {
         let SessionEvent::Publish(handler) = next_event(server).await else {
             panic!("expected PUBLISH");
         };
-        let done = messages::encode_publish_done(PublishDoneCode::TrackEnded, 0, "done").unwrap();
+        let done = publish_done();
         sender.send(&done).await.unwrap();
         sender.close().await.unwrap();
         let event = next_event(server).await;
@@ -1935,6 +1961,42 @@ mod tests {
         // Assert: nothing is left for a retired connection to report as ended
         let served = client.publisher().session.connection().take_served();
         assert!(served.is_empty(), "{served:?}");
+    }
+
+    #[tokio::test]
+    async fn an_update_pending_behind_an_early_publish_done_is_answered() {
+        // Arrange: PUBLISH, REQUEST_UPDATE and PUBLISH_DONE all reach the
+        // server before it answers the PUBLISH
+        let (client, server) = in_memory_draft18_sessions().await;
+        let (sender, mut receiver) = raw_publish(&client, 1, &[]).await;
+        let SessionEvent::Publish(handler) = next_event(&server).await else {
+            panic!("expected PUBLISH");
+        };
+        sender.send(&request_update(2, &[])).await.unwrap();
+        sender.send(&publish_done()).await.unwrap();
+        sender.close().await.unwrap();
+        let event = next_event(&server).await;
+        assert!(matches!(event, SessionEvent::PublishDone(_)), "{event:?}");
+
+        // Act
+        handler
+            .ok(128, FilterType::LargestObject, true)
+            .await
+            .unwrap();
+        let publish_answer = within(receiver.receive()).await.unwrap();
+        let update_answer = within(receiver.receive()).await.unwrap();
+        let end = within(receiver.receive()).await.unwrap();
+
+        // Assert: §5.1 the PUBLISH's answer, §10.9 the update's, then the stream ends
+        assert!(
+            matches!(publish_answer, Some(messages::Message::RequestOk(_))),
+            "{publish_answer:?}"
+        );
+        assert!(
+            matches!(update_answer, Some(messages::Message::RequestOk(_))),
+            "{update_answer:?}"
+        );
+        assert!(end.is_none(), "{end:?}");
     }
 
     #[tokio::test]
@@ -3522,52 +3584,12 @@ mod tests {
 
     #[tokio::test]
     async fn unsubscribe_namespace_reports_exactly_the_announcements_whose_done_it_raises() {
-        // Arrange: live/late may reach the client before or after it unsubscribes
+        // Arrange
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-unsubscribe-namespace-ended", "moqt").await;
-        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
-            .await;
-        let publisher = server.publisher();
-        publisher
-            .publish_namespace(TrackNamespace::from(["live", "room"]))
-            .await
-            .unwrap();
-        let SessionEvent::PublishNamespace(room) = next_event(&client).await else {
-            panic!("expected PUBLISH_NAMESPACE");
-        };
-        publisher
-            .publish_namespace(TrackNamespace::from(["live", "late"]))
-            .await
-            .unwrap();
 
-        // Act
-        let ended = client
-            .subscriber()
-            .unsubscribe_namespace(TrackNamespace::from(["live"]))
-            .await
-            .unwrap();
-        let mut announced = vec![room.request_id()];
-        let mut withdrawn = Vec::new();
-        while let Ok(event) =
-            tokio::time::timeout(std::time::Duration::from_millis(500), next_event(&client)).await
-        {
-            match event {
-                SessionEvent::PublishNamespace(handler) => announced.push(handler.request_id()),
-                SessionEvent::PublishNamespaceDone(done) => {
-                    withdrawn.push(done.request_id.unwrap())
-                }
-                event => panic!("unexpected event {event:?}"),
-            }
-        }
-
-        // Assert: every namespace announced is withdrawn once, under a reported Request ID
-        let sorted = |mut ids: Vec<u64>| {
-            ids.sort_unstable();
-            ids
-        };
-        assert!(ended.contains(&room.request_id()));
-        assert_eq!(sorted(ended.clone()), sorted(announced));
-        assert_eq!(sorted(ended), sorted(withdrawn));
+        // Act / Assert
+        assert_unsubscribe_namespace_reports_its_withdrawals(&client, &server).await;
     }
 
     #[tokio::test]
@@ -4601,11 +4623,7 @@ mod tests {
             .get(&WireRequestId::new(subscription.request_id()))
             .cloned()
             .unwrap();
-        let go_away = messages::encode_go_away(&messages::GoAwayMessage {
-            new_session_uri: String::new(),
-            request_id: None,
-        })
-        .unwrap();
+        let go_away = request_go_away("");
 
         // Act
         stream.sender.send(&go_away).await.unwrap();
@@ -4617,14 +4635,6 @@ mod tests {
         };
         assert_eq!(done.request_id(), subscription.request_id());
         assert_eq!(done.status_code(), PublishDoneCode::GoingAway);
-    }
-
-    fn request_go_away(new_session_uri: &str) -> BytesMut {
-        messages::encode_go_away(&messages::GoAwayMessage {
-            new_session_uri: new_session_uri.to_string(),
-            request_id: None,
-        })
-        .unwrap()
     }
 
     #[tokio::test]
@@ -5126,7 +5136,7 @@ mod tests {
     #[tokio::test]
     async fn a_publish_with_a_mandatory_track_property_is_refused() {
         // Arrange
-        let (client, _server) =
+        let (client, server) =
             spawn_connected_draft18_sessions("draft18-mandatory-publish", "moqt").await;
 
         // Act
@@ -5146,6 +5156,10 @@ mod tests {
             panic!("expected REQUEST_ERROR, got {response:?}");
         };
         assert_eq!(error.code, RequestErrorCode::UnsupportedExtension);
+        // The client's first Request ID: a Joining FETCH naming it must not wait
+        let connection = server.context().connection();
+        let channel = ControlChannel::of(&connection);
+        assert!(channel.requests().settled.contains(0));
     }
 
     #[tokio::test]
@@ -5263,11 +5277,7 @@ mod tests {
             })
             .cloned()
             .unwrap();
-        let go_away = messages::encode_go_away(&messages::GoAwayMessage {
-            new_session_uri: String::new(),
-            request_id: None,
-        })
-        .unwrap();
+        let go_away = request_go_away("");
 
         // Act
         stream.sender.send(&go_away).await.unwrap();
@@ -5319,16 +5329,6 @@ mod tests {
             .get(&WireRequestId::new(request_id))
             .cloned()
             .unwrap()
-    }
-
-    pub(super) fn request_update(
-        request_id: u64,
-        parameters: &[parameters::Parameter],
-    ) -> BytesMut {
-        let mut payload = BytesMut::new();
-        codec::put_vi64(&mut payload, request_id);
-        parameters::put_parameters(&mut payload, parameters).unwrap();
-        messages::frame(messages::REQUEST_UPDATE, &payload).unwrap()
     }
 
     fn raw_request_ok(
@@ -5576,12 +5576,21 @@ mod tests {
         client: &crate::Session,
         server: &crate::Session,
     ) -> (StreamSender, MessageReceiver, SubscribeHandler) {
+        let (sender, receiver, _) = send_raw_subscribe(client).await;
+        let SessionEvent::Subscribe(handler) = next_event(server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        (sender, receiver, handler)
+    }
+
+    async fn send_raw_subscribe(client: &crate::Session) -> (StreamSender, MessageReceiver, u64) {
         let connection = client.publisher().session.connection();
         let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
         let sender = StreamSender::new(send_stream);
         let receiver = MessageReceiver::new(receive_stream, MessageDecoder);
+        let request_id = connection.control.take_request_id().await.get();
         let subscribe = messages::encode_subscribe(&Subscribe {
-            request_id: connection.control.take_request_id().await.get(),
+            request_id,
             track_namespace: TrackNamespace::from(["ns"]),
             track_name: TrackName::from("track"),
             subscriber_priority: 128,
@@ -5596,10 +5605,29 @@ mod tests {
         })
         .unwrap();
         sender.send(&subscribe).await.unwrap();
-        let SessionEvent::Subscribe(handler) = next_event(server).await else {
-            panic!("expected SUBSCRIBE");
-        };
-        (sender, receiver, handler)
+        (sender, receiver, request_id)
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_withdrawn_while_it_waits_is_settled() {
+        // Arrange: a second SUBSCRIBE of a track waits for the first to end
+        let (client, server) = in_memory_draft18_sessions().await;
+        let _first = raw_subscription(&client, &server).await;
+        let (sender, _receiver, request_id) = send_raw_subscribe(&client).await;
+
+        // Act: the subscriber ends it, and a later Joining FETCH names it
+        sender.close().await.unwrap();
+        let connection = server.context().connection();
+        let channel = ControlChannel::of(&connection);
+        channel
+            .wait_joining_request(
+                WireRequestId::new(request_id + 2),
+                WireRequestId::new(request_id),
+            )
+            .await;
+
+        // Assert
+        assert!(channel.requests().settled.contains(request_id));
     }
 
     async fn raw_subscription(

@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use moqt::namespace::NamespaceInterest;
-use quint_replay::{Trace, replay_every_trace};
+use quint_replay::{Step, replay_all};
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},
 };
 
-use self::model::{Cleanup, Phase, Side, State, Step};
+use self::model::{Cleanup, Phase, Side, State};
 use super::*;
 use crate::modules::{
     control_plane::{
@@ -102,8 +102,11 @@ struct Driver {
     clients: BTreeMap<String, Client>,
 }
 
-impl Driver {
-    async fn new(initial: &State) -> Self {
+impl quint_replay::Driver for Driver {
+    type State = State;
+
+    async fn new(_index: usize, steps: &[Step<State>]) -> Self {
+        let initial = &steps[0].state;
         let (repository, session_added_receiver) = session_repository();
         let route_registry = Arc::new(InMemoryRouteRegistry::default());
         let ctx = RelayContext::for_test_on(
@@ -124,6 +127,46 @@ impl Driver {
         driver
     }
 
+    async fn step(&mut self, _before: &State, step: &Step<State>) {
+        let name: String = step.pick("c");
+        match step.action.as_str() {
+            "publishNamespace" => self.request(&name, Request::PublishNamespace).await,
+            "publishNamespaceDone" => self.request(&name, Request::PublishNamespaceDone).await,
+            "subscribeNamespace" => self.request(&name, Request::SubscribeNamespace).await,
+            "unsubscribeNamespace" => self.request(&name, Request::UnsubscribeNamespace).await,
+            "reconcilePublisher" | "reconcileSubscriber" => {
+                self.reconcile(self.clients[&name].request_task(), step.pick("registered"))
+                    .await;
+            }
+            "rollBackPublisher" | "rollBackSubscriber" => {
+                self.release(self.clients[&name].request_task()).await;
+            }
+            "disconnect" => self.disconnect(&name).await,
+            "cleanupPrefix" => {
+                self.clean_up(&name, &subscriber_route(), step.pick("registered"))
+                    .await;
+                self.clients.get_mut(&name).unwrap().cleanup_phase = Cleanup::Namespace;
+            }
+            "cleanupNamespace" => {
+                self.clean_up(&name, &publisher_route(), step.pick("registered"))
+                    .await;
+                self.reconnect(&name).await;
+            }
+            other => panic!("unknown action {other}"),
+        }
+        self.pass_withdrawals().await;
+        self.end_answered_requests().await;
+    }
+
+    async fn check(&mut self, model: &State) {
+        let relay = self.observe(model);
+        assert_eq!(relay.publishers, model.publishers, "the namespace's side");
+        assert_eq!(relay.subscribers, model.subscribers, "the prefix's side");
+        assert_eq!(relay, *model);
+    }
+}
+
+impl Driver {
     async fn connect(&mut self, name: &str) {
         let session_id = SessionId::new(self.next_session_id);
         self.next_session_id += 1;
@@ -143,37 +186,6 @@ impl Driver {
             cleanup_phase: Cleanup::None,
         };
         self.clients.insert(name.to_owned(), client);
-    }
-
-    async fn step(&mut self, step: &Step) {
-        let name = step.client();
-        match step.action.as_str() {
-            "publishNamespace" => self.request(&name, Request::PublishNamespace).await,
-            "publishNamespaceDone" => self.request(&name, Request::PublishNamespaceDone).await,
-            "subscribeNamespace" => self.request(&name, Request::SubscribeNamespace).await,
-            "unsubscribeNamespace" => self.request(&name, Request::UnsubscribeNamespace).await,
-            "reconcilePublisher" | "reconcileSubscriber" => {
-                self.reconcile(self.clients[&name].request_task(), step.registered())
-                    .await;
-            }
-            "rollBackPublisher" | "rollBackSubscriber" => {
-                self.release(self.clients[&name].request_task()).await;
-            }
-            "disconnect" => self.disconnect(&name).await,
-            "cleanupPrefix" => {
-                self.clean_up(&name, &subscriber_route(), step.registered())
-                    .await;
-                self.clients.get_mut(&name).unwrap().cleanup_phase = Cleanup::Namespace;
-            }
-            "cleanupNamespace" => {
-                self.clean_up(&name, &publisher_route(), step.registered())
-                    .await;
-                self.reconnect(&name).await;
-            }
-            other => panic!("unknown action {other}"),
-        }
-        self.pass_withdrawals().await;
-        self.end_answered_requests().await;
     }
 
     async fn release(&self, task: task::Id) {
@@ -414,13 +426,6 @@ impl Driver {
             cleanup_reconciles_prefix,
         }
     }
-
-    fn check(&self, model: &State) {
-        let relay = self.observe(model);
-        assert_eq!(relay.publishers, model.publishers, "the namespace's side");
-        assert_eq!(relay.subscribers, model.subscribers, "the prefix's side");
-        assert_eq!(relay, *model);
-    }
 }
 
 impl Client {
@@ -472,26 +477,9 @@ impl Client {
     }
 }
 
-async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
-    let steps: Vec<Step> = trace.states.iter().map(Step::new).collect();
-    let mut driver = Driver::new(&steps[0].state).await;
-    driver.check(&steps[0].state);
-    for (index, step) in steps.iter().enumerate().skip(1) {
-        eprintln!(
-            "{} step {index}: {}{}",
-            trace.path.display(),
-            step.action,
-            step.picked()
-        );
-        driver.step(step).await;
-        driver.check(&step.state);
-        *replayed.entry(step.action.clone()).or_default() += 1;
-    }
-}
-
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(replay);
+    replay_all::<Driver>();
 }

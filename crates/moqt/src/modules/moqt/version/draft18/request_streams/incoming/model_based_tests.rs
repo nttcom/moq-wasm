@@ -12,7 +12,6 @@
 
 mod model;
 mod peer;
-mod transport;
 
 use std::{
     collections::BTreeMap,
@@ -22,14 +21,12 @@ use std::{
 
 use bytes::BytesMut;
 use futures::FutureExt;
+use quint_replay::{Driver, Step, assert_eq};
 use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
-use self::{
-    model::{
-        EXT_OPP, EXT_SAME, K_FETCH, K_PUB, K_PUB_NS, K_SUB, K_SUB_NS, K_SUB_TRACKS, K_TS, Model,
-        Msg, Phase, Response, Role, SendEnd, Violation,
-    },
-    transport::{End, Probe, RecordingTransport, unconnected_send_stream},
+use self::model::{
+    EXT_OPP, EXT_SAME, K_FETCH, K_PUB, K_PUB_NS, K_SUB, K_SUB_NS, K_SUB_TRACKS, K_TS, Model, Msg,
+    Phase, Response, Role, SendEnd, Violation,
 };
 use super::DUPLICATE_SUBSCRIPTION_WAIT;
 use crate::{
@@ -59,7 +56,8 @@ use crate::{
         },
         test_support::{
             in_memory_draft18_sessions, next_event,
-            quint_replay::{self, Driver, Step, assert_eq},
+            recording_transport::{End, Probe, RecordingTransport, unconnected_send_stream},
+            scripted_peer::{publish_done, request_update},
             settle, within,
         },
         transport::transport_connection::BoxedReceiveStream,
@@ -387,15 +385,9 @@ impl Replay {
             usize::from(model.entry_present),
             "incoming entries"
         );
-        let peer_ids: Vec<u64> = {
-            let mut ids: Vec<u64> = requests
-                .peer_request_ids
-                .iter()
-                .map(|id| id.get())
-                .collect();
-            ids.sort_unstable();
-            ids
-        };
+        let peer_ids: Vec<u64> = (0..requests.peer_request_ids.past_largest())
+            .filter(|&id| requests.peer_request_ids.contains(id))
+            .collect();
         assert_eq!(
             peer_ids,
             model.peer_ids.iter().copied().collect::<Vec<_>>(),
@@ -403,7 +395,8 @@ impl Replay {
         );
         if let Some(entry) = entry {
             assert_eq!(
-                entry.publish_done_received, model.publish_done_deferred,
+                entry.publish_done_received.is_some(),
+                model.publish_done_deferred,
                 "PUBLISH_DONE waits for the answer"
             );
             self.answer_written
@@ -456,7 +449,9 @@ impl Replay {
     }
 
     fn check_stream(&mut self, model: &Model) {
-        if model.entry_accepted && model.task_runs() {
+        // A PUBLISH_DONE before the answer ends the task, and the OK's writer
+        // sends the update answers.
+        if model.entry_accepted && (model.task_runs() || model.publish_done_deferred) {
             self.auto_answers = model.updates_received;
         }
         let messages = if model.duplicate_refused {
@@ -552,7 +547,7 @@ impl Replay {
 impl Driver for Replay {
     type State = Model;
 
-    async fn new(_init: &Model) -> Self {
+    async fn new(_index: usize, _steps: &[Step<Model>]) -> Self {
         let probe = Arc::new(Probe::default());
         let recorded = probe.clone();
         let (client, server) = within(in_memory_sessions_wrapping(
@@ -621,7 +616,7 @@ impl Driver for Replay {
                 let Some(Msg::MUpdate(request_id)) = model.prefetched.last() else {
                     panic!("no prefetched update");
                 };
-                self.send(peer::request_update(*request_id)).await;
+                self.send(request_update(*request_id, &[])).await;
             }
             "waitPrefetchGoAway" => {
                 let Some(Msg::MGoAway(with_uri)) = model.prefetched.last() else {
@@ -650,14 +645,14 @@ impl Driver for Replay {
                 self.drain_events();
             }
             "peerUpdate" => {
-                self.send(peer::request_update(step.pick("id"))).await;
+                self.send(request_update(step.pick("id"), &[])).await;
             }
             "peerGoAway" => self.send(peer::go_away(step.pick("uri"))).await,
             "peerFin" => self.end_peer_half(true).await,
             "peerReset" => self.end_peer_half(false).await,
             "peerUnexpected" if other_form => self.send(peer::undecodable()).await,
             "peerUnexpected" => self.send(peer::unexpected(model.kind)).await,
-            "peerPublishDone" => self.send(peer::publish_done()).await,
+            "peerPublishDone" => self.send(publish_done()).await,
             "peerStop" => self.peer_receiver.stop(cancelled()),
             "appOk" => self.app_ok(model.kind).await,
             // The held write completes in `finish_ok_write`; the update was
@@ -682,7 +677,7 @@ impl Driver for Replay {
         self.finish_ok_write(action, model).await;
     }
 
-    fn check(&mut self, model: &Model) {
+    async fn check(&mut self, model: &Model) {
         self.drain_events();
         self.check_session(model);
         self.check_registry(model);
@@ -711,7 +706,7 @@ async fn updates_sent_during_the_role_wait_are_handed_on_in_order() {
     let (send_stream, _receive_stream) = transport.transport.open_bi().await.unwrap();
     let sender = StreamSender::new(send_stream);
     let (subscribe, _) = peer::request(K_SUB, 0, false);
-    for message in [subscribe, peer::request_update(2), peer::request_update(4)] {
+    for message in [subscribe, request_update(2, &[]), request_update(4, &[])] {
         within(sender.send(&message)).await.unwrap();
     }
     settle().await;

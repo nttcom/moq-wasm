@@ -1,15 +1,15 @@
 use bytes::Bytes;
 use futures::FutureExt;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 
 use super::NEW_GROUP_WAIT;
 use crate::{
     RequestErrorCode, Session, SessionEvent, Subscription, TrackEvent, TrackReader,
     fetch::{FetchDataSender, FetchHandler},
     modules::test_support::{
-        NEW_GROUP_AFTER, in_memory_draft18_sessions, largest, location, next_event,
-        quint_replay::{Trace, action, int, nondet, traces, uint, var},
-        settle, start_subscribe_group_start,
+        NEW_GROUP_AFTER, in_memory_draft18_sessions, largest, location, next_event, settle,
+        start_subscribe_group_start,
         track_reader_steps::{TrackReaderStep, TrackReaderSteps},
     },
     object::{
@@ -25,7 +25,8 @@ const SNAPSHOT_GROUP: u64 = 3;
 const FRESH_GROUP: u64 = SNAPSHOT_GROUP + 1;
 const PUBLISHER_PRIORITY: u8 = 128;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Phase {
     Wait,
     Live,
@@ -34,7 +35,8 @@ enum Phase {
     Done,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "i64")]
 enum Event {
     Old,
     OldEnd,
@@ -46,9 +48,11 @@ enum Event {
     Malformed,
 }
 
-impl Event {
-    fn of_model(value: i64) -> Self {
-        match value {
+impl TryFrom<i64> for Event {
+    type Error = String;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        Ok(match value {
             1 => Self::Old,
             2 => Self::OldEnd,
             3 => Self::OldReset,
@@ -57,10 +61,12 @@ impl Event {
             6 => Self::FreshReset,
             7 => Self::Eof,
             8 => Self::Malformed,
-            other => panic!("unknown event {other}"),
-        }
+            other => return Err(format!("unknown event {other}")),
+        })
     }
+}
 
+impl Event {
     fn of_code(event: &TrackEvent) -> Self {
         let old = event.group_id() <= SNAPSHOT_GROUP;
         match (event, old) {
@@ -81,19 +87,13 @@ impl Event {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 struct Observed {
     phase: Phase,
     held: Vec<Event>,
     output: Vec<Event>,
     /// The deadlines that fired: the joining FETCHes the peer got.
     timers: u64,
-}
-
-struct ModelState {
-    action: String,
-    event: Option<i64>,
-    observed: Observed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,8 +119,17 @@ struct Driver {
     closed: bool,
 }
 
-impl Driver {
-    async fn new(fetch_end: FetchEnd) -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Observed;
+
+    async fn new(index: usize, _steps: &[Step<Observed>]) -> Self {
+        // Every other trace ends its joining FETCH with a failure.
+        let fetch_end = if index.is_multiple_of(2) {
+            FetchEnd::Complete
+        } else {
+            FetchEnd::Fail
+        };
+        eprintln!("the joining FETCH of this trace ends {fetch_end:?}");
         let (client, server) = in_memory_draft18_sessions().await;
         client.context().track_reader_steps.hold();
         let (reader, served) = start_subscribe_group_start(
@@ -154,21 +163,17 @@ impl Driver {
         driver
     }
 
-    fn steps(&self) -> &TrackReaderSteps {
-        &self.client.context().track_reader_steps
-    }
-
-    async fn act(&mut self, state: &ModelState) {
-        match state.action.as_str() {
-            "live" => self.live(Event::of_model(state.event.unwrap())).await,
+    async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
+        match step.action.as_str() {
+            "live" => self.live(step.pick("e")).await,
             "timeout" => tokio::time::sleep(NEW_GROUP_WAIT).await,
-            "fetch" => match state.event.unwrap() {
+            "fetch" => match step.pick::<i64>("e") {
                 0 => self.end_fetch().await,
                 1 => self.send_fetched().await,
-                other => panic!("a draft-18 FETCH carries no {:?}", Event::of_model(other)),
+                other => panic!("a draft-18 FETCH carries no event {other}"),
             },
             "replay" => self.steps().release_replay(),
-            "finish" => match Event::of_model(state.event.unwrap()) {
+            "finish" => match step.pick("e") {
                 Event::Eof => self.end_track().await,
                 Event::Malformed => self.send_malformed_datagram().await,
                 other => panic!("finish with {other:?}"),
@@ -176,6 +181,17 @@ impl Driver {
             "ended" => {}
             other => panic!("unknown action {other}"),
         }
+        self.settle().await;
+    }
+
+    async fn check(&mut self, model: &Observed) {
+        assert_eq!(self.observed(), *model, "the code against the model");
+    }
+}
+
+impl Driver {
+    fn steps(&self) -> &TrackReaderSteps {
+        &self.client.context().track_reader_steps
     }
 
     async fn open_subgroup(&mut self, group_id: u64) -> (u64, SubgroupObjectSender) {
@@ -193,6 +209,7 @@ impl Driver {
                 subgroup_id,
                 publisher_priority: PUBLISHER_PRIORITY,
                 ends_group: false,
+                first_object: false,
             })
             .await
             .unwrap();
@@ -367,14 +384,6 @@ impl Driver {
             timers: self.fetches,
         }
     }
-
-    fn check(&self, model: &ModelState) {
-        assert_eq!(
-            self.observed(),
-            model.observed,
-            "the code against the model"
-        );
-    }
 }
 
 fn object(
@@ -398,67 +407,9 @@ fn object(
     }
 }
 
-fn events(value: &Value) -> Vec<Event> {
-    value
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|event| Event::of_model(int(event)))
-        .collect()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let phase = match var(state, "phase").as_str().unwrap() {
-        "wait" => Phase::Wait,
-        "live" => Phase::Live,
-        "fetch" => Phase::Fetch,
-        "drain" => Phase::Drain,
-        "done" => Phase::Done,
-        other => panic!("unknown phase {other}"),
-    };
-    ModelState {
-        action: action(state).to_string(),
-        event: nondet(state, "e").map(int),
-        observed: Observed {
-            phase,
-            held: events(var(state, "held")),
-            output: events(var(state, "output")),
-            timers: uint(var(state, "timers")),
-        },
-    }
-}
-
-async fn replay(trace: &Trace, fetch_end: FetchEnd) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new(fetch_end).await;
-    driver.check(&states[0]);
-    for (index, state) in states.iter().enumerate().skip(1) {
-        eprintln!(
-            "{} ({fetch_end:?}) step {index}: {} {:?} {:?}",
-            trace.path.display(),
-            state.action,
-            state.event,
-            state.observed
-        );
-        driver.act(state).await;
-        driver.settle().await;
-        driver.check(state);
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for (index, trace) in traces.iter().enumerate() {
-        let fetch_end = if index % 2 == 0 {
-            FetchEnd::Complete
-        } else {
-            FetchEnd::Fail
-        };
-        replay(trace, fetch_end).await;
-    }
+    replay_all::<Driver>();
 }

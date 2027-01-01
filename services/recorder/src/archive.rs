@@ -1085,6 +1085,7 @@ mod tests {
             subgroup_id: 7,
             publisher_priority: 11,
             ends_group: true,
+            first_object: false,
         };
         let object = Object {
             location: Location {

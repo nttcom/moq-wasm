@@ -541,6 +541,7 @@ impl InMemoryLocalPubSubDirectory {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn has_track(&self, track_key: &TrackKey) -> bool {
         self.upstream_tracks.contains_key(track_key)
     }
@@ -650,8 +651,11 @@ impl InMemoryLocalPubSubDirectory {
         }
     }
 
+    /// Returns whether that ended a track that had lost its producers, whose
+    /// cache is then told that the publisher left.
     pub(crate) fn pending_producer_ended(
         &self,
+        cache_store: &TrackCacheStore,
         entry: &TrackEntry,
         failure: Option<CreationFailure>,
         attempt: AttemptId,
@@ -659,17 +663,31 @@ impl InMemoryLocalPubSubDirectory {
         let Some(track) = self.occupied_track(entry) else {
             return false;
         };
-        self.end_pending_producer(track, failure, attempt)
+        let ended = self.end_pending_producer(track, failure, attempt);
+        self.publisher_left_if(ended, cache_store, &entry.track_key);
+        ended
     }
 
-    /// The attempt's SUBSCRIBE is unanswered for `PATIENCE`. Returns whether
-    /// that ended the track.
-    pub(crate) fn attempt_overdue(&self, entry: &TrackEntry, attempt: AttemptId) -> bool {
+    /// The attempt's SUBSCRIBE is unanswered for `PATIENCE`.
+    pub(crate) fn attempt_overdue(
+        &self,
+        cache_store: &TrackCacheStore,
+        entry: &TrackEntry,
+        attempt: AttemptId,
+    ) {
         let Some(mut track) = self.occupied_track(entry) else {
-            return false;
+            return;
         };
         let decision = track.get_mut().attempt_overdue(attempt, self.can_look_up());
-        self.apply(track, decision)
+        let ended = self.apply(track, decision);
+        self.publisher_left_if(ended, cache_store, &entry.track_key);
+    }
+
+    /// Call with the track's lock released: `publisher_left` takes it.
+    fn publisher_left_if(&self, ended: bool, cache_store: &TrackCacheStore, track_key: &TrackKey) {
+        if ended {
+            self.publisher_left(cache_store, track_key);
+        }
     }
 
     fn end_pending_producer(
@@ -744,16 +762,18 @@ impl InMemoryLocalPubSubDirectory {
 
     pub(crate) fn publish_handled(
         &self,
+        cache_store: &TrackCacheStore,
         publisher_session_id: SessionId,
         track_key: &TrackKey,
-    ) -> bool {
-        let Entry::Occupied(mut track) = self.upstream_tracks.entry(track_key.clone()) else {
-            return false;
+    ) {
+        let ended = match self.upstream_tracks.entry(track_key.clone()) {
+            Entry::Occupied(mut track) => {
+                let attempt = track.get_mut().publish_handled(publisher_session_id);
+                attempt.is_some_and(|attempt| self.end_pending_producer(track, None, attempt))
+            }
+            Entry::Vacant(_) => false,
         };
-        let Some(attempt) = track.get_mut().publish_handled(publisher_session_id) else {
-            return false;
-        };
-        self.end_pending_producer(track, None, attempt)
+        self.publisher_left_if(ended, cache_store, track_key);
     }
 
     pub(crate) fn admit_new_group_request(
@@ -1283,8 +1303,8 @@ impl InMemoryLocalPubSubDirectory {
     }
 
     /// Split horizon: ends the relay consumers of a track that no client
-    /// producer feeds and no attempt that is not overdue can. Client consumers
-    /// stay.
+    /// producer feeds and no attempt that is not overdue can bring one. Client
+    /// consumers stay.
     fn end_relay_consumers(&self, track: &mut Track, track_key: &TrackKey) {
         if track.serves_relay_consumers() {
             return;
@@ -2003,7 +2023,7 @@ mod tests {
             SECOND_PUBLISHER_SESSION,
             producer(SubscriptionInitiator::Subscriber),
         );
-        let ended = table.pending_producer_ended(&entry, None, attempt);
+        let ended = table.pending_producer_ended(&TrackCacheStore::new(), &entry, None, attempt);
 
         // Assert: the subscriber goes on with the publisher that answered
         assert!(taken);
@@ -2083,8 +2103,12 @@ mod tests {
         };
 
         // Act
-        let ended =
-            table.pending_producer_ended(&entry, Some(creation_failure("refused")), attempt);
+        let ended = table.pending_producer_ended(
+            &TrackCacheStore::new(),
+            &entry,
+            Some(creation_failure("refused")),
+            attempt,
+        );
 
         // Assert: its subscriber hears the publisher's end and the waiting SUBSCRIBE is refused
         assert!(kept);
@@ -2362,8 +2386,12 @@ mod tests {
         assert_eq!(relay_consumer.try_recv(), Err(TryRecvError::Empty));
 
         // Act: the pending producer fails
-        let ended =
-            table.pending_producer_ended(&entry, Some(creation_failure("refused")), attempt);
+        let ended = table.pending_producer_ended(
+            &TrackCacheStore::new(),
+            &entry,
+            Some(creation_failure("refused")),
+            attempt,
+        );
 
         // Assert: the relay consumer ends, the client consumer keeps running and the relay producer stays
         assert!(!ended);
@@ -2401,7 +2429,7 @@ mod tests {
                 ..active_upstream(SubscriptionInitiator::Publisher)
             }),
         );
-        let ended = table.pending_producer_ended(&entry, None, attempt);
+        let ended = table.pending_producer_ended(&TrackCacheStore::new(), &entry, None, attempt);
 
         // Assert: the relay consumer stays because a client producer feeds the track
         assert!(joined);
@@ -2719,7 +2747,12 @@ mod tests {
         start_attempt(&table, reservation.entry(), Attempt::EXACT_CLIENT);
 
         // Act
-        table.pending_producer_ended(reservation.entry(), Some(creation_failure("none")), lookup);
+        table.pending_producer_ended(
+            &TrackCacheStore::new(),
+            reservation.entry(),
+            Some(creation_failure("none")),
+            lookup,
+        );
 
         // Assert
         assert_eq!(*creation.borrow(), CreationState::Creating);
@@ -2737,12 +2770,22 @@ mod tests {
         };
         let [first, last] =
             [(); 2].map(|()| start_attempt(&table, reservation.entry(), Attempt::EXACT_CLIENT));
-        table.pending_producer_ended(reservation.entry(), None, lookup);
+        table.pending_producer_ended(&TrackCacheStore::new(), reservation.entry(), None, lookup);
 
         // Act
-        table.pending_producer_ended(reservation.entry(), Some(creation_failure("first")), first);
+        table.pending_producer_ended(
+            &TrackCacheStore::new(),
+            reservation.entry(),
+            Some(creation_failure("first")),
+            first,
+        );
         let kept_after_first = table.upstream_tracks.contains_key(&track_key());
-        table.pending_producer_ended(reservation.entry(), Some(creation_failure("last")), last);
+        table.pending_producer_ended(
+            &TrackCacheStore::new(),
+            reservation.entry(),
+            Some(creation_failure("last")),
+            last,
+        );
 
         // Assert
         assert!(kept_after_first);
@@ -2771,6 +2814,7 @@ mod tests {
             producer(SubscriptionInitiator::Publisher),
         );
         table.pending_producer_ended(
+            &TrackCacheStore::new(),
             reservation.entry(),
             Some(creation_failure("refused")),
             attempt,
@@ -3064,14 +3108,19 @@ mod tests {
         let entry = reservation.entry().clone();
         let [first, second] =
             [(); 2].map(|()| start_attempt(&table, &entry, Attempt::EXACT_CLIENT));
-        table.pending_producer_ended(&entry, None, lookup);
-        table.pending_producer_ended(&entry, Some(creation_failure("refused long ago")), first);
+        table.pending_producer_ended(&TrackCacheStore::new(), &entry, None, lookup);
+        table.pending_producer_ended(
+            &TrackCacheStore::new(),
+            &entry,
+            Some(creation_failure("refused long ago")),
+            first,
+        );
         assert!(table.add_upstream_subscription_to_track(
             &entry,
             PUBLISHER_SESSION,
             producer(SubscriptionInitiator::Subscriber),
         ));
-        table.pending_producer_ended(&entry, None, second);
+        table.pending_producer_ended(&TrackCacheStore::new(), &entry, None, second);
         let third = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
         table.remove_session(PUBLISHER_SESSION);
         let TrackLookup::Creating(creation, _second) =
@@ -3081,7 +3130,7 @@ mod tests {
         };
 
         // Act
-        table.pending_producer_ended(&entry, None, third);
+        table.pending_producer_ended(&TrackCacheStore::new(), &entry, None, third);
 
         // Assert
         assert_eq!(
@@ -3104,14 +3153,22 @@ mod tests {
         let first = table
             .take_by_publish(&entry, SECOND_PUBLISHER_SESSION)
             .unwrap();
-        table.publish_handled(SECOND_PUBLISHER_SESSION, &track_key);
+        table.publish_handled(
+            &TrackCacheStore::new(),
+            SECOND_PUBLISHER_SESSION,
+            &track_key,
+        );
         let exact = start_attempt(&table, &entry, Attempt::EXACT_CLIENT);
         table.begin_upstream_subscribe(&entry, SECOND_PUBLISHER_SESSION, exact);
         table.take_by_publish(&entry, SECOND_PUBLISHER_SESSION);
 
         // Act
         let first_timed_out = table.give_up_publish_wait(&entry, SECOND_PUBLISHER_SESSION, first);
-        table.publish_handled(SECOND_PUBLISHER_SESSION, &track_key);
+        table.publish_handled(
+            &TrackCacheStore::new(),
+            SECOND_PUBLISHER_SESSION,
+            &track_key,
+        );
         table.remove_session(PUBLISHER_SESSION);
 
         // Assert

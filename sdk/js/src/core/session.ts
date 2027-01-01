@@ -1,6 +1,6 @@
 import type * as Moqt from '../../pkg/moqt'
 import { loadMoqt } from './init'
-import { RequestError } from './requestError'
+import { request } from './requestError'
 import { bindLogToken, sdkLog } from './log'
 import type { KeyRing } from '../media/keyRing'
 import type { CatalogDecryptionError } from '../media/player/broadcastCatalog'
@@ -523,7 +523,7 @@ export class MoqSubscription implements AsyncIterable<ReceivedObject> {
   }
 
   /// Delivers the groups before `groupId`, after which the publisher ends the
-  /// subscription.
+  /// subscription. Group 0 has no group before it, so 0 unsubscribes at once.
   async endBeforeGroup(groupId: bigint): Promise<void> {
     await this.call(() => this.inner.endBeforeGroup(groupId))
   }
@@ -707,19 +707,4 @@ function location(location: Moqt.MoqLocation): MoqLocation {
   const copy = { groupId: location.groupId, objectId: location.objectId }
   location.free()
   return copy
-}
-
-/// @internal
-export async function request<T>(messageType: string, send: () => Promise<T>): Promise<T> {
-  try {
-    return await send()
-  } catch (error) {
-    if (error instanceof Error && typeof (error as { code?: unknown }).code === 'bigint') {
-      throw new RequestError(messageType, {
-        errorCode: (error as Error & { code: bigint }).code,
-        reasonPhrase: error.message
-      })
-    }
-    throw error
-  }
 }

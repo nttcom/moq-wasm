@@ -8,7 +8,8 @@ use std::{
 use async_trait::async_trait;
 use bytes::BytesMut;
 use futures::FutureExt;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::{
     sync::{mpsc, oneshot, oneshot::error::TryRecvError},
     task::JoinHandle,
@@ -38,11 +39,7 @@ use crate::{
                 self, CONTROL_MESSAGE_RESPONSE_TIMEOUT, UpdateAnswer, update_answer::UpdateOutcome,
             },
         },
-        test_support::{
-            in_memory_draft18_sessions, next_event,
-            quint_replay::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
-            raw_draft18_subscribe, settle,
-        },
+        test_support::{in_memory_draft18_sessions, next_event, raw_draft18_subscribe, settle},
         transport::{
             transport_connection::BoxedReceiveStream,
             transport_send_stream::{TransportSendError, TransportSendStream},
@@ -66,45 +63,62 @@ const ARRIVAL_GAPS: [Duration; N_IN as usize] = [
     Duration::from_millis(100),
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum OutUpdate {
+    #[serde(rename = "OIdle")]
     Idle,
+    #[serde(rename = "OQueued")]
     Queued,
+    #[serde(rename = "OPartial")]
     Partial,
+    #[serde(rename = "OWaiting")]
     Waiting,
+    #[serde(rename = "OFailed")]
     Failed,
+    #[serde(rename = "OCancelled")]
     Cancelled,
+    #[serde(rename = "OTimedOut")]
     TimedOut,
+    #[serde(rename = "OGot")]
     Got(u64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Slot {
+    #[serde(rename = "SNotArrived")]
     NotArrived,
+    #[serde(rename = "SWaiting")]
     Waiting,
+    #[serde(rename = "SAnswered")]
     Answered,
+    #[serde(rename = "SDropped")]
     Dropped,
+    #[serde(rename = "STimedOut")]
     TimedOut,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Told {
+    #[serde(rename = "TNothing")]
     Nothing,
+    #[serde(rename = "TDelivered")]
     Delivered,
+    #[serde(rename = "TTimedOut")]
     TimedOut,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 struct Answer {
     update: u64,
     ok: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelState {
-    action: String,
-    k: Option<u64>,
-    j: Option<u64>,
     out: BTreeMap<u64, OutUpdate>,
     waiters: Vec<u64>,
     peer_unanswered: Vec<u64>,
@@ -114,16 +128,6 @@ struct ModelState {
     told: BTreeMap<u64, Told>,
     pending_answers: Vec<u64>,
     written: Vec<Answer>,
-}
-
-impl ModelState {
-    fn k(&self) -> u64 {
-        self.k.expect("an outbound update action picks k")
-    }
-
-    fn j(&self) -> u64 {
-        self.j.expect("an inbound update action picks j")
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -320,8 +324,10 @@ struct Outbound {
     delivered: usize,
 }
 
-impl Outbound {
-    async fn new() -> Self {
+impl quint_replay::Driver for Outbound {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         let (client, server) = in_memory_draft18_sessions().await;
         let server_connection = server.context().connection();
         let publish_request_id = server_connection.control.take_request_id().await;
@@ -377,84 +383,21 @@ impl Outbound {
         }
     }
 
-    async fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
-            "outStart" => self.start(after.k()).await,
+    async fn step(&mut self, _before: &ModelState, step: &Step<ModelState>) {
+        match step.action.as_str() {
+            "outStart" => self.start(step.pick("k")).await,
             "outWriteSome" => self.write(WriteStep::Some).await,
             "outWriteDone" => self.write(WriteStep::Done).await,
             "outWriteFail" => self.write(WriteStep::Fail).await,
-            "outCancel" => self.cancel(after.k()).await,
-            "outTimeout" => self.time_out(after.k()),
+            "outCancel" => self.cancel(step.pick("k")).await,
+            "outTimeout" => self.time_out(step.pick("k")),
             "peerAnswer" => self.answered += 1,
             "outReceiveAnswer" => self.deliver_answer().await,
             inbound => assert!(inbound.starts_with("in"), "unknown action {inbound}"),
         }
     }
 
-    async fn start(&mut self, k: u64) {
-        let connection = self.connection.clone();
-        let subscription_request_id = self.publish_request_id;
-        let (request_id_sender, request_id_receiver) = oneshot::channel();
-        let caller = tokio::spawn(async move {
-            let reservation = connection
-                .control
-                .reserve_request_id()
-                .await
-                .expect("draft-18 reserves without the peer");
-            let request_id = reservation.request_id();
-            let _ = request_id_sender.send(request_id);
-            connection
-                .control
-                .send_subscribe_update(
-                    reservation,
-                    request_update(request_id.get(), subscription_request_id),
-                )
-                .await
-        });
-        settle().await;
-        let request_id = request_id_receiver
-            .await
-            .expect("the update holds its Request ID");
-        self.update_of.insert(request_id.get(), k);
-        self.callers.insert(k, Caller::Sending(caller));
-    }
-
-    async fn write(&mut self, step: WriteStep) {
-        self.step_sender.send(step).unwrap();
-        settle().await;
-    }
-
-    async fn cancel(&mut self, k: u64) {
-        let Some(Caller::Sending(caller)) = self.callers.get(&k) else {
-            panic!("update {k} is not sending");
-        };
-        caller.abort();
-        settle().await;
-        self.callers.get_mut(&k).unwrap().advance();
-        self.write(WriteStep::Done).await;
-    }
-
-    fn time_out(&mut self, k: u64) {
-        let Some(Caller::Waiting(answer)) =
-            self.callers.insert(k, Caller::Ended(OutUpdate::TimedOut))
-        else {
-            panic!("update {k} is not waiting for its answer");
-        };
-        drop(answer);
-    }
-
-    async fn deliver_answer(&mut self) {
-        let (request_ids, _) = self.wire.received();
-        let update = self.update_of[&request_ids[self.delivered]];
-        let answer =
-            messages::encode_request_error(RequestErrorCode::InternalError, &update.to_string())
-                .unwrap();
-        self.peer_sender.send(&answer).await.unwrap();
-        self.delivered += 1;
-        settle().await;
-    }
-
-    fn check(&mut self, model: &ModelState) {
+    async fn check(&mut self, model: &ModelState) {
         for caller in self.callers.values_mut() {
             caller.advance();
         }
@@ -503,6 +446,72 @@ impl Outbound {
     }
 }
 
+impl Outbound {
+    async fn start(&mut self, k: u64) {
+        let connection = self.connection.clone();
+        let subscription_request_id = self.publish_request_id;
+        let (request_id_sender, request_id_receiver) = oneshot::channel();
+        let caller = tokio::spawn(async move {
+            let reservation = connection
+                .control
+                .reserve_request_id()
+                .await
+                .expect("draft-18 reserves without the peer");
+            let request_id = reservation.request_id();
+            let _ = request_id_sender.send(request_id);
+            connection
+                .control
+                .send_subscribe_update(
+                    reservation,
+                    request_update(request_id.get(), subscription_request_id),
+                    false,
+                )
+                .await
+        });
+        settle().await;
+        let request_id = request_id_receiver
+            .await
+            .expect("the update holds its Request ID");
+        self.update_of.insert(request_id.get(), k);
+        self.callers.insert(k, Caller::Sending(caller));
+    }
+
+    async fn write(&mut self, step: WriteStep) {
+        self.step_sender.send(step).unwrap();
+        settle().await;
+    }
+
+    async fn cancel(&mut self, k: u64) {
+        let Some(Caller::Sending(caller)) = self.callers.get(&k) else {
+            panic!("update {k} is not sending");
+        };
+        caller.abort();
+        settle().await;
+        self.callers.get_mut(&k).unwrap().advance();
+        self.write(WriteStep::Done).await;
+    }
+
+    fn time_out(&mut self, k: u64) {
+        let Some(Caller::Waiting(answer)) =
+            self.callers.insert(k, Caller::Ended(OutUpdate::TimedOut))
+        else {
+            panic!("update {k} is not waiting for its answer");
+        };
+        drop(answer);
+    }
+
+    async fn deliver_answer(&mut self) {
+        let (request_ids, _) = self.wire.received();
+        let update = self.update_of[&request_ids[self.delivered]];
+        let answer =
+            messages::encode_request_error(RequestErrorCode::InternalError, &update.to_string())
+                .unwrap();
+        self.peer_sender.send(&answer).await.unwrap();
+        self.delivered += 1;
+        settle().await;
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum WireAnswer {
     Ok { largest_group: Option<u64> },
@@ -523,8 +532,10 @@ struct Inbound {
     told: BTreeMap<u64, Told>,
 }
 
-impl Inbound {
-    async fn new() -> Self {
+impl quint_replay::Driver for Inbound {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         let (client, server) = in_memory_draft18_sessions().await;
         let (peer_sender, peer_receiver) = raw_draft18_subscribe(
             &server,
@@ -555,13 +566,16 @@ impl Inbound {
         }
     }
 
-    async fn step(&mut self, before: &ModelState, after: &ModelState) {
-        match after.action.as_str() {
-            "inArrive" => self.arrive(after.j()).await,
-            "inAppAnswer" => self.answer(after.j(), before.slots[&after.j()]),
-            "inAppDrop" => drop(self.handlers.insert(after.j(), None)),
+    async fn step(&mut self, before: &ModelState, step: &Step<ModelState>) {
+        match step.action.as_str() {
+            "inArrive" => self.arrive(step.pick("j")).await,
+            "inAppAnswer" => {
+                let j = step.pick("j");
+                self.answer(j, before.slots[&j]);
+            }
+            "inAppDrop" => drop(self.handlers.insert(step.pick("j"), None)),
             "inTimeout" => {
-                let deadline = self.arrivals[&after.j()] + CONTROL_MESSAGE_RESPONSE_TIMEOUT;
+                let deadline = self.arrivals[&step.pick("j")] + CONTROL_MESSAGE_RESPONSE_TIMEOUT;
                 tokio::time::sleep_until(deadline).await;
             }
             "inWrite" => {}
@@ -576,12 +590,29 @@ impl Inbound {
         settle().await;
     }
 
+    async fn check(&mut self, model: &ModelState) {
+        let slots: BTreeMap<u64, Slot> = (1..=N_IN).map(|j| (j, self.slot(j))).collect();
+        assert_eq!(slots, model.slots, "the answer slots");
+        let told: BTreeMap<u64, Told> = (1..=N_IN)
+            .map(|j| (j, self.told.get(&j).copied().unwrap_or(Told::Nothing)))
+            .collect();
+        assert_eq!(told, model.told, "what the application was told");
+        assert_eq!(
+            self.answers_read(),
+            expected_answers(model),
+            "the answers the peer read"
+        );
+    }
+}
+
+impl Inbound {
     async fn arrive(&mut self, j: u64) {
         tokio::time::sleep(ARRIVAL_GAPS[usize::try_from(j - 1).unwrap()]).await;
         let request_id = self.server_connection.control.take_request_id().await;
         let update = messages::encode_request_update(
             request_id.get(),
             &request_update(request_id.get(), self.subscribe.request_id()),
+            false,
         )
         .unwrap();
         self.peer_sender.send(&update).await.unwrap();
@@ -650,20 +681,6 @@ impl Inbound {
             })
             .collect()
     }
-
-    fn check(&self, model: &ModelState) {
-        let slots: BTreeMap<u64, Slot> = (1..=N_IN).map(|j| (j, self.slot(j))).collect();
-        assert_eq!(slots, model.slots, "the answer slots");
-        let told: BTreeMap<u64, Told> = (1..=N_IN)
-            .map(|j| (j, self.told.get(&j).copied().unwrap_or(Told::Nothing)))
-            .collect();
-        assert_eq!(told, model.told, "what the application was told");
-        assert_eq!(
-            self.answers_read(),
-            expected_answers(model),
-            "the answers the peer read"
-        );
-    }
 }
 
 async fn read_all(mut receiver: MessageReceiver, read: Arc<Mutex<Vec<Message>>>) {
@@ -701,105 +718,10 @@ fn expected_answers(model: &ModelState) -> Vec<WireAnswer> {
         .collect()
 }
 
-fn out_state(value: &Value) -> OutUpdate {
-    match tag(value) {
-        "OIdle" => OutUpdate::Idle,
-        "OQueued" => OutUpdate::Queued,
-        "OPartial" => OutUpdate::Partial,
-        "OWaiting" => OutUpdate::Waiting,
-        "OFailed" => OutUpdate::Failed,
-        "OCancelled" => OutUpdate::Cancelled,
-        "OTimedOut" => OutUpdate::TimedOut,
-        "OGot" => OutUpdate::Got(uint(&value["value"])),
-        other => panic!("{other} does not occur with PUSH_BEFORE_WRITE"),
-    }
-}
-
-fn slot_state(value: &Value) -> Slot {
-    match tag(value) {
-        "SNotArrived" => Slot::NotArrived,
-        "SWaiting" => Slot::Waiting,
-        "SAnswered" => Slot::Answered,
-        "SDropped" => Slot::Dropped,
-        "STimedOut" => Slot::TimedOut,
-        other => panic!("unknown InSlot {other}"),
-    }
-}
-
-fn told_state(value: &Value) -> Told {
-    match tag(value) {
-        "TNothing" => Told::Nothing,
-        "TDelivered" => Told::Delivered,
-        "TTimedOut" => Told::TimedOut,
-        other => panic!("unknown Told {other}"),
-    }
-}
-
-fn list(value: &Value) -> Vec<u64> {
-    value.as_array().unwrap().iter().map(uint).collect()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let s = var(state, "s");
-    ModelState {
-        action: action(state).to_owned(),
-        k: nondet(state, "k").map(uint),
-        j: nondet(state, "j").map(uint),
-        out: map(&s["out"])
-            .map(|(k, out)| (uint(k), out_state(out)))
-            .collect(),
-        waiters: list(&s["waiters"]),
-        peer_unanswered: list(&s["peerUnanswered"]),
-        answers_in_flight: list(&s["answersInFlight"]),
-        torn: boolean(&s["torn"]),
-        slots: map(&s["slots"])
-            .map(|(j, slot)| (uint(j), slot_state(slot)))
-            .collect(),
-        told: map(&s["told"])
-            .map(|(j, told)| (uint(j), told_state(told)))
-            .collect(),
-        pending_answers: list(&s["pendingAnswers"]),
-        written: s["written"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|answer| Answer {
-                update: uint(&answer["update"]),
-                ok: boolean(&answer["ok"]),
-            })
-            .collect(),
-    }
-}
-
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let path = trace.path.display();
-    let mut outbound = Outbound::new().await;
-    outbound.check(&states[0]);
-    for (step, after) in states.iter().enumerate().skip(1) {
-        eprintln!("{path} outbound step {step}: {}", after.action);
-        outbound.step(after).await;
-        outbound.check(after);
-    }
-    drop(outbound);
-    let mut inbound = Inbound::new().await;
-    inbound.check(&states[0]);
-    for (step, pair) in states.windows(2).enumerate() {
-        let (before, after) = (&pair[0], &pair[1]);
-        eprintln!("{path} inbound step {}: {}", step + 1, after.action);
-        inbound.step(before, after).await;
-        inbound.check(after);
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Outbound>();
+    replay_all::<Inbound>();
 }

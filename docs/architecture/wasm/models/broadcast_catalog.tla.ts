@@ -1,5 +1,7 @@
 // BroadcastCatalog: `start` and `close` while SUBSCRIBEs are answered, refused, or held.
 // Handwritten, because the class is async: one action is one stretch between two `await`s.
+// The unanswered SUBSCRIBE is kept per session and namespace, so a replacement `BroadcastCatalog`
+// behaves as `close` then `start`.
 // models: sdk/js/src/media/player/broadcastCatalog.ts
 
 // `queued` awaits the answer to the SUBSCRIBE before it, `sent` the relay's answer, `waiting` the

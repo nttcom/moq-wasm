@@ -236,7 +236,9 @@ fn open_subgroup<'a>(
         group_id: start.group_id,
         subgroup_id: start.subgroup_id,
     };
-    cache.open_stream_subgroup(key, publisher_peer)
+    cache
+        .open_stream_subgroup(key, publisher_peer)
+        .map(|guard| guard.with_first_object(start.first_object))
 }
 
 #[cfg(test)]

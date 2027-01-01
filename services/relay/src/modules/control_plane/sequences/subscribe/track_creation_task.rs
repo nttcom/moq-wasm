@@ -33,15 +33,12 @@ impl Drop for Creation<'_> {
             );
             CreationFailure::lookup_failed()
         });
-        if self
-            .ctx
-            .directory
-            .pending_producer_ended(self.entry, failure, self.attempt)
-        {
-            self.ctx
-                .directory
-                .publisher_left(&self.ctx.cache_store, &self.entry.track_key);
-        }
+        self.ctx.directory.pending_producer_ended(
+            &self.ctx.cache_store,
+            self.entry,
+            failure,
+            self.attempt,
+        );
     }
 }
 

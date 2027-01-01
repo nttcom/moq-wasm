@@ -3,6 +3,7 @@ use crate::modules::telemetry::current_trace_context;
 #[cfg(test)]
 use crate::modules::test_support::namespace_steps::NamespaceStep;
 use std::sync::Arc;
+use tokio::sync::watch;
 
 use crate::modules::moqt::control_plane::error_codes::{PublishDoneCode, RequestErrorCode};
 
@@ -25,19 +26,22 @@ use crate::{
             stream_priority::FETCH_TRANSPORT_PRIORITY,
         },
         domains::{
-            connection::{Connection, LogicalRequestId, WireRequestId, WireTrackAlias},
+            connection::{
+                Connection, LogicalRequestId, PeerNamespace, WireRequestId, WireTrackAlias,
+            },
             elapsed_ms,
             pending_publish_namespace::{NamespaceRecord, PendingPublishNamespace},
             request_failure::record_outcome,
             send_targets::SendTargets,
             session_context::{
-                PublishDoneInfo, PublishSubscription, PublishSubscriptionTarget,
+                CarriedGuard, PublishDoneInfo, PublishSubscription, PublishSubscriptionTarget,
                 PublishedNamespaceRecord, SessionContext,
             },
             subscription::{PublisherInitiatedSubscription, Subscription},
         },
-        version::{Notification, OutgoingRequest},
+        version::{Notification, OutgoingRequest, RequestIdReservation},
     },
+    object::ContentExists,
     object::DatagramSender,
 };
 
@@ -117,11 +121,51 @@ impl Publisher {
             NamespaceAnnouncement::Publish => OutgoingRequest::PublishNamespace,
             NamespaceAnnouncement::ToSubscriptions => OutgoingRequest::SubscribedNamespace,
         };
-        let (carried, connection, mut pending) = loop {
+        let (connection, pending) = loop {
             let carried = self.session.read_carried().await;
             let connection = self.session.connection();
-            match send_publish_namespace(&connection, namespace.clone(), request).await {
-                Ok(pending) => break (carried, connection, pending),
+            let sent = async {
+                let reservation = connection.reserve_request_id().await?;
+                // Taken once the ID is reserved, so that waiting for it does
+                // not count against the reservation's time limit.
+                let _announcing = self.session.announcing.lock().await;
+                // Recorded before the send, so that the peer's end of the
+                // request finds the record however early it comes. Announced
+                // on a subscription of this connection, the namespace is not
+                // resent as PUBLISH_NAMESPACE on the next one.
+                let record = PublishedNamespaceRecord::insert(
+                    &self.session,
+                    carried
+                        .as_ref()
+                        .filter(|_| announcement == NamespaceAnnouncement::Publish),
+                    connection.logical_request_id(reservation.request_id()),
+                    namespace.clone(),
+                );
+                // Discards the record of a send that fails or is cancelled.
+                let mut unsent = UnsentRecord {
+                    record: Some(record),
+                    carried: carried.as_ref(),
+                };
+                let sent =
+                    send_publish_namespace(&connection, reservation, namespace.clone(), request)
+                        .await;
+                #[cfg(test)]
+                if sent.is_err() {
+                    self.session
+                        .namespace_steps
+                        .before(NamespaceStep::SendFailed)
+                        .await;
+                }
+                sent.map(|mut pending| {
+                    if let Some(record) = unsent.record.take() {
+                        pending.recorded(record);
+                    }
+                    pending
+                })
+            }
+            .await;
+            match sent {
+                Ok(pending) => break (connection, pending),
                 Err(error) => {
                     self.session
                         .resend_after(carried, &connection, error)
@@ -132,27 +176,15 @@ impl Publisher {
         #[cfg(test)]
         self.session
             .namespace_steps
-            .before(NamespaceStep::Record)
+            .before(NamespaceStep::Return)
             .await;
-        let request_id = connection.logical_request_id(pending.request_id);
-        // Announced on a subscription of this connection, the namespace is
-        // not resent as PUBLISH_NAMESPACE on the next one.
-        let carried = carried
-            .as_ref()
-            .filter(|_| announcement == NamespaceAnnouncement::Publish);
-        pending.recorded(PublishedNamespaceRecord::insert(
-            &self.session,
-            carried,
-            request_id,
-            namespace,
-        ));
         Ok((connection, pending))
     }
 
     /// Withdraws a previous PUBLISH_NAMESPACE. Fire-and-forget: the spec
     /// defines no response message for PUBLISH_NAMESPACE_DONE. Call it only
     /// after `begin_publish_namespace` for the namespace returned: a call
-    /// still sending records the namespace after this withdrawal.
+    /// still sending may write its PUBLISH_NAMESPACE after this withdrawal.
     pub async fn publish_namespace_done(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
         self.session.withdraw_published_namespace(&namespace).await;
         let mut sent = Ok(());
@@ -172,6 +204,10 @@ impl Publisher {
         code: RequestErrorCode,
         error_reason: String,
     ) -> anyhow::Result<()> {
+        let cancelled = PeerNamespace::Announced(namespace.clone());
+        for record in self.session.peer_namespaces() {
+            record.remove(&cancelled);
+        }
         self.session
             .connection()
             .control
@@ -197,35 +233,73 @@ impl Publisher {
         let request_id = subscription.logical_id();
         let done = PublishDoneInfo {
             code: status_code,
-            error_reason: error_reason.clone(),
+            error_reason,
         };
-        let targets: Vec<(Arc<Connection>, WireRequestId)> =
-            match self.session.remove_publish_subscription(request_id, done) {
-                Some(publish_subscription) => publish_subscription
-                    .targets
-                    .into_iter()
-                    .filter_map(|target| Some((target.connection.upgrade()?, target.request_id)))
-                    .collect(),
-                None => self.session.connection_of(request_id).into_iter().collect(),
-            };
+        let targets: Vec<(Arc<Connection>, WireRequestId)> = match self
+            .session
+            .remove_publish_subscription(request_id, done.clone())
+        {
+            Some(publish_subscription) => publish_subscription
+                .targets
+                .borrow()
+                .iter()
+                .filter_map(|target| Some((target.connection.upgrade()?, target.request_id())))
+                .collect(),
+            None => self.session.connection_of(request_id).into_iter().collect(),
+        };
         let mut sent = Ok(());
         for (connection, wire_request_id) in targets {
-            let result = connection
-                .control
-                .notify_end(Notification::PublishDone {
-                    request_id: wire_request_id,
-                    code: status_code,
+            let result = self
+                .publish_done_on(
+                    &connection,
+                    request_id,
+                    wire_request_id,
+                    done.clone(),
                     stream_count,
-                    reason: error_reason.clone(),
-                })
+                )
                 .await;
             sent = sent.and(result);
-            connection.stop_serving(request_id);
         }
+        self.session.note_served_changed();
+        sent
+    }
+
+    /// Writes the PUBLISH_DONE of the subscription `request_id` on one of its
+    /// connections, which stops serving it.
+    pub(crate) async fn publish_done_on(
+        &self,
+        connection: &Arc<Connection>,
+        request_id: LogicalRequestId,
+        wire_request_id: WireRequestId,
+        done: PublishDoneInfo,
+        stream_count: u64,
+    ) -> anyhow::Result<()> {
+        let sent = connection
+            .control
+            .notify_end(Notification::PublishDone {
+                request_id: wire_request_id,
+                code: done.code,
+                stream_count,
+                reason: done.error_reason,
+            })
+            .await;
+        connection.stop_serving(request_id);
         self.session.note_served_changed();
         Ok(sent?)
     }
 
+    pub async fn publish(
+        &self,
+        track_namespace: TrackNamespace,
+        track_name: TrackName,
+        option: PublishOption,
+    ) -> Result<Subscription, RequestFailure> {
+        self.publish_reporting(track_namespace, track_name, option, None, |_| {})
+            .await
+    }
+
+    /// `publish`, where `largest` follows the track's Largest Object for a
+    /// move of the session to report.
     #[tracing::instrument(
         level = "info",
         name = "moqt.publisher.publish",
@@ -237,14 +311,16 @@ impl Publisher {
             outcome = tracing::field::Empty,
         )
     )]
-    pub async fn publish(
+    pub(crate) async fn publish_reporting(
         &self,
         track_namespace: TrackNamespace,
         track_name: TrackName,
         option: PublishOption,
+        largest: Option<watch::Receiver<ContentExists>>,
+        reserved: impl FnMut(LogicalRequestId),
     ) -> Result<Subscription, RequestFailure> {
         record_outcome(
-            self.publish_answered(track_namespace, track_name, option)
+            self.publish_answered(track_namespace, track_name, option, largest, reserved)
                 .await,
         )
     }
@@ -254,14 +330,31 @@ impl Publisher {
         track_namespace: TrackNamespace,
         track_name: TrackName,
         option: PublishOption,
+        largest: Option<watch::Receiver<ContentExists>>,
+        mut reserved: impl FnMut(LogicalRequestId),
     ) -> Result<Subscription, RequestFailure> {
-        let (_carried, connection, publish_ok, track_alias) = loop {
+        let (_carried, connection, publish_ok, track_alias, unanswered) = loop {
             let carried = self.session.read_carried().await;
             let connection = self.session.connection();
-            let sent = send_publish(&connection, &track_namespace, &track_name, &option).await;
+            let mut unanswered = None;
+            let sent = send_publish(
+                &connection,
+                &track_namespace,
+                &track_name,
+                &option,
+                |request_id| {
+                    let request_id = connection.logical_request_id(request_id);
+                    reserved(request_id);
+                    unanswered = self
+                        .session
+                        .follows_go_away()
+                        .then(|| self.session.unanswered_publish(request_id));
+                },
+            )
+            .await;
             match sent {
                 Ok((publish_ok, track_alias)) => {
-                    break (carried, connection, publish_ok, track_alias);
+                    break (carried, connection, publish_ok, track_alias, unanswered);
                 }
                 Err(error) => {
                     self.session
@@ -272,20 +365,19 @@ impl Publisher {
         };
         let wire_request_id = WireRequestId::new(publish_ok.request_id);
         let request_id = connection.logical_request_id(wire_request_id);
-        if self.session.follows_go_away() {
-            self.session.add_publish_subscription(
-                request_id,
-                PublishSubscription {
-                    track_namespace: track_namespace.clone(),
-                    track_name: track_name.clone(),
-                    option: option.clone(),
-                    targets: vec![PublishSubscriptionTarget {
-                        connection: Arc::downgrade(&connection),
-                        track_alias,
-                        request_id: wire_request_id,
-                    }],
-                },
-            );
+        if let Some(unanswered) = unanswered {
+            unanswered.record(PublishSubscription {
+                track_namespace: track_namespace.clone(),
+                track_name: track_name.clone(),
+                option: option.clone(),
+                largest,
+                targets: watch::Sender::new(vec![PublishSubscriptionTarget {
+                    connection: Arc::downgrade(&connection),
+                    track_alias,
+                    publish_ok: publish_ok.clone(),
+                    content_exists: option.content_exists,
+                }]),
+            });
         }
         Ok(Subscription::PublisherInitiated(
             PublisherInitiatedSubscription::new(
@@ -370,12 +462,26 @@ impl Publisher {
     }
 }
 
+/// Discards the record of a PUBLISH_NAMESPACE that was not sent.
+struct UnsentRecord<'a> {
+    record: Option<PublishedNamespaceRecord>,
+    carried: Option<&'a CarriedGuard<'a>>,
+}
+
+impl Drop for UnsentRecord<'_> {
+    fn drop(&mut self) {
+        if let Some(record) = self.record.take() {
+            record.discard(self.carried);
+        }
+    }
+}
+
 pub(crate) async fn send_publish_namespace(
     connection: &Arc<Connection>,
+    reservation: RequestIdReservation<'_>,
     namespace: TrackNamespace,
     request: fn(PublishNamespace) -> OutgoingRequest,
 ) -> Result<PendingPublishNamespace, RequestFailure> {
-    let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let pending = connection
         .send_request(
@@ -399,6 +505,7 @@ pub(crate) async fn send_publish(
     track_namespace: &TrackNamespace,
     track_name: &TrackName,
     option: &PublishOption,
+    reserved: impl FnOnce(WireRequestId),
 ) -> Result<(PublishOk, WireTrackAlias), RequestFailure> {
     if !connection
         .control
@@ -410,6 +517,7 @@ pub(crate) async fn send_publish(
     let track_alias = connection.allocate_track_alias();
     let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
+    reserved(request_id);
     let publish = Publish {
         request_id: request_id.get(),
         track_namespace_tuple: track_namespace.clone(),
@@ -459,6 +567,7 @@ pub(crate) async fn send_publish(
 mod tests {
     use crate::{TrackName, TrackNamespace};
     use std::{pin::pin, sync::Arc, time::Duration};
+    use tokio::sync::watch;
 
     use bytes::Bytes;
     use futures::FutureExt;
@@ -469,8 +578,11 @@ mod tests {
         fetch::FetchOption,
         modules::{
             moqt::{
+                control_plane::control_messages::messages::{
+                    parameters::group_order::GroupOrder, publish_ok::PublishOk,
+                },
                 domains::{
-                    connection::{WireRequestId, WireTrackAlias},
+                    connection::{LogicalRequestId, WireTrackAlias},
                     session_context::{
                         PublishSubscription, PublishSubscriptionTarget, SessionContext,
                     },
@@ -846,6 +958,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_namespace_cancelled_before_its_announce_returns_is_not_published() {
+        for version in DRAFTS {
+            // Arrange: the announce is held once its PUBLISH_NAMESPACE is sent
+            let (client, server) =
+                connected_sessions("cancelled-before-announce-returns", version).await;
+            let namespace = TrackNamespace::from(["live", "room"]);
+            client.context().namespace_steps.hold();
+            let publisher = client.publisher();
+            let announced = tokio::spawn({
+                let namespace = namespace.clone();
+                async move { publisher.begin_publish_namespace(namespace).await }
+            });
+            accept_namespace(&server).await;
+            server
+                .publisher()
+                .publish_namespace_cancel(
+                    namespace.clone(),
+                    RequestErrorCode::Uninterested,
+                    "gone".into(),
+                )
+                .await
+                .unwrap();
+            let event = next_event(&client).await;
+
+            // Act
+            client.context().namespace_steps.pass();
+            let _pending = within(announced).await.unwrap().unwrap();
+
+            // Assert
+            assert!(
+                matches!(event, SessionEvent::PublishNamespaceCancel(_)),
+                "{version:?}: {event:?}"
+            );
+            assert!(!client.publishes_namespace(&namespace), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_cancelled_namespace_is_not_carried_into_a_migration() {
         // Arrange
         let (client, server) =
@@ -875,6 +1025,136 @@ mod tests {
 
         // Assert
         within(carried_namespaces_empty(&session)).await;
+    }
+
+    #[tokio::test]
+    async fn an_announce_retried_after_a_cancelled_one_is_carried() {
+        // Arrange: the peer lets no more request streams open for now
+        let (client, server) =
+            crate::modules::test_support::spawn_connected_draft18_sessions_following_go_away(
+                "retried-announce",
+            )
+            .await;
+        let streams = crate::modules::test_support::use_up_bidi_streams(&client).await;
+        let publisher = client.publisher();
+        let namespace = TrackNamespace::from(["live", "room"]);
+
+        // Act: the announce is cancelled while it waits for a stream, then
+        // retried with the same Request ID
+        {
+            let cancelled = std::pin::pin!(publisher.publish_namespace(namespace.clone()));
+            assert!(futures::poll!(cancelled).is_pending());
+        }
+        assert!(!client.publishes_namespace(&namespace));
+        assert!(client.context().carried_published_namespaces().is_empty());
+        let mut retried = std::pin::pin!(publisher.publish_namespace(namespace.clone()));
+        assert!(futures::poll!(retried.as_mut()).is_pending());
+        // The cancelled announce's cleanup, were one spawned, runs now.
+        tokio::task::yield_now().await;
+        drop(streams);
+        let (announced, ()) =
+            within(async { tokio::join!(retried, accept_namespace(&server)) }).await;
+        announced.unwrap();
+
+        // Assert: the next server is told of it after a GOAWAY
+        assert!(client.publishes_namespace(&namespace));
+        assert_eq!(client.context().carried_published_namespaces(), [namespace]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_announce_keeps_the_record_of_the_next_one() {
+        // Arrange: an announce fails, leaving its Request ID unused, and is
+        // held before it discards its record
+        let (client, server) = connected_sessions("failed-announce", Version::Draft18).await;
+        let publisher = client.publisher();
+        let namespace = TrackNamespace::from(["live", "room"]);
+        client.context().namespace_steps.hold();
+        let mut failing = std::pin::pin!(
+            publisher.begin_publish_subscribed_namespace(TrackNamespace::from(["none"]))
+        );
+        assert!(futures::poll!(failing.as_mut()).is_pending());
+
+        // Act: another announce starts before the record is discarded
+        let mut announcing = std::pin::pin!(publisher.publish_namespace(namespace.clone()));
+        assert!(futures::poll!(announcing.as_mut()).is_pending());
+        client.context().namespace_steps.pass();
+        let failed = within(failing).await;
+        // Before `announcing` records under the same Request ID.
+        assert!(!client.publishes_namespace(&TrackNamespace::from(["none"])));
+        let (announced, ()) =
+            within(async { tokio::join!(announcing, accept_namespace(&server)) }).await;
+
+        // Assert
+        assert!(matches!(
+            failed,
+            Err(RequestFailure::NoNamespaceSubscription)
+        ));
+        announced.unwrap();
+        assert!(client.publishes_namespace(&namespace));
+    }
+
+    #[tokio::test]
+    async fn a_publish_unsubscribed_before_publish_returns_is_not_carried() {
+        for version in DRAFTS {
+            // Arrange: `publish` is not polled again once the PUBLISH is sent
+            let (client, server) =
+                connected_sessions_following_go_away("unsubscribed-before-recorded", version).await;
+            let publisher = client.publisher();
+            let mut publishing = Box::pin(publisher.publish(
+                TrackNamespace::from(["live"]),
+                "video".into(),
+                PublishOption::default(),
+            ));
+            let SessionEvent::Publish(handler) =
+                send_without_waiting(&mut publishing, &server).await
+            else {
+                panic!("{version:?}: expected PUBLISH");
+            };
+            let accepted = handler
+                .ok(128, FilterType::LargestObject, true)
+                .await
+                .unwrap();
+            server.subscriber().unsubscribe(&accepted).await.unwrap();
+            let event = next_event(&client).await;
+
+            // Act
+            let published = within(publishing).await.unwrap();
+
+            // Assert
+            assert!(
+                matches!(event, SessionEvent::Unsubscribe(_)),
+                "{version:?}: {event:?}"
+            );
+            assert!(
+                !client
+                    .context()
+                    .has_publish_subscription(published.logical_id()),
+                "{version:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_unanswered_publish_keeps_the_next_one_under_its_request_id() {
+        // Arrange: a PUBLISH that was not sent, and the next under its ID
+        let (client, _server) =
+            connected_sessions_following_go_away("reused-publish-id", Version::Draft18).await;
+        let request_id = LogicalRequestId::new(0);
+        let unsent = client.context().unanswered_publish(request_id);
+        let sent = client.context().unanswered_publish(request_id);
+
+        // Act
+        drop(unsent);
+        sent.record(PublishSubscription {
+            track_namespace: TrackNamespace::from(["live"]),
+            track_name: "video".into(),
+            option: PublishOption::default(),
+            largest: None,
+            targets: watch::Sender::new(Vec::new()),
+        });
+
+        // Assert
+        assert!(client.context().has_publish_subscription(request_id));
     }
 
     async fn carried_namespaces_empty(session: &SessionContext) {
@@ -1200,20 +1480,25 @@ mod tests {
         let target = |request_id| PublishSubscriptionTarget {
             connection: Arc::downgrade(&connection),
             track_alias: WireTrackAlias::new(published.track_alias()),
-            request_id,
-        };
-        client.context().add_publish_subscription(
-            published.logical_id(),
-            PublishSubscription {
-                track_namespace: published.track_namespace().clone(),
-                track_name: published.track_name().clone(),
-                option: PublishOption::default(),
-                targets: vec![
-                    target(WireRequestId::new(1_000)),
-                    target(WireRequestId::new(published.request_id())),
-                ],
+            publish_ok: PublishOk {
+                request_id,
+                forward: true,
+                subscriber_priority: 128,
+                group_order: GroupOrder::Ascending,
+                filter_type: FilterType::LargestObject,
+                delivery_timeout: None,
+                new_group_request: None,
             },
-        );
+            content_exists: ContentExists::False,
+        };
+        let unanswered = client.context().unanswered_publish(published.logical_id());
+        unanswered.record(PublishSubscription {
+            track_namespace: published.track_namespace().clone(),
+            track_name: published.track_name().clone(),
+            option: PublishOption::default(),
+            largest: None,
+            targets: watch::Sender::new(vec![target(1_000), target(published.request_id())]),
+        });
 
         // Act
         let sent = client

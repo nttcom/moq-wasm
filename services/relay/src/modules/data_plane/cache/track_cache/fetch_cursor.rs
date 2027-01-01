@@ -168,7 +168,7 @@ impl<'a> FetchCursor<'a> {
         } else {
             None
         };
-        let reopen_count = ledger.reopen_count_in_group(group_id);
+        let reopen_count = ledger.reopen_count_in_group(group_id, end_exclusive);
         // Losing a position past the FETCH's end must not interrupt it.
         let known_end = ledger
             .known_ranges
@@ -305,6 +305,78 @@ mod tests {
         // Assert: the new run starts past the range, but object 2 is lost
         assert!(
             matches!(next, Err(FetchInterrupted::Incomplete)),
+            "{next:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_reopening_of_a_stream_that_passed_the_fetch_end_does_not_fail_a_waiting_fetch() {
+        // The last objects of the aborted stream of a FETCH of [0:0, 0:4)
+        for past_the_end in [&[3][..], &[3, 4]] {
+            // Arrange: object 2 is not on that stream, and subgroup 1 keeps
+            // the group open
+            let cache = TrackCache::new();
+            cache.begin_live_ingest();
+            let other = cache.open_subgroup(subgroup_key(0, 1));
+            let stream = open_group(&cache, 0, &[0, 1]);
+            for &object_id in past_the_end {
+                stream.insert(stream_object(0, object_id)).unwrap();
+            }
+            let mut cursor = FetchCursor::new(
+                &cache,
+                location(0, 0),
+                location(0, 4),
+                moqt::object::GroupOrder::Ascending,
+            );
+            for _ in 0..2 {
+                cursor.next().await.unwrap().unwrap();
+            }
+
+            // Act: the stream aborts, its next one ends, and 2 arrives
+            let ((), next) = tokio::join!(
+                async {
+                    tokio::task::yield_now().await;
+                    drop(stream);
+                    cache.open_subgroup(subgroup_key(0, 0)).finish();
+                    other.insert(stream_object_in_subgroup(0, 1, 2)).unwrap();
+                },
+                cursor.next(),
+            );
+
+            // Assert
+            let next = next.unwrap().unwrap();
+            assert_eq!(next.object.location.object_id, 2, "{past_the_end:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reopening_of_an_aborted_datagram_run_fails_a_waiting_fetch() {
+        // Arrange: a FETCH of [0:0, 0:4) waits at object 2 of datagrams 0, 1, 3
+        let cache = TrackCache::new();
+        cache.begin_live_ingest();
+        let key = SubgroupKey::Datagram { group_id: 0 };
+        let run = cache.open_subgroup(key);
+        for object_id in [0, 1, 3] {
+            run.insert(datagram_object(0, object_id)).unwrap();
+        }
+        let mut cursor = FetchCursor::new(
+            &cache,
+            location(0, 0),
+            location(0, 4),
+            moqt::object::GroupOrder::Ascending,
+        );
+        for _ in 0..2 {
+            cursor.next().await.unwrap().unwrap();
+        }
+
+        // Act: the run aborts and another starts
+        drop(run);
+        let _again = cache.open_subgroup(key);
+        let next = tokio::time::timeout(Duration::from_secs(60), cursor.next()).await;
+
+        // Assert
+        assert!(
+            matches!(next, Ok(Err(FetchInterrupted::Incomplete))),
             "{next:?}"
         );
     }

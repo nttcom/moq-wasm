@@ -140,7 +140,7 @@ impl<S> StreamDataSender<S> {
     }
 
     /// Call after `close`. Resolves once each stream's FIN is acknowledged,
-    /// the peer stops it, or the connection is lost. Until then the closed
+    /// the peer stops it, this side resets it, or the connection is lost. Until then the closed
     /// stream's data stays in the connection's send buffer, which all streams
     /// share; `reset` releases it. QMux has no acknowledgement: there it
     /// resolves once the FIN is written to the WebSocket, which delivers it
@@ -322,6 +322,7 @@ mod tests {
         subgroup_id: 1,
         publisher_priority: 9,
         ends_group: true,
+        first_object: false,
     };
 
     fn object(object_id: u64, status: ObjectStatus, payload: &'static [u8]) -> Object {

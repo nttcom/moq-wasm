@@ -158,6 +158,57 @@ test('a clock that is running or paused cannot be held', () => {
   expect([running.hold(follower), paused.hold(follower)]).toEqual([false, false])
 })
 
+test('a follower that comes within the lead after the holders released the clock does not hold it again', () => {
+  // Arrange
+  const first = idleFollower()
+  const clock = new ReviewClock()
+  clock.follow(first)
+  clock.anchor(CAPTURE_MICROS, false)
+  clock.hold(first)
+  clock.release(first)
+  environment.advanceTo(environment.nowMs + 100)
+
+  // Act
+  const held = clock.hold(idleFollower())
+
+  // Assert: the position goes on from the anchor, due 150 ms after the release
+  expect([held, clock.held]).toEqual([false, false])
+  environment.advanceTo(environment.nowMs + 150)
+  expect(clock.positionMicros()).toBe(CAPTURE_MICROS + 100_000)
+})
+
+test('a clock anchored again after it started can be held', () => {
+  // Arrange
+  const follower = idleFollower()
+  const clock = new ReviewClock()
+  clock.follow(follower)
+  clock.anchor(CAPTURE_MICROS, false)
+  clock.hold(follower)
+  clock.release(follower)
+
+  // Act
+  clock.anchor(CAPTURE_MICROS, false)
+
+  // Assert
+  expect(clock.hold(follower)).toBe(true)
+})
+
+test('a clock its only holder left while loading can be held by one that comes', () => {
+  // Arrange
+  const follower = idleFollower()
+  const clock = new ReviewClock()
+  clock.follow(follower)
+  clock.anchor(CAPTURE_MICROS, false)
+  clock.hold(follower)
+
+  // Act: as a group removing its only player and adding it again
+  clock.unfollow(follower)
+  clock.follow(follower)
+
+  // Assert
+  expect(clock.hold(follower)).toBe(true)
+})
+
 test('a held clock reports its anchor as the position however long it is held', () => {
   // Arrange
   const follower = idleFollower()

@@ -22,3 +22,18 @@ export class RequestError extends Error {
     this.reasonPhrase = response.reasonPhrase
   }
 }
+
+/// @internal
+export async function request<T>(messageType: string, send: () => Promise<T>): Promise<T> {
+  try {
+    return await send()
+  } catch (error) {
+    if (error instanceof Error && typeof (error as { code?: unknown }).code === 'bigint') {
+      throw new RequestError(messageType, {
+        errorCode: (error as Error & { code: bigint }).code,
+        reasonPhrase: error.message
+      })
+    }
+    throw error
+  }
+}

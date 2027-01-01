@@ -10,12 +10,10 @@ use std::{
     task::{Context, Poll, Wake, Waker},
 };
 
-use serde_json::Value;
+use quint_replay::{Step, by_index, replay_all};
+use serde::{Deserialize, Deserializer};
 
 use super::*;
-use crate::modules::test_support::quint_replay::{
-    Trace, action, int, map, nondet, set, tag, traces, uint, var,
-};
 
 const WAITERS: usize = 3;
 
@@ -95,7 +93,8 @@ impl Wake for TestWaker {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Phase {
     Unborn,
     Runnable,
@@ -104,49 +103,32 @@ enum Phase {
     Cancelled,
 }
 
-impl Phase {
-    fn of(value: &Value) -> Self {
-        match tag(value) {
-            "Unborn" => Self::Unborn,
-            "Runnable" => Self::Runnable,
-            "Sleeping" => Self::Sleeping,
-            "Opened" => Self::Opened,
-            "Cancelled" => Self::Cancelled,
-            other => panic!("unknown Phase {other}"),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum WakerKind {
     Noop,
     Real,
 }
 
-impl WakerKind {
-    fn of(value: &Value) -> Self {
-        match tag(value) {
-            "Noop" => Self::Noop,
-            "Real" => Self::Real,
-            other => panic!("unknown Waker {other}"),
-        }
-    }
-}
-
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelState {
-    action: String,
-    id: Option<usize>,
-    rank: Option<i32>,
+    #[serde(deserialize_with = "by_index")]
     phases: [Phase; WAITERS],
+    #[serde(deserialize_with = "by_index")]
     wakers: [WakerKind; WAITERS],
+    #[serde(deserialize_with = "by_index")]
     ranks: [i32; WAITERS],
+    #[serde(deserialize_with = "by_index")]
     arrivals: [i64; WAITERS],
     waiting: BTreeSet<usize>,
     next_arrival: u64,
     credit: i64,
     flight: i64,
+    #[serde(deserialize_with = "by_index")]
     results: [i64; WAITERS],
     next_stream: u64,
+    #[serde(deserialize_with = "opened_streams")]
     opened: Vec<(usize, u64)>,
     granted_total: u64,
     open_starts: u64,
@@ -166,8 +148,10 @@ struct Driver {
     granted_total: u64,
 }
 
-impl Driver {
-    fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         let wakes: Arc<[AtomicUsize; WAITERS]> =
             Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
         let wakers = std::array::from_fn(|id| {
@@ -190,30 +174,19 @@ impl Driver {
         }
     }
 
-    fn open(&self, rank: i32) -> Open {
-        let shared = self.shared.clone();
-        let open = move || -> BoxFuture<u32> {
-            shared.credits.lock().unwrap().started += 1;
-            *shared.last_waker.lock().unwrap() = None;
-            Box::pin(OpeningFuture {
-                shared: shared.clone(),
-                completed: false,
-            })
-        };
-        self.queue.open(rank, Box::new(open) as Box<_>)
-    }
-
-    fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
+    async fn step(&mut self, before: &ModelState, step: &Step<ModelState>) {
+        let wakes_before: [usize; WAITERS] =
+            std::array::from_fn(|id| self.wakes[id].load(Ordering::Relaxed));
+        match step.action.as_str() {
             "enqueue" => {
-                let id = after.id.expect("enqueue picks a waiter");
-                let rank = after.rank.expect("enqueue picks a rank");
+                let id: usize = step.pick("id");
+                let rank = step.pick("rank");
                 assert!(!self.created[id], "enqueue of waiter {id} twice");
                 self.waiters[id] = Some(self.open(rank));
                 self.created[id] = true;
             }
             "pollWaiter" => {
-                let id = after.id.expect("pollWaiter picks a waiter");
+                let id: usize = step.pick("id");
                 let mut open = self.waiters[id].take().expect("poll of an open waiter");
                 match Pin::new(&mut open).poll(&mut Context::from_waker(&self.wakers[id])) {
                     Poll::Pending => self.waiters[id] = Some(open),
@@ -224,7 +197,7 @@ impl Driver {
                 }
             }
             "dropWaiter" => {
-                let id = after.id.expect("dropWaiter picks a waiter");
+                let id: usize = step.pick("id");
                 let open = self.waiters[id].take().expect("drop of an open waiter");
                 drop(open);
                 self.dropped[id] = true;
@@ -240,9 +213,17 @@ impl Driver {
             "stutter" => {}
             other => panic!("unknown action {other}"),
         }
+        for id in 0..WAITERS {
+            if before.phases[id] == Phase::Sleeping && step.state.phases[id] == Phase::Runnable {
+                assert!(
+                    self.wakes[id].load(Ordering::Relaxed) > wakes_before[id],
+                    "waiter {id} was woken"
+                );
+            }
+        }
     }
 
-    fn check(&self, model: &ModelState) {
+    async fn check(&mut self, model: &ModelState) {
         let state = self.queue.state.lock().expect("stream open queue poisoned");
         let expected_keys: BTreeSet<(i32, u64)> = model
             .waiting
@@ -361,93 +342,39 @@ impl Driver {
     }
 }
 
-fn entries<T: Copy>(value: &Value, parse: impl Fn(&Value) -> T) -> [T; WAITERS] {
-    let mut values: [Option<T>; WAITERS] = [None; WAITERS];
-    for (key, value) in map(value) {
-        let id = usize::try_from(uint(key)).expect("waiter id");
-        assert!(id < WAITERS, "waiter id {id} in bounds");
-        values[id] = Some(parse(value));
-    }
-    std::array::from_fn(|id| values[id].expect("the model has every waiter"))
-}
-
-fn opened_entries(value: &Value) -> Vec<(usize, u64)> {
-    value
-        .as_array()
-        .expect("the opened list")
-        .iter()
-        .map(|entry| {
-            (
-                usize::try_from(uint(&entry["waiter"])).expect("waiter id"),
-                uint(&entry["stream"]),
-            )
-        })
-        .collect()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let s = var(state, "s");
-    ModelState {
-        action: action(state).to_owned(),
-        id: nondet(state, "id").map(|value| usize::try_from(uint(value)).expect("waiter id")),
-        rank: nondet(state, "rank").map(|value| i32::try_from(int(value)).expect("rank")),
-        phases: entries(&s["phases"], Phase::of),
-        wakers: entries(&s["wakers"], WakerKind::of),
-        ranks: entries(&s["ranks"], |value| {
-            i32::try_from(int(value)).expect("rank")
-        }),
-        arrivals: entries(&s["arrivals"], int),
-        waiting: set(&s["waiting"])
-            .iter()
-            .map(|value| usize::try_from(uint(value)).expect("waiter id"))
-            .collect(),
-        next_arrival: uint(&s["nextArrival"]),
-        credit: int(&s["credit"]),
-        flight: int(&s["flight"]),
-        results: entries(&s["results"], int),
-        next_stream: uint(&s["nextStream"]),
-        opened: opened_entries(&s["opened"]),
-        granted_total: uint(&s["grantedTotal"]),
-        open_starts: uint(&s["openStarts"]),
-        cancelled_opens: uint(&s["cancelledOpens"]),
+impl Driver {
+    fn open(&self, rank: i32) -> Open {
+        let shared = self.shared.clone();
+        let open = move || -> BoxFuture<u32> {
+            shared.credits.lock().unwrap().started += 1;
+            *shared.last_waker.lock().unwrap() = None;
+            Box::pin(OpeningFuture {
+                shared: shared.clone(),
+                completed: false,
+            })
+        };
+        self.queue.open(rank, Box::new(open) as Box<_>)
     }
 }
 
-fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new();
-    driver.check(&states[0]);
-    for (index, pair) in states.windows(2).enumerate() {
-        eprintln!(
-            "{} step {}: {} {:?}",
-            trace.path.display(),
-            index + 1,
-            pair[1].action,
-            pair[1].id
-        );
-        let wakes_before: [usize; WAITERS] =
-            std::array::from_fn(|id| driver.wakes[id].load(Ordering::Relaxed));
-        driver.step(&pair[1]);
-        for id in 0..WAITERS {
-            if pair[0].phases[id] == Phase::Sleeping && pair[1].phases[id] == Phase::Runnable {
-                assert!(
-                    driver.wakes[id].load(Ordering::Relaxed) > wakes_before[id],
-                    "waiter {id} was woken"
-                );
-            }
-        }
-        driver.check(&pair[1]);
+fn opened_streams<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<(usize, u64)>, D::Error> {
+    #[derive(Deserialize)]
+    struct Opened {
+        waiter: usize,
+        stream: u64,
     }
+    let opened = Vec::<Opened>::deserialize(deserializer)?;
+    Ok(opened
+        .into_iter()
+        .map(|opened| (opened.waiter, opened.stream))
+        .collect())
 }
 
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
     // Act / Assert
-    for trace in &traces {
-        replay(trace);
-    }
+    replay_all::<Driver>();
 }

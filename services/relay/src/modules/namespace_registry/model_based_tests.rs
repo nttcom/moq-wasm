@@ -4,15 +4,13 @@ use std::{
 };
 
 use moqt::namespace::{NamespaceInterest, UnsubscribeNamespaceHandler};
-use quint_replay::{Trace, replay_every_trace};
+use quint_replay::{Step, replay_all};
 use tokio::{
     sync::mpsc,
     task::{self, JoinHandle},
 };
 
-use self::model::{
-    Check, Entry, MoqtState, MoqtSub, PubPhase, PubTask, State, Step, SubPhase, SubTask,
-};
+use self::model::{Check, Entry, MoqtState, MoqtSub, PubPhase, PubTask, State, SubPhase, SubTask};
 use crate::modules::{
     auth::verified_token::VerifiedToken,
     control_plane::{
@@ -158,8 +156,11 @@ struct Driver {
     trailing: Vec<JoinHandle<()>>,
 }
 
-impl Driver {
-    async fn new(initial: &State) -> Self {
+impl quint_replay::Driver for Driver {
+    type State = State;
+
+    async fn new(_index: usize, steps: &[Step<State>]) -> Self {
+        let initial = &steps[0].state;
         let (repository, session_added_receiver) = session_repository();
         let route_registry = Arc::new(InMemoryRouteRegistry::default());
         let ctx = RelayContext::for_test_on(
@@ -187,6 +188,58 @@ impl Driver {
         driver
     }
 
+    async fn step(&mut self, _before: &State, step: &Step<State>) {
+        let publisher = || step.pick::<String>("p");
+        let subscriber = || step.pick::<String>("x");
+        let namespace = || step.pick::<String>("n");
+        match step.action.as_str() {
+            "announce" => {
+                self.announce(&publisher(), &namespace(), step.pick("k"))
+                    .await
+            }
+            "publishRouted" => self.reconcile_publication(&publisher(), true).await,
+            "publishRouteFailed" => self.reconcile_publication(&publisher(), false).await,
+            "publishNamespaceDone" => {
+                self.publish_namespace_done(&publisher(), &namespace(), step.pick("k"))
+                    .await;
+            }
+            "withdrawalRead" | "leaveNext" => self.release_publisher(&publisher()),
+            "send" => self.release_delivery(&subscriber()),
+            "disconnect" => self.disconnect(&publisher()),
+            "subscribeNamespace" => {
+                self.subscribe_namespace(&subscriber(), &step.pick::<String>("f"))
+                    .await;
+            }
+            "subscribeRouted" => self.reconcile_subscription(&subscriber(), true).await,
+            "subscribeRouteFailed" => {
+                self.reconcile_subscription(&subscriber(), false).await;
+            }
+            "subscribeRefused" => self.release_subscriber(&subscriber()),
+            "unsubscribeNamespace" => self.unsubscribe_namespace(&subscriber()).await,
+            "unsubscribeReleased" => self.handle_unsubscribe(&subscriber()),
+            other => panic!("unknown action {other}"),
+        }
+        self.pass().await;
+        self.end_finished().await;
+    }
+
+    async fn check(&mut self, model: &State) {
+        let relay = self.observe(model);
+        assert_eq!(relay.pubs, model.pubs, "publications");
+        assert_eq!(relay.subs, model.subs, "subscriptions");
+        assert_eq!(relay.rec, model.rec, "the namespaces recorded as announced");
+        assert_eq!(relay.moqt, model.moqt, "moqt's subscriptions");
+        assert_eq!(relay.queue, model.queue, "the announcements waiting");
+        assert_eq!(relay.pub_tasks, model.pub_tasks, "the publishers' requests");
+        assert_eq!(
+            relay.sub_tasks, model.sub_tasks,
+            "the subscribers' requests"
+        );
+        assert_eq!(relay, *model);
+    }
+}
+
+impl Driver {
     async fn add_session(&mut self, new_session: NewSession) -> Arc<dyn Session> {
         let session_id = new_session.session_id;
         let mut repository = self.ctx.forwarder.repository.lock().await;
@@ -239,38 +292,6 @@ impl Driver {
             task: None,
             disconnected: false,
         }
-    }
-
-    async fn step(&mut self, step: &Step) {
-        match step.action.as_str() {
-            "announce" => {
-                self.announce(&step.publisher(), &step.namespace(), step.slot())
-                    .await
-            }
-            "publishRouted" => self.reconcile_publication(&step.publisher(), true).await,
-            "publishRouteFailed" => self.reconcile_publication(&step.publisher(), false).await,
-            "publishNamespaceDone" => {
-                self.publish_namespace_done(&step.publisher(), &step.namespace(), step.slot())
-                    .await;
-            }
-            "withdrawalRead" | "leaveNext" => self.release_publisher(&step.publisher()),
-            "send" => self.release_delivery(&step.subscriber()),
-            "disconnect" => self.disconnect(&step.publisher()),
-            "subscribeNamespace" => {
-                self.subscribe_namespace(&step.subscriber(), &step.prefix())
-                    .await;
-            }
-            "subscribeRouted" => self.reconcile_subscription(&step.subscriber(), true).await,
-            "subscribeRouteFailed" => {
-                self.reconcile_subscription(&step.subscriber(), false).await;
-            }
-            "subscribeRefused" => self.release_subscriber(&step.subscriber()),
-            "unsubscribeNamespace" => self.unsubscribe_namespace(&step.subscriber()).await,
-            "unsubscribeReleased" => self.handle_unsubscribe(&step.subscriber()),
-            other => panic!("unknown action {other}"),
-        }
-        self.pass().await;
-        self.end_finished().await;
     }
 
     /// Runs every task to its next stop the model takes as a step.
@@ -715,7 +736,6 @@ impl Driver {
                 let task = self.observe_subscriber(
                     name,
                     subscriber,
-                    &model.sub_tasks[name],
                     &model.queue[name],
                     &model.subs,
                     &mut held,
@@ -890,7 +910,6 @@ impl Driver {
         &self,
         name: &str,
         subscriber: &Subscriber,
-        model: &SubTask,
         queue: &[Entry],
         subs: &BTreeSet<(String, String)>,
         held: &mut HashMap<task::Id, NamespaceStep>,
@@ -899,7 +918,6 @@ impl Driver {
             phase: SubPhase::Idle,
             prefix: String::new(),
             target: String::new(),
-            todo: BTreeSet::new(),
         };
         let (prefix, task) = match &subscriber.request {
             None => return idle,
@@ -931,42 +949,9 @@ impl Driver {
                 phase: SubPhase::Offering,
                 prefix: prefix.clone(),
                 target: String::new(),
-                todo: model.todo.clone(),
             },
             other => panic!("the SUBSCRIBE_NAMESPACE of {name} stopped at {other:?}"),
         }
-    }
-
-    fn check(&self, model: &State) {
-        let relay = self.observe(model);
-        assert_eq!(relay.pubs, model.pubs, "publications");
-        assert_eq!(relay.subs, model.subs, "subscriptions");
-        assert_eq!(relay.rec, model.rec, "the namespaces recorded as announced");
-        assert_eq!(relay.moqt, model.moqt, "moqt's subscriptions");
-        assert_eq!(relay.queue, model.queue, "the announcements waiting");
-        assert_eq!(relay.pub_tasks, model.pub_tasks, "the publishers' requests");
-        assert_eq!(
-            relay.sub_tasks, model.sub_tasks,
-            "the subscribers' requests"
-        );
-        assert_eq!(relay, *model);
-    }
-}
-
-async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
-    let steps: Vec<Step> = trace.states.iter().map(Step::new).collect();
-    let mut driver = Driver::new(&steps[0].state).await;
-    driver.check(&steps[0].state);
-    for (index, step) in steps.iter().enumerate().skip(1) {
-        eprintln!(
-            "{} step {index}: {}{}",
-            trace.path.display(),
-            step.action,
-            step.picked()
-        );
-        driver.step(step).await;
-        driver.check(&step.state);
-        *replayed.entry(step.action.clone()).or_default() += 1;
     }
 }
 
@@ -974,5 +959,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(replay);
+    replay_all::<Driver>();
 }

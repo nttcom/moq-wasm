@@ -263,6 +263,22 @@ module egress_subgroup_runs {
   pure def withTask(t: State, g: int, task: Task): State =
     { ...t, tasks: t.tasks.set(g, task) }
 
+  // Stream `x` sent nothing of the subgroup between what it sent before `o` and
+  // `o`, and that is below `unsent` (`CachedObject::follows`).
+  pure def follows(t: State, x: int, o: int, unsent: int): bool = {
+    val before = delivered(t, x).filter(p => p < o)
+    before != Set() and greatest(before) < unsent
+  }
+
+  // `send_stream`: an object that the open stream has no reason to take for the
+  // next one goes on a new stream. Every ID the cache knows of is one it holds,
+  // and those are read first.
+  pure def nextOf(t: State, task: Task, o: int, proven: bool): Task =
+    if (hasSender(task) and task.wire[length(task.wire) - 1].objs != Set()
+      and o > task.unsent and not(proven))
+      reset(task)
+    else task
+
   // Object `o` went out on the stream of `task`.
   pure def wrote(task: Task, o: int): Task = {
     val last = length(task.wire) - 1
@@ -387,9 +403,13 @@ module egress_subgroup_runs {
           { ...dropped, since: at, unsent: at, given: at, resumes: t.resumes })
       }
     } else if (p != NONE) {
-      withTask(t, g, { ...openSender(task), st: Forwarding({ x: t.partial.get(p), o: p }) })
+      val x = t.partial.get(p)
+      val onto = openSender(nextOf(t, task, p, follows(t, x, p, task.unsent)))
+      withTask(t, g, { ...onto, st: Forwarding({ x: x, o: p }) })
     } else if (o != NONE) {
-      withTask(t, g, wrote(openSender(task), o))
+      val proven = STREAMS.exists(x =>
+        delivered(t, x).contains(o) and follows(t, x, o, task.unsent))
+      withTask(t, g, wrote(openSender(nextOf(t, task, o, proven)), o))
     } else if (runEnd(t, g) != NONE or t.aborted) {
       if (reachedFin(t, g, task)) finishTask(t, g, task)
       else resetTask(t, g, task)

@@ -58,6 +58,11 @@ impl<T> UpdateAnswers<T> {
         self.0.push_back(answer);
     }
 
+    /// The answers not yet handed out.
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub(super) async fn next(&mut self) -> T {
         match self.0.next().await {
             Some(answer) => answer,
@@ -393,7 +398,7 @@ mod tests {
 
                 for update in updates {
                     // Act
-                    let encoded = encode_request_update(update.request_id, &update);
+                    let encoded = encode_request_update(update.request_id, &update, false);
 
                     // Assert: a parameter a REQUEST_UPDATE omits keeps its value (§10.9), and NEW_GROUP_REQUEST goes in its own update
                     prop_assert_eq!(encoded.is_err(), unsendable(&update));

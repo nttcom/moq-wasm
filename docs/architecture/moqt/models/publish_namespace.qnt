@@ -1,11 +1,11 @@
 // A model of one namespace this side announces with PUBLISH_NAMESPACE, on a
 // session that follows GOAWAY (crates/moqt/src/modules/moqt):
 // - `Publisher::announce` / `begin_publish_namespace` (domains/publisher.rs):
-//   sends PUBLISH_NAMESPACE under the `carried` read lock, then
-//   `PublishedNamespaceRecord::insert` (domains/session_context.rs) inserts the
-//   record into `SessionContext::published_namespaces` and
-//   `CarriedRequests::published_namespaces`, and the handle's
-//   `NamespaceRecord` becomes `Recorded`.
+//   under the `carried` read lock, `PublishedNamespaceRecord::insert`
+//   (domains/session_context.rs) inserts the record into
+//   `SessionContext::published_namespaces` and
+//   `CarriedRequests::published_namespaces`, then PUBLISH_NAMESPACE is sent and
+//   the handle's `NamespaceRecord` becomes `Recorded`.
 // - `PendingPublishNamespace::accepted` (domains/pending_publish_namespace.rs):
 //   moves the handle to `NamespaceRecord::Answered`; on Rejected / Timeout /
 //   ProtocolViolation, `PublishedNamespaceRecord::forget` removes the `published_namespaces` entry, then
@@ -42,9 +42,12 @@
 // answers a PUBLISH_NAMESPACE when it receives it, and a control stream is
 // FIFO, so a message's effect at the peer is applied when it is sent.
 //
+// Not modelled: a `publish_namespace_done` while `announce` is still sending
+// can write PUBLISH_NAMESPACE_DONE before the PUBLISH_NAMESPACE, which
+// `publish_namespace_done`'s doc rules out.
+//
 // Switches (`publish_namespace_current` turns on the fixes the code
-// implements; `DONE_DURING_BEGIN` is a misuse `publish_namespace_done`'s doc
-// rules out):
+// implements):
 // - FORGET_ON_DROP: dropping a `PendingPublishNamespace` unanswered forgets
 //   its record, as a rejection does.
 // - FORGET_ON_CANCEL: an incoming PUBLISH_NAMESPACE_CANCEL forgets the
@@ -52,8 +55,6 @@
 // - WITHDRAW_ELSEWHERE: `forget`, once it holds the `carried` lock, sends
 //   PUBLISH_NAMESPACE_DONE on the other live connections, where a migration
 //   may have announced the namespace again meanwhile.
-// - DONE_DURING_BEGIN: the application may call `publish_namespace_done`
-//   before `begin_publish_namespace` returned.
 //
 // Check (from this directory, Java 21+ on PATH; `quint` is
 // @informalsystems/quint 0.34):
@@ -65,7 +66,7 @@
 // replays `publish_namespace_current` on a real session that follows GOAWAY
 // and its router, both connections on draft-14, and compares the state after
 // every step. `NamespaceStep` (crates/moqt/src/modules/test_support/
-// namespace_steps.rs) stops `announce` before `record`, each forget and
+// namespace_steps.rs) stops `announce` before `returns`, each forget and
 // `publish_namespace_done` before the `carried` read lock, and `migrate`
 // holding the write lock, until the test takes the next action.
 // - The peer answers the application's PUBLISH_NAMESPACE when `takeAnswer`
@@ -79,7 +80,6 @@ module publish_namespace {
   const FORGET_ON_DROP: bool
   const FORGET_ON_CANCEL: bool
   const WITHDRAW_ELSEWHERE: bool
-  const DONE_DURING_BEGIN: bool
 
   pure val C1 = "c1"
   pure val C2 = "c2"
@@ -88,7 +88,7 @@ module publish_namespace {
   // The application's `PendingPublishNamespace` and what `accepted` told it.
   type Handle =
     | NoHandle // not announced yet
-    | Sending  // PUBLISH_NAMESPACE written, `carried` read lock held, no record yet
+    | Sending  // recorded and written, `carried` read lock held
     | Pending  // `begin_publish_namespace` returned; the answer is not taken
     | Accepted // `accepted` returned Ok
     | Lost     // `accepted` returned SessionClosed; the record stays for the migration
@@ -150,24 +150,27 @@ module publish_namespace {
   def withdrawnOn(conns: Set[str]): str -> bool =
     CONNS.mapBy(c => if (conns.contains(c)) false else s.peer.get(c))
 
-  // `announce` up to `send_publish_namespace` returning: holds the `carried`
-  // read lock, so no migration runs. The peer answers at once.
+  // `announce` up to `send_publish_namespace` returning: records the
+  // namespace and sends, holding the `carried` read lock, so no migration
+  // runs. The peer answers at once.
   action begin(accepts: bool): bool = all {
     s.handle == NoHandle,
     s.migration != Locked,
     s' = {
       ...s,
       handle: Sending,
+      published: true,
+      carried: true,
       conn: s.current,
       answer: if (accepts) OkInFlight else ErrorInFlight,
       peer: if (accepts) s.peer.set(s.current, true) else s.peer,
     },
   }
 
-  // `announce` after the send: inserts both records, drops the read lock.
-  action record = all {
+  // `announce` after the send: returns the handle and drops the read lock.
+  action returns = all {
     s.handle == Sending,
-    s' = { ...s, handle: Pending, published: true, carried: true },
+    s' = { ...s, handle: Pending },
   }
 
   // `forget`'s first step: the `published_namespaces` entry goes.
@@ -222,7 +225,6 @@ module publish_namespace {
   // `publish_namespace_done` up to `read_carried().await`.
   action done = all {
     s.handle != NoHandle,
-    DONE_DURING_BEGIN or s.handle != Sending,
     s.intent == Wanted,
     s' = { ...s, intent: Withdrawing, published: false },
   }
@@ -286,7 +288,7 @@ module publish_namespace {
   action step = any {
     nondet accepts = Set(true, false).oneOf()
     begin(accepts),
-    record,
+    returns,
     takeAnswer,
     dropHandle,
     forgetCarried,
@@ -341,7 +343,6 @@ module publish_namespace_current {
     FORGET_ON_DROP = true,
     FORGET_ON_CANCEL = true,
     WITHDRAW_ELSEWHERE = true,
-    DONE_DURING_BEGIN = false,
   ).*
 }
 
@@ -353,7 +354,6 @@ module publish_namespace_without_drop_fix {
     FORGET_ON_DROP = false,
     FORGET_ON_CANCEL = true,
     WITHDRAW_ELSEWHERE = true,
-    DONE_DURING_BEGIN = false,
   ).*
 }
 
@@ -363,7 +363,6 @@ module publish_namespace_without_cancel_fix {
     FORGET_ON_DROP = true,
     FORGET_ON_CANCEL = false,
     WITHDRAW_ELSEWHERE = true,
-    DONE_DURING_BEGIN = false,
   ).*
 }
 
@@ -373,18 +372,5 @@ module publish_namespace_without_withdraw_fix {
     FORGET_ON_DROP = true,
     FORGET_ON_CANCEL = true,
     WITHDRAW_ELSEWHERE = false,
-    DONE_DURING_BEGIN = false,
-  ).*
-}
-
-// With every fix, an application that withdraws the namespace before
-// `begin_publish_namespace` returned still leaves a record behind.
-// expect: violation
-module publish_namespace_done_during_begin {
-  import publish_namespace(
-    FORGET_ON_DROP = true,
-    FORGET_ON_CANCEL = true,
-    WITHDRAW_ELSEWHERE = true,
-    DONE_DURING_BEGIN = true,
   ).*
 }

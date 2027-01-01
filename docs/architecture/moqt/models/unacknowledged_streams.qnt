@@ -11,7 +11,8 @@
 //   the stream is kept. The new stream is pushed last.
 // - `ack(s)` / `stop(s)`: the transport acknowledges the FIN
 //   (`poll_stopped` ready with `None`) or the peer stops the stream
-//   (`poll_stopped` ready with `Some(code)`). Both satisfy `poll_stopped`.
+//   (`poll_stopped` ready with `Some(code)`). Both satisfy `poll_stopped`,
+//   as a reset by this side does, which `ack` stands for on a held stream.
 // - `lockStream(s)` / `unlockStream(s)`: another task (for example
 //   `StreamSender::stopped`) holds or releases stream `s`'s mutex.
 // - `close`: `Session::close` starts. It calls
@@ -32,7 +33,8 @@
 // `Session::close` is still taken and observed ready. The model is one
 // connection with two streams; the multi-connection `join_all` in
 // `unacknowledged_streams_acknowledged`, the `Endpoint::wait_idle` after
-// `close_with_error`, reset streams, STOP_SENDING before `Session::close`,
+// `close_with_error`, reset unfinished streams, STOP_SENDING before
+// `Session::close`,
 // and transport details beyond ready/not-ready are not modeled.
 //
 // Switches:

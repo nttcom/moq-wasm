@@ -122,12 +122,8 @@ impl PendingProducerTask {
                 let malformed = failure
                     .as_ref()
                     .is_some_and(|failure| failure.code == RequestErrorCode::MalformedTrack);
-                if ctx
-                    .directory
-                    .pending_producer_ended(&entry, failure, attempt)
-                {
-                    ctx.directory.publisher_left(&ctx.cache_store, track_key);
-                }
+                ctx.directory
+                    .pending_producer_ended(&ctx.cache_store, &entry, failure, attempt);
                 if malformed {
                     MalformedTrackCleanup.handle(&ctx, track_key).await;
                 }
@@ -191,9 +187,8 @@ impl PendingProducerTask {
         tokio::select! {
             outcome = &mut answer => outcome,
             () = tokio::time::sleep(PATIENCE) => {
-                if ctx.directory.attempt_overdue(entry, attempt) {
-                    ctx.directory.publisher_left(&ctx.cache_store, track_key);
-                }
+                ctx.directory
+                    .attempt_overdue(&ctx.cache_store, entry, attempt);
                 answer.await
             }
         }
@@ -423,6 +418,7 @@ async fn end_if_publisher_gone(
 
 #[cfg(test)]
 mod tests {
+    use crate::modules::data_plane::cache::store::TrackCacheStore;
     use crate::modules::test_support::directory_fixtures::downstream_subscription;
     use std::{sync::OnceLock, time::Duration};
 
@@ -703,7 +699,7 @@ mod tests {
         assert_eq!(*new_creation.borrow(), CreationState::Creating);
         assert!(!table.begin_upstream_subscribe(&new_entry, LATE_PUBLISHER_SESSION, new_lookup));
         // Assert: its creator is its only pending producer, so ending it fails the creation
-        table.pending_producer_ended(&new_entry, None, new_lookup);
+        table.pending_producer_ended(&TrackCacheStore::new(), &new_entry, None, new_lookup);
         assert!(matches!(*new_creation.borrow(), CreationState::Failed(_)));
     }
 
@@ -830,7 +826,7 @@ mod tests {
 
         // Act: the SUBSCRIBE that created the track ends its own pending producer
         answer_through(table.clone(), repository, LATE_PUBLISHER_SESSION).await;
-        table.pending_producer_ended(reservation.entry(), None, lookup);
+        table.pending_producer_ended(&TrackCacheStore::new(), reservation.entry(), None, lookup);
 
         // Assert: no PUBLISH is coming, so the creation fails
         assert!(matches!(*creation.borrow(), CreationState::Failed(_)));

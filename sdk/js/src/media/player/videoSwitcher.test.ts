@@ -12,15 +12,30 @@ async function switchingToCamera(incomingLargestGroup?: bigint) {
   const outgoing = subscriptions.subscribed('video', 'camera_low')
   const played: string[] = []
   const handovers: SpliceStart[] = []
-  const switcher = new VideoSwitcher({
+  const abandoned: (string | undefined)[] = []
+  const switcher: VideoSwitcher = new VideoSwitcher({
     subscriptions,
     play: (trackName, groupId, object) => played.push(`${trackName} ${groupId}/${object.objectId}`),
     handedOver: (_next, start) => handovers.push(start),
+    incomingEnded: () => abandoned.push(switcher.abandon()),
     log: () => {}
   })
   await switcher.begin(outgoing, 'camera', CAMERA, 4n, 'camera_low')
-  return { subscriptions, switcher, played, handovers }
+  return { subscriptions, switcher, played, handovers, abandoned }
 }
+
+test('a rendition its publisher ends before it takes over is given up', async () => {
+  // Arrange
+  const { subscriptions, switcher, abandoned } = await switchingToCamera()
+
+  // Act
+  await subscriptions.endedByPublisher('camera')
+
+  // Assert
+  expect(switcher.waiting).toBe(false)
+  expect(abandoned).toEqual(['camera_low'])
+  expect(subscriptions.calls).toContain('close camera')
+})
 
 test('the incoming rendition takes over at the group after the newest outgoing one', async () => {
   // Arrange

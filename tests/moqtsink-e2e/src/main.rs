@@ -1,10 +1,10 @@
 use std::{collections::BTreeSet, env, time::Duration};
 
 use anyhow::{Context, Result, bail, ensure};
-use e2e_client::{connect, relay_url};
+use e2e_client::{accept_and_receive_fetch, connect, relay_url};
 use moqt::{
     Subscriber, Subscription, TrackName, TrackNamespace,
-    fetch::{Fetch, FetchOption},
+    fetch::FetchOption,
     object::{ContentExists, Location, Subgroup, TrackData},
     subscribe::SubscribeOption,
 };
@@ -134,22 +134,13 @@ async fn fetch_catalog_track_names(
             FetchOption::default(),
         )
         .await?;
-    let mut receiver = subscriber.accept_fetch_receiver(&handle).await?;
-    loop {
-        match tokio::time::timeout(RECEIVE_TIMEOUT, receiver.receive())
-            .await
-            .context("catalog FETCH timed out")??
-        {
-            Fetch::Object(object) => {
-                if !object.payload.is_empty() {
-                    let catalog: Catalog = serde_json::from_slice(&object.payload)?;
-                    return Ok(catalog.tracks.into_iter().map(|track| track.name).collect());
-                }
-            }
-            Fetch::UnknownRange { last } => bail!("catalog FETCH: unknown range through {last:?}"),
-            Fetch::End => bail!("catalog FETCH returned no object"),
-        }
-    }
+    let object = accept_and_receive_fetch(subscriber, &handle)
+        .await?
+        .into_iter()
+        .find(|object| !object.payload.is_empty())
+        .context("catalog FETCH returned no object")?;
+    let catalog: Catalog = serde_json::from_slice(&object.payload)?;
+    Ok(catalog.tracks.into_iter().map(|track| track.name).collect())
 }
 
 async fn expect_groups(

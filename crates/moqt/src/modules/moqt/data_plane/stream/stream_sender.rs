@@ -107,7 +107,7 @@ impl StreamSender {
     /// `ClosedStream`, as does every send after a successful reset.
     pub async fn reset(&self, error_code: u64) -> Result<(), TransportSendError> {
         self.reset_requested.send_replace(true);
-        let reset = self.send_stream.stream.lock().await.reset(error_code).await;
+        let reset = self.send_stream.reset(error_code).await;
         // A stream the transport did not reset answers later sends itself.
         if reset.is_err() {
             self.reset_requested.send_replace(false);

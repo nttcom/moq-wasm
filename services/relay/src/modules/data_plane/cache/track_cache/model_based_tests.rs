@@ -5,9 +5,8 @@ use std::{
     time::Duration,
 };
 
-use quint_replay::{
-    Trace, Value, action, map, nondet, replay_every_trace, set, tag, tuple, uint, var,
-};
+use quint_replay::{Step, by_index, replay_all};
+use serde::{Deserialize, Deserializer};
 use tokio::{sync::broadcast, time::Instant};
 
 use super::{GroupRunsToken, NextObject, OpenSubgroupGuard, SubgroupRun, TrackCache, location};
@@ -22,7 +21,8 @@ const GROUP_ID: u64 = 0;
 /// of the object it names.
 const EXPIRY_STEP: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Phase {
     Open,
     Fin,
@@ -30,7 +30,8 @@ enum Phase {
 }
 
 /// The model's `Result` of a reader's last poll.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Outcome {
     Waiting,
     Object,
@@ -39,9 +40,11 @@ enum Outcome {
     Aborted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 struct Reader {
+    #[serde(deserialize_with = "cursor")]
     cursor: ObjectCursor,
+    #[serde(rename = "result")]
     outcome: Outcome,
 }
 
@@ -54,101 +57,33 @@ impl Reader {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct State {
     phase: Phase,
+    #[serde(rename = "gen")]
     generation: usize,
+    #[serde(deserialize_with = "cursor")]
     boundary: ObjectCursor,
     cached: BTreeSet<u64>,
     expired: BTreeSet<u64>,
     /// (run generation, Object ID) pairs.
     evicted: BTreeSet<(usize, u64)>,
     /// Indexed by the generation of the run each reads.
+    #[serde(deserialize_with = "by_index")]
     readers: [Reader; 2],
-}
-
-struct Step {
-    action: String,
-    i: Option<u64>,
-    g: Option<usize>,
+    /// The model's own counter: the cache has none.
     next_id: u64,
-    state: State,
 }
 
-fn phase(value: &Value) -> Phase {
-    match tag(value) {
-        "Open" => Phase::Open,
-        "Fin" => Phase::Fin,
-        "Reset" => Phase::Reset,
-        other => panic!("unknown Phase {other}"),
-    }
-}
-
-fn outcome(value: &Value) -> Outcome {
-    match tag(value) {
-        "Waiting" => Outcome::Waiting,
-        "Object" => Outcome::Object,
-        "Evicted" => Outcome::Evicted,
-        "Finished" => Outcome::Finished,
-        "Aborted" => Outcome::Aborted,
-        other => panic!("unknown Result {other}"),
-    }
-}
-
-fn generation(value: &Value) -> usize {
-    usize::try_from(uint(value)).unwrap()
-}
-
-fn object_ids(value: &Value) -> BTreeSet<u64> {
-    set(value).iter().map(uint).collect()
-}
-
-impl Step {
-    fn new(state: &Value) -> Self {
-        let st = var(state, "st");
-        let readers: BTreeMap<usize, Reader> = map(&st["readers"])
-            .map(|(g, reader)| {
-                let reader = Reader {
-                    cursor: ObjectCursor::At(uint(&reader["cursor"])),
-                    outcome: outcome(&reader["result"]),
-                };
-                (generation(g), reader)
-            })
-            .collect();
-        Self {
-            action: action(state).to_owned(),
-            i: nondet(state, "i").map(uint),
-            g: nondet(state, "g").map(generation),
-            next_id: uint(&st["nextId"]),
-            state: State {
-                phase: phase(&st["phase"]),
-                generation: generation(&st["gen"]),
-                boundary: ObjectCursor::At(uint(&st["boundary"])),
-                cached: object_ids(&st["cached"]),
-                expired: object_ids(&st["expired"]),
-                evicted: set(&st["evicted"])
-                    .iter()
-                    .map(|pair| {
-                        let [g, i] = tuple(pair) else {
-                            panic!("an evicted object is a (generation, Object ID) pair");
-                        };
-                        (generation(g), uint(i))
-                    })
-                    .collect(),
-                readers: [readers[&0], readers[&1]],
-            },
-        }
-    }
-
-    fn i(&self) -> u64 {
-        self.i.expect("every step picks i")
-    }
+fn cursor<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ObjectCursor, D::Error> {
+    u64::deserialize(deserializer).map(ObjectCursor::At)
 }
 
 /// For each step that caches an object, by step index, the ordinal k of the
 /// `expire` that names that object: the k-th `expire` advances the clock to
 /// `k * EXPIRY_STEP`. An object no `expire` names never expires.
-fn expiry_ordinals(steps: &[Step]) -> BTreeMap<usize, u32> {
+fn expiry_ordinals(steps: &[Step<State>]) -> BTreeMap<usize, u32> {
     let mut cached_by = BTreeMap::new();
     let mut ordinals = BTreeMap::new();
     let mut expiries = 0;
@@ -158,14 +93,14 @@ fn expiry_ordinals(steps: &[Step]) -> BTreeMap<usize, u32> {
         };
         match step.action.as_str() {
             "insert" => {
-                cached_by.insert(before.next_id, index + 1);
+                cached_by.insert(before.state.next_id, index + 1);
             }
             "refill" => {
-                cached_by.insert(step.i(), index + 1);
+                cached_by.insert(step.pick("i"), index + 1);
             }
             "expire" => {
                 expiries += 1;
-                ordinals.insert(cached_by[&step.i()], expiries);
+                ordinals.insert(cached_by[&step.pick("i")], expiries);
             }
             _ => {}
         }
@@ -173,31 +108,71 @@ fn expiry_ordinals(steps: &[Step]) -> BTreeMap<usize, u32> {
     ordinals
 }
 
-struct Driver<'a> {
-    cache: &'a TrackCache,
+struct Driver {
+    /// Leaked, one per trace, for `guard` to borrow.
+    cache: &'static TrackCache,
     _runs: GroupRunsToken,
     subgroup_opened_receiver: broadcast::Receiver<SubgroupRun>,
-    guard: Option<OpenSubgroupGuard<'a>>,
+    guard: Option<OpenSubgroupGuard<'static>>,
     readers: [Reader; 2],
     expiry_ordinals: BTreeMap<usize, u32>,
+    steps_taken: usize,
     start: Instant,
 }
 
-impl<'a> Driver<'a> {
-    fn new(cache: &'a TrackCache, expiry_ordinals: BTreeMap<usize, u32>) -> Self {
+impl quint_replay::Driver for Driver {
+    type State = State;
+
+    async fn new(_index: usize, steps: &[Step<State>]) -> Self {
+        let cache: &'static TrackCache = Box::leak(Box::new(TrackCache::new()));
         let mut driver = Self {
             cache,
             _runs: cache.hold_group_runs(GROUP_ID),
             subgroup_opened_receiver: cache.subscribe_subgroup_opened(),
             guard: None,
             readers: [Reader::waiting_at(ObjectCursor::At(0)); 2],
-            expiry_ordinals,
+            expiry_ordinals: expiry_ordinals(steps),
+            steps_taken: 0,
             start: Instant::now(),
         };
         driver.open();
         driver
     }
 
+    async fn step(&mut self, before: &State, step: &Step<State>) {
+        self.steps_taken += 1;
+        match step.action.as_str() {
+            "insert" => self
+                .guard
+                .as_ref()
+                .expect("the subgroup is open")
+                .insert(self.object(before.next_id))
+                .expect("the track is well formed"),
+            "refill" => self
+                .cache
+                .insert(self.object(step.pick("i")))
+                .expect("the track is well formed"),
+            "expire" => tokio::time::advance(EXPIRY_STEP).await,
+            "removeObject" => self.cache.evict_object(location(GROUP_ID, step.pick("i"))),
+            "finish" => self.take_guard().finish(),
+            "reset" => drop(self.take_guard()),
+            "reopen" => self.open(),
+            "poll" => self.poll(step.pick("g")),
+            "stay" => {}
+            other => panic!("unknown action {other}"),
+        }
+    }
+
+    async fn check(&mut self, model: &State) {
+        let cache = self.observe(model);
+        assert_eq!(cache.cached, model.cached, "the cached objects");
+        assert_eq!(cache.evicted, model.evicted, "the evicted objects");
+        assert_eq!(cache.readers, model.readers, "the readers");
+        assert_eq!(cache, *model);
+    }
+}
+
+impl Driver {
     /// Like an egress reader, the reader of the announced run starts at the
     /// run's first object.
     fn open(&mut self) {
@@ -209,41 +184,18 @@ impl<'a> Driver<'a> {
         self.readers[run.generation] = Reader::waiting_at(run.first_object_id);
     }
 
-    fn object(&self, step: usize, object_id: u64) -> CachedObject {
+    fn object(&self, object_id: u64) -> CachedObject {
         CachedObject {
             expires_at: self
                 .expiry_ordinals
-                .get(&step)
+                .get(&self.steps_taken)
                 .map(|&ordinal| self.start + EXPIRY_STEP * ordinal),
             ..stream_object(GROUP_ID, object_id)
         }
     }
 
-    fn take_guard(&mut self) -> OpenSubgroupGuard<'a> {
+    fn take_guard(&mut self) -> OpenSubgroupGuard<'static> {
         self.guard.take().expect("the subgroup is open")
-    }
-
-    async fn step(&mut self, index: usize, before: &Step, step: &Step) {
-        match step.action.as_str() {
-            "insert" => self
-                .guard
-                .as_ref()
-                .expect("the subgroup is open")
-                .insert(self.object(index, before.next_id))
-                .expect("the track is well formed"),
-            "refill" => self
-                .cache
-                .insert(self.object(index, step.i()))
-                .expect("the track is well formed"),
-            "expire" => tokio::time::advance(EXPIRY_STEP).await,
-            "removeObject" => self.cache.evict_object(location(GROUP_ID, step.i())),
-            "finish" => self.take_guard().finish(),
-            "reset" => drop(self.take_guard()),
-            "reopen" => self.open(),
-            "poll" => self.poll(step.g.expect("every step picks g")),
-            "stay" => {}
-            other => panic!("unknown action {other}"),
-        }
     }
 
     fn poll(&mut self, generation: usize) {
@@ -275,13 +227,13 @@ impl<'a> Driver<'a> {
         };
     }
 
-    fn observe(&self) -> State {
+    fn observe(&self, model: &State) -> State {
         let ledger = self.cache.read();
         let key = stream_key(GROUP_ID);
         let phase = match (
             ledger.is_open(key),
             ledger.finished_subgroups.contains(&key),
-            ledger.aborted_subgroups.contains(&key),
+            ledger.aborted_subgroups.contains_key(&key),
         ) {
             (true, false, false) => Phase::Open,
             (false, true, false) => Phase::Fin,
@@ -314,38 +266,8 @@ impl<'a> Driver<'a> {
                 })
                 .collect(),
             readers: self.readers,
+            next_id: model.next_id,
         }
-    }
-
-    fn check(&self, model: &State) {
-        let cache = self.observe();
-        assert_eq!(cache.cached, model.cached, "the cached objects");
-        assert_eq!(cache.evicted, model.evicted, "the evicted objects");
-        assert_eq!(cache.readers, model.readers, "the readers");
-        assert_eq!(cache, *model);
-    }
-}
-
-async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
-    let steps: Vec<Step> = trace.states.iter().map(Step::new).collect();
-    let cache = TrackCache::new();
-    let mut driver = Driver::new(&cache, expiry_ordinals(&steps));
-    driver.check(&steps[0].state);
-    for (index, pair) in steps.windows(2).enumerate() {
-        let [before, step] = pair else {
-            unreachable!("windows of two");
-        };
-        eprintln!(
-            "{} step {}: {} i={:?} g={:?}",
-            trace.path.display(),
-            index + 1,
-            step.action,
-            step.i,
-            step.g
-        );
-        driver.step(index + 1, before, step).await;
-        driver.check(&step.state);
-        *replayed.entry(step.action.clone()).or_default() += 1;
     }
 }
 
@@ -353,5 +275,5 @@ async fn replay(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    replay_every_trace(replay);
+    replay_all::<Driver>();
 }

@@ -45,7 +45,7 @@ const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 /// How long a drain waits for the requests in progress. Cloud Run kills the
 /// process 10 s after `SIGTERM` and telemetry still has to flush in that time.
-const DRAIN_LIMIT: Duration = Duration::from_secs(8);
+pub const DRAIN_LIMIT: Duration = Duration::from_secs(8);
 
 /// Accepts connections on a listener and serves each over HTTP/1 on its own
 /// task. Dropping it stops accepting; connections already open run to their end

@@ -7,7 +7,7 @@ use crate::modules::moqt::{
         handler::update_answer::{self, SlotOutcome, UpdateAnswerSlot},
         namespace_interest::NamespaceInterest,
     },
-    domains::connection::WireRequestId,
+    domains::connection::LogicalRequestId,
 };
 
 pub(crate) type PrefixUpdateDecision = Result<(), (RequestErrorCode, String)>;
@@ -48,7 +48,7 @@ pub enum PrefixUpdateAnswer {
 /// later one waits for this one.
 #[derive(Clone, Debug)]
 pub struct SubscribeNamespaceUpdateHandler {
-    request_id: WireRequestId,
+    request_id: LogicalRequestId,
     track_namespace_prefix: TrackNamespace,
     new_track_namespace_prefix: TrackNamespace,
     interest: NamespaceInterest,
@@ -57,7 +57,7 @@ pub struct SubscribeNamespaceUpdateHandler {
 
 impl SubscribeNamespaceUpdateHandler {
     pub(crate) fn new(
-        request_id: WireRequestId,
+        request_id: LogicalRequestId,
         track_namespace_prefix: &TrackNamespace,
         new_track_namespace_prefix: &TrackNamespace,
         interest: NamespaceInterest,
