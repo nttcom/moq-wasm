@@ -16,7 +16,8 @@
 // only without the mark. The publisher may end the track at any time, which
 // the scheduler notices on a later wake. The control channel closes once the
 // subscription is gone and no update holds the mark; a value still unread
-// then is read before the closure.
+// then is read before the closure. The End Group ends the subscription only
+// once no opened run is unread.
 // An Opened wake can enqueue a cursor beyond the last cached object,
 // unlike a cache scan.
 // No eviction/pruning, datagram history, overflow, closure of the
@@ -60,7 +61,7 @@ module relay_egress_scheduler {
     enabled: bool, lower: int, observed: Set[int], duplicate: bool, invalid: bool,
     resuming: bool, taken: int, end: int,
     ended: bool, noticed: bool, exited: bool, lost: bool,
-    closed: bool, open: bool
+    closed: bool, open: bool, seen: int
   }
   var s: Sub
 
@@ -73,7 +74,7 @@ module relay_egress_scheduler {
       enabled: f, lower: at, observed: Set(), duplicate: false, invalid: false,
       resuming: false, taken: -1, end: end,
       ended: false, noticed: false, exited: end == 1 and at >= 4, lost: false,
-      closed: false, open: true
+      closed: false, open: true, seen: end
     }
   }
   action init = {
@@ -147,10 +148,6 @@ module relay_egress_scheduler {
     if (drained) { ...t, exited: true, lost: left(t) } else t
   }
 
-  // The two runs of the group whose opened event is still unread.
-  pure def unread(t: Sub): Set[int] =
-    if (t.opened == 0) Set() else Set(2*key(t.opened) + 1, 2*key(t.opened) + 2)
-
   type Wake = Opened | Lagged | Updated | Ended | Closed
   action wake(w: Wake): bool = {
     val consumed = { ...s,
@@ -158,19 +155,21 @@ module relay_egress_scheduler {
       opened: if (w == Opened) 0 else s.opened,
       lag: s.lag and w != Lagged, changed: s.changed and w != Updated }
     val pos = higher(s.start, if (s.restart) s.floor + 1 else s.position)
-    val scan = s.restart or w == Lagged
+    // The End Group moved out since the scheduler's last wake, past group 1,
+    // the only one that can lie beyond it.
+    val widened = s.seen < s.end and s.cache.get(1) != 0
+    val scan = s.restart or w == Lagged or widened
     val cached = groups.filter(k => k < s.end)
       .map(k => (2*k + 1).to(s.cache.get(k))).flatten().filter(r => loc(r) >= pos)
     val live = if (w == Opened and key(s.opened) < s.end and 4*key(s.opened) + 3 >= pos)
       Set(s.opened) else Set()
-    // A run past the End Group, taken alone, ends the subscription unscanned.
-    val past = w == Opened and not(scan) and key(s.opened) >= s.end
     val woken = { ...consumed, position: pos, restart: false,
       work: if (not(s.forward)) Set() else if (scan) cached else live,
-      enabled: s.forward, lower: higher(s.start, s.floor + 1) }
-    // `range_ended`, which a run taken alone inside the range does not reach.
-    val rangeEnded = s.end < 2 and (scan or w == Updated)
-      and (pos >= 4*s.end or groups.exists(k => k >= s.end and s.cache.get(k) != 0))
+      enabled: s.forward, lower: higher(s.start, s.floor + 1), seen: s.end }
+    // `range_ended`, once the receiver is empty.
+    val rangeEnded = s.end < 2 and woken.opened == 0 and not(woken.lag)
+      and (pos >= 4*s.end
+        or groups.exists(k => k >= s.end and s.cache.get(k) != 0))
     all {
       not(s.exited),
       s.work == Set(),
@@ -183,13 +182,7 @@ module relay_egress_scheduler {
       },
       s' = if (w == Ended) leave(consumed)
         else if (w == Closed) leave({ ...consumed, open: false })
-        else if (past) { ...woken, work: Set(), exited: true,
-          lost: left({ ...woken, work: Set() }) }
-        // Without a scan, the group whose event is still unread is not looked
-        // at, and after a lag nothing tells which groups that is.
-        else if (rangeEnded) { ...woken, exited: true,
-          lost: (scan or not(woken.lag)) and left({ ...woken,
-            observed: woken.observed.union(if (scan) Set() else unread(woken)) }) }
+        else if (rangeEnded) { ...woken, exited: true, lost: left(woken) }
         else leave(woken),
     }
   }
@@ -293,8 +286,9 @@ module relay_egress_scheduler {
   run heldExitsTest = begin(false, 0, false, 1)
     .then(take).then(arrive(0)).then(arrive(1)).then(endUpstream).then(wake(Ended))
     .then(all { s' = s, assert(not(s.exited)) })
-    .then(resume(true, 0, 1)).then(wake(Updated))
-    .then(all { s' = s, assert(s.exited and safety and s.work == Set(1)) })
+    .then(resume(true, 0, 1)).then(wake(Updated)).then(send(1))
+    .then(wake(Lagged)).then(send(1)).then(wake(Opened))
+    .then(all { s' = s, assert(s.exited and safety and s.observed == Set(1)) })
 
   run movedEndTest = begin(false, 0, false, 1)
     .then(take).then(arrive(1)).then(resume(true, 0, 2))
@@ -308,6 +302,22 @@ module relay_egress_scheduler {
     .then(all { s' = s, assert(not(s.exited)) })
     .then(wake(Updated)).then(wake(Closed))
     .then(all { s' = s, assert(s.exited and safety and s.observed == Set(1)) })
+
+  // Neither the update that sets the End Group nor a run past it ends the
+  // subscription while a run is unread.
+  run narrowedWithUnreadRunsTest = begin(true, 0, false, 2)
+    .then(arrive(0)).then(arrive(1)).then(update(true, 0, 1)).then(wake(Updated))
+    .then(all { s' = s, assert(not(s.exited)) })
+    .then(wake(Lagged)).then(send(1)).then(wake(Opened))
+    .then(all { s' = s, assert(s.exited and safety and s.observed == Set(1)) })
+
+  // A group a scan left out is scheduled once an update moves the End Group
+  // out, also before the queue is empty.
+  run widenedAfterScanTest = begin(true, 0, false, 1)
+    .then(arrive(1)).then(arrive(0)).then(wake(Lagged)).then(send(1))
+    .then(update(true, 0, 2)).then(wake(Updated)).then(send(1)).then(send(3))
+    .then(wake(Opened)).then(send(1))
+    .then(all { s' = s, assert(not(s.exited) and safety and s.observed == Set(1, 3)) })
 
   run givenUpTest = begin(false, 0, false, 1)
     .then(take).then(endUpstream).then(wake(Ended))

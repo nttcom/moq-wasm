@@ -174,7 +174,8 @@ impl EgressScheduler {
             self.schedule_cached_objects(&position, &control, &mut scheduled)
                 .await;
         }
-        let range_ended = self.range_ended(&position, &control, &delivery_control_receiver);
+        let range_ended = receiver.is_empty()
+            && self.range_ended(&position, &control, &delivery_control_receiver);
         let _ = ready_sender.send(());
         if range_ended {
             return SchedulerExit::EndGroupReached;
@@ -183,9 +184,9 @@ impl EgressScheduler {
         let mut upstream_end_receiver = self.upstream_end_receiver.clone();
         let mut upstream_ended = false;
         let mut delivery_control_open = true;
-        // A run past the End Group arrived under a control that has been
-        // replaced, so the cache is to be scanned again.
-        let mut missed = false;
+        // Groups from the End Group last scheduled by were left out: an update
+        // that moves it further brings them back.
+        let mut end_group = control.end_group_exclusive;
         loop {
             // An update not yet applied, or a change not yet seen, can still
             // give what the cache holds to be sent. `has_changed` fails on a
@@ -242,27 +243,28 @@ impl EgressScheduler {
                 .await;
             let control = *delivery_control_receiver.borrow();
             let restarted = position.follow(&control);
-            let rescan = std::mem::take(&mut missed) | restarted | matches!(wake, Wake::Lagged);
+            let previous_end = std::mem::replace(&mut end_group, control.end_group_exclusive);
+            let widened = previous_end.is_some_and(|end| {
+                !control.is_past_end(end) && !self.cache.groups_at_or_after(end).is_empty()
+            });
+            let rescan = widened | restarted | matches!(wake, Wake::Lagged);
             if !rescan && let Wake::Opened(run) = wake {
                 let group_id = run.key.group_id();
-                if control.is_past_end(group_id) {
-                    if *delivery_control_receiver.borrow() == control {
-                        return SchedulerExit::EndGroupReached;
-                    }
-                    missed = true;
-                } else if control.forward
+                if control.forward
+                    && !control.is_past_end(group_id)
                     && let Some(object_id) = position.first_object_id(group_id)
                 {
                     self.schedule(run, ObjectCursor::At(object_id), &control, &mut scheduled)
                         .await;
                 }
-                continue;
-            }
-            if rescan && control.forward {
+            } else if rescan && control.forward {
                 self.schedule_cached_objects(&position, &control, &mut scheduled)
                     .await;
             }
-            if self.range_ended(&position, &control, &delivery_control_receiver) {
+            // As for the upstream's end, a run still unread can be one to send.
+            if receiver.is_empty()
+                && self.range_ended(&position, &control, &delivery_control_receiver)
+            {
                 return SchedulerExit::EndGroupReached;
             }
         }
@@ -949,6 +951,85 @@ mod tests {
 
         // Assert
         assert_eq!(scheduler.exit().await, SchedulerExit::EndGroupReached);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_update_reaching_the_end_group_sends_the_groups_still_unread() {
+        for group_ids in [[2, 3], [3, 2]] {
+            // Arrange: two groups open while the scheduler waits to wake
+            let cache = Arc::new(TrackCache::new());
+            let steps = Arc::new(SchedulerSteps::default());
+            steps.hold();
+            let filter_type = FilterType::AbsoluteStart {
+                location: location(0, 0),
+            };
+            let control = DeliveryControl::new(128, true, &filter_type, None);
+            let mut scheduler = start_scheduler_stepped(
+                cache.clone(),
+                control,
+                GroupOrder::Ascending,
+                steps.clone(),
+            )
+            .await;
+            settle().await;
+            let _groups = group_ids.map(|group_id| cache.open_subgroup(stream_key(group_id)));
+
+            // Act: End Group 2 is set, and taken before the groups
+            scheduler.delivery_control_sender.send_modify(|control| {
+                control.apply_update(DeliveryControl::from_subscribe_update(
+                    true,
+                    location(0, 0),
+                    3,
+                ));
+            });
+            steps.release(SchedulerWake::Updated);
+            settle().await;
+            while steps.is_waiting() {
+                steps.release(SchedulerWake::Opened);
+                settle().await;
+            }
+
+            // Assert: only group 2 is in range
+            assert_eq!(scheduler.exit().await, SchedulerExit::EndGroupReached);
+            let sent: Vec<_> = std::iter::from_fn(|| scheduler.task_receiver.try_recv().ok())
+                .map(|task| task.key)
+                .collect();
+            assert_eq!(sent, [stream_key(2)], "{group_ids:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_end_group_moved_out_brings_back_a_group_taken_past_it() {
+        // Arrange: groups 1 and 0 open, and the End Group is 0
+        let cache = Arc::new(TrackCache::new());
+        let steps = Arc::new(SchedulerSteps::default());
+        steps.hold();
+        let control = DeliveryControl::from_subscribe_update(true, location(0, 0), 1);
+        let mut scheduler =
+            start_scheduler_stepped(cache.clone(), control, GroupOrder::Ascending, steps.clone())
+                .await;
+        settle().await;
+        let _groups = [1, 0].map(|group_id| cache.open_subgroup(stream_key(group_id)));
+        steps.release(SchedulerWake::Opened);
+        settle().await;
+
+        // Act: the End Group moves to 1 while group 0 is still unread
+        scheduler.delivery_control_sender.send_modify(|control| {
+            control.apply_update(DeliveryControl::from_subscribe_update(
+                true,
+                location(0, 0),
+                2,
+            ));
+        });
+        steps.release(SchedulerWake::Updated);
+        settle().await;
+
+        // Assert
+        let sent: Vec<_> = std::iter::from_fn(|| scheduler.task_receiver.try_recv().ok())
+            .map(|task| task.key)
+            .collect();
+        assert_eq!(sent, [stream_key(0), stream_key(1)]);
+        assert!(!scheduler.handle.is_finished());
     }
 
     #[tokio::test]
