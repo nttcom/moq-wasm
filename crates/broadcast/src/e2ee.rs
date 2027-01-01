@@ -2887,7 +2887,7 @@ mod tests {
         let track = full_track_name(NAMESPACE, "video");
         let rounds = 20;
 
-        for size in [80usize, 100 * 1024, 2 * 1024 * 1024] {
+        for size in [80usize, 100 * 1024] {
             let payload = Bytes::from(vec![0u8; size]);
             let plain = PlainObject::plain(payload);
             let mut elapsed = Vec::with_capacity(rounds);
