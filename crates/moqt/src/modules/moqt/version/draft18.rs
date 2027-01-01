@@ -7,6 +7,7 @@ mod namespace_subscriptions;
 pub(crate) mod objects;
 pub(crate) mod parameters;
 mod publish_blocked;
+mod request_id_set;
 pub(crate) mod request_streams;
 mod request_updates;
 pub(crate) mod sent_requests;
@@ -22,6 +23,7 @@ use std::{
 };
 
 use bytes::BytesMut;
+use request_id_set::RequestIdSet;
 use tokio::sync::watch;
 
 use crate::{
@@ -190,12 +192,14 @@ enum RequestEnd {
     PeerWithdrawal,
 }
 
-#[derive(Default)]
 struct Requests {
     outgoing: HashMap<WireRequestId, RequestStream>,
     incoming: HashMap<WireRequestId, RequestStream>,
-    peer_request_ids: HashSet<WireRequestId>,
-    delivered: HashSet<WireRequestId>,
+    peer_request_ids: RequestIdSet,
+    /// The peer's Request IDs a Joining FETCH has no reason to wait for: a
+    /// request delivered, or refused or withdrawn before delivery, and a
+    /// REQUEST_UPDATE.
+    settled: RequestIdSet,
     advertised: HashMap<TrackNamespace, WireRequestId>,
     withdrawn: HashSet<WireRequestId>,
     subscriptions: TrackSubscriptions,
@@ -211,7 +215,7 @@ pub(crate) struct ControlChannel {
     synthetic_request_id: AtomicU64,
     peer_parity: u64,
     requests: std::sync::Mutex<Requests>,
-    request_delivered: tokio::sync::Notify,
+    request_settled: tokio::sync::Notify,
     pub(super) peer_reads_trace_context: bool,
     namespace_writes: tokio::sync::Mutex<()>,
     binding: std::sync::OnceLock<Binding>,
@@ -249,6 +253,20 @@ fn encode_error(source: anyhow::Error) -> TransportSendError {
     TransportSendError::Unencodable { source }
 }
 
+impl Requests {
+    fn new(peer_first_request_id: u64) -> Self {
+        Self {
+            outgoing: HashMap::new(),
+            incoming: HashMap::new(),
+            peer_request_ids: RequestIdSet::new(peer_first_request_id),
+            settled: RequestIdSet::new(peer_first_request_id),
+            advertised: HashMap::new(),
+            withdrawn: HashSet::new(),
+            subscriptions: TrackSubscriptions::default(),
+        }
+    }
+}
+
 impl ControlChannel {
     fn new(control: StreamSender, first_request_id: u64, peer_reads_trace_context: bool) -> Self {
         Self {
@@ -258,8 +276,8 @@ impl ControlChannel {
             written_request_id_end: AtomicU64::new(first_request_id),
             synthetic_request_id: AtomicU64::new(u64::MAX - 1 + first_request_id),
             peer_parity: 1 - first_request_id,
-            requests: std::sync::Mutex::new(Requests::default()),
-            request_delivered: tokio::sync::Notify::new(),
+            requests: std::sync::Mutex::new(Requests::new(1 - first_request_id)),
+            request_settled: tokio::sync::Notify::new(),
             namespace_writes: tokio::sync::Mutex::new(()),
             binding: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -320,11 +338,7 @@ impl ControlChannel {
     }
 
     fn next_peer_request_id(&self) -> u64 {
-        self.requests()
-            .peer_request_ids
-            .iter()
-            .max()
-            .map_or(self.peer_parity, |largest| largest.get() + 2)
+        self.requests().peer_request_ids.past_largest()
     }
 
     fn deliver_request(
@@ -340,12 +354,12 @@ impl ControlChannel {
         requests.incoming.insert(request_id, stream);
         emit();
         drop(requests);
-        self.mark_delivered(request_id);
+        self.mark_settled(request_id);
     }
 
-    fn mark_delivered(&self, request_id: WireRequestId) {
-        self.requests().delivered.insert(request_id);
-        self.request_delivered.notify_waiters();
+    fn mark_settled(&self, request_id: WireRequestId) {
+        self.requests().settled.insert(request_id.get());
+        self.request_settled.notify_waiters();
     }
 
     /// Waits for the request a Joining FETCH names to be delivered first,
@@ -361,23 +375,22 @@ impl ControlChannel {
         if joining_request_id.get() % 2 != self.peer_parity || joining_request_id >= request_id {
             return;
         }
-        let delivered = async {
+        let settled = async {
             loop {
-                let notified = self.request_delivered.notified();
+                let notified = self.request_settled.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if self.requests().delivered.contains(&joining_request_id) {
+                if self.requests().settled.contains(joining_request_id.get()) {
                     return;
                 }
                 notified.await;
             }
         };
-        let _ = executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, delivered).await;
+        let _ = executor::timeout(version::CONTROL_MESSAGE_RESPONSE_TIMEOUT, settled).await;
     }
 
     fn accept_peer_request_id(&self, request_id: WireRequestId) -> bool {
-        request_id.get() % 2 == self.peer_parity
-            && self.requests().peer_request_ids.insert(request_id)
+        self.requests().peer_request_ids.insert(request_id.get())
     }
 
     fn synthetic_request_id(&self) -> WireRequestId {
@@ -5087,7 +5100,7 @@ mod tests {
     #[tokio::test]
     async fn a_publish_with_a_mandatory_track_property_is_refused() {
         // Arrange
-        let (client, _server) =
+        let (client, server) =
             spawn_connected_draft18_sessions("draft18-mandatory-publish", "moqt").await;
 
         // Act
@@ -5107,6 +5120,10 @@ mod tests {
             panic!("expected REQUEST_ERROR, got {response:?}");
         };
         assert_eq!(error.code, RequestErrorCode::UnsupportedExtension);
+        // The client's first Request ID: a Joining FETCH naming it must not wait
+        let connection = server.context().connection();
+        let channel = ControlChannel::of(&connection);
+        assert!(channel.requests().settled.contains(0));
     }
 
     #[tokio::test]
@@ -5537,12 +5554,21 @@ mod tests {
         client: &crate::Session,
         server: &crate::Session,
     ) -> (StreamSender, MessageReceiver, SubscribeHandler) {
+        let (sender, receiver, _) = send_raw_subscribe(client).await;
+        let SessionEvent::Subscribe(handler) = next_event(server).await else {
+            panic!("expected SUBSCRIBE");
+        };
+        (sender, receiver, handler)
+    }
+
+    async fn send_raw_subscribe(client: &crate::Session) -> (StreamSender, MessageReceiver, u64) {
         let connection = client.publisher().session.connection();
         let (send_stream, receive_stream) = connection.transport.open_bi().await.unwrap();
         let sender = StreamSender::new(send_stream);
         let receiver = MessageReceiver::new(receive_stream, MessageDecoder);
+        let request_id = connection.control.take_request_id().await.get();
         let subscribe = messages::encode_subscribe(&Subscribe {
-            request_id: connection.control.take_request_id().await.get(),
+            request_id,
             track_namespace: TrackNamespace::from(["ns"]),
             track_name: TrackName::from("track"),
             subscriber_priority: 128,
@@ -5557,10 +5583,29 @@ mod tests {
         })
         .unwrap();
         sender.send(&subscribe).await.unwrap();
-        let SessionEvent::Subscribe(handler) = next_event(server).await else {
-            panic!("expected SUBSCRIBE");
-        };
-        (sender, receiver, handler)
+        (sender, receiver, request_id)
+    }
+
+    #[tokio::test]
+    async fn a_subscribe_withdrawn_while_it_waits_is_settled() {
+        // Arrange: a second SUBSCRIBE of a track waits for the first to end
+        let (client, server) = in_memory_draft18_sessions().await;
+        let _first = raw_subscription(&client, &server).await;
+        let (sender, _receiver, request_id) = send_raw_subscribe(&client).await;
+
+        // Act: the subscriber ends it, and a later Joining FETCH names it
+        sender.close().await.unwrap();
+        let connection = server.context().connection();
+        let channel = ControlChannel::of(&connection);
+        channel
+            .wait_joining_request(
+                WireRequestId::new(request_id + 2),
+                WireRequestId::new(request_id),
+            )
+            .await;
+
+        // Assert
+        assert!(channel.requests().settled.contains(request_id));
     }
 
     async fn raw_subscription(

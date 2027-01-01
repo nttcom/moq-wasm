@@ -278,7 +278,7 @@ impl IncomingRequestTask {
         }
         if request_namespace(&message).is_some_and(is_not_for_applications) {
             // A Joining FETCH may name the refused SUBSCRIBE.
-            channel.mark_delivered(request_id);
+            channel.mark_settled(request_id);
             Self::reject(
                 sender,
                 RequestErrorCode::TrackDoesNotExist,
@@ -299,6 +299,7 @@ impl IncomingRequestTask {
         let mut default_publisher_priority = messages::DEFAULT_PUBLISHER_PRIORITY;
         if let Message::Publish { publish } = &message {
             if let Some(rejection) = refused_track(request_id, &publish.track_properties) {
+                channel.mark_settled(request_id);
                 Self::reject(sender, rejection.code, &rejection.reason).await;
                 return None;
             }
@@ -317,7 +318,10 @@ impl IncomingRequestTask {
             .await
             {
                 Ok(Some(admission)) => admission,
-                Ok(None) => return None,
+                Ok(None) => {
+                    channel.mark_settled(request_id);
+                    return None;
+                }
                 Err(()) => Admission::Duplicate,
             };
             match admission {

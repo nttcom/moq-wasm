@@ -384,15 +384,9 @@ impl Replay {
             usize::from(model.entry_present),
             "incoming entries"
         );
-        let peer_ids: Vec<u64> = {
-            let mut ids: Vec<u64> = requests
-                .peer_request_ids
-                .iter()
-                .map(|id| id.get())
-                .collect();
-            ids.sort_unstable();
-            ids
-        };
+        let peer_ids: Vec<u64> = (0..requests.peer_request_ids.past_largest())
+            .filter(|&id| requests.peer_request_ids.contains(id))
+            .collect();
         assert_eq!(
             peer_ids,
             model.peer_ids.iter().copied().collect::<Vec<_>>(),
