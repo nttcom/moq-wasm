@@ -1118,7 +1118,8 @@ export class LivePlayer {
     for (const media of this.playingMedia()) {
       if (paused || this.cmafReviewHeld()) {
         media.pause()
-      } else {
+      } else if (!media.ended) {
+        // `play` would start an ended review over; its sink plays on when more arrives.
         void media.play().catch(() => undefined)
       }
     }
@@ -1885,10 +1886,17 @@ export class LivePlayer {
     )
   }
 
-  private async finishLiveReview(session: ReviewSession, throughMicros: number | undefined): Promise<void> {
-    if (throughMicros !== undefined) {
+  /// Resolves once what the review has handed to its playout has played, up to `throughMicros` for LOC.
+  private async waitUntilPlayed(session: ReviewSession, throughMicros: number | undefined): Promise<void> {
+    if (this.packaging === 'cmaf') {
+      await this.cmafReview.playOut(session.isCurrent)
+    } else if (throughMicros !== undefined) {
       await this.locReview.playout.waitUntilDue(throughMicros, session.isCurrent)
     }
+  }
+
+  private async finishLiveReview(session: ReviewSession, throughMicros: number | undefined): Promise<void> {
+    await this.waitUntilPlayed(session, throughMicros)
     if (session.isCurrent()) {
       this.endReview()
     }
@@ -1898,9 +1906,7 @@ export class LivePlayer {
     if (this.group) {
       return
     }
-    if (throughMicros !== undefined) {
-      await this.locReview.playout.waitUntilDue(throughMicros, session.isCurrent)
-    }
+    await this.waitUntilPlayed(session, throughMicros)
     if (!session.isCurrent()) {
       return
     }
