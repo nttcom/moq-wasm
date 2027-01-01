@@ -5,9 +5,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 source tests/compose-relays.sh
 
-export RELAY_STDOUT_FILTER="${RELAY_STDOUT_FILTER:-relay=info,moqt=info}"
-export RELAY_LOG_FILTER="${RELAY_LOG_FILTER:-relay=info,moqt=info}"
-
 APPS_FILE="services/vts/apps.example.json"
 APP_ID="ac8adbc8-a2ff-4c41-9f5e-fdaed5e1e65e"
 OTHER_APP_ID="9f1c2a3b-4d5e-4f60-8a7b-1c2d3e4f5a6b"

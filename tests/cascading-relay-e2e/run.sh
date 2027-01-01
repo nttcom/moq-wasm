@@ -5,8 +5,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 source tests/compose-relays.sh
 
-export RELAY_STDOUT_FILTER="${RELAY_STDOUT_FILTER:-relay=info,moqt=info}"
-export RELAY_LOG_FILTER="${RELAY_LOG_FILTER:-relay=info,moqt=info}"
 RESULT_LOG="$(mktemp)"
 
 cleanup() {

@@ -1,3 +1,36 @@
+x-relay: &relay
+  env_file:
+    - path: .env
+      required: false
+  # Lets AUTH_VTS_URL name a VTS running on the host, as the E2E runners do.
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  # Playwright pins the host certificate SPKI; relay must serve the same keypair.
+  volumes:
+    - ./services/relay/keys:/workspace/services/relay/keys:ro
+  depends_on:
+    redis:
+      condition: service_healthy
+    vts:
+      condition: service_started
+
+x-relay-environment: &relay-environment
+  # The relays share the self-signed certificate of the keys volume, whose
+  # SAN names relay-a and relay-b, so each trusts it to dial the other.
+  RELAY_INNER_CA_FILE: /workspace/services/relay/keys/cert.pem
+  RELAY_PORT: "443"
+  RELAY_INNER_PORT: "444"
+  REDIS_URL: redis://redis:6379
+  AUTH_VTS_URL: ${AUTH_VTS_URL:-http://vts:8081/verify}
+  OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-true}
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://clickstack-otel-collector:4317}
+  RELAY_STDOUT_FILTER: ${RELAY_STDOUT_FILTER:-relay=info,moqt=info}
+  RELAY_OTEL_FILTER: ${RELAY_OTEL_FILTER:-relay=info,moqt=info}
+  RELAY_LOG_FILTER: ${RELAY_LOG_FILTER:-relay=info,moqt=info}
+  RELAY_CACHE_TTL_SECS: ${RELAY_CACHE_TTL_SECS:-}
+  RELAY_CACHE_EVICT_INTERVAL_SECS: ${RELAY_CACHE_EVICT_INTERVAL_SECS:-}
+  RELAY_MOQT_VERSIONS: ${RELAY_MOQT_VERSIONS:-}
+
 services:
   redis:
     image: redis:8.8.0@sha256:2838d5524559494f6f1cd66e97e76b200d64a633a8614200620755ed395daf32
@@ -55,83 +88,30 @@ services:
       - "8083:8083"
 
   relay-a:
+    <<: *relay
     image: ${RELAY_A_IMAGE:-moqt-relay:local}
-    env_file:
-      - path: .env
-        required: false
     environment:
+      <<: *relay-environment
       RELAY_ID: relay-a
       RELAY_ADVERTISE_HOST: relay-a
-      # The relays share the self-signed certificate mounted below, whose SAN
-      # names relay-a and relay-b, so each trusts it to dial the other.
-      RELAY_INNER_CA_FILE: /workspace/services/relay/keys/cert.pem
       RELAY_PUBLIC_HOST: localhost:4433
-      RELAY_PORT: "443"
-      RELAY_INNER_PORT: "444"
-      REDIS_URL: redis://redis:6379
-      AUTH_VTS_URL: ${AUTH_VTS_URL:-http://vts:8081/verify}
       # Development relay token for this relay, minted from apps.example.json (see services/vts/README.md).
       AUTH_RELAY_TOKEN: ${AUTH_RELAY_TOKEN:-eyJhbGciOiJIUzI1NiJ9.eyJhcHBJZCI6IjExMTExMTExLTIyMjItMzMzMy00NDQ0LTU1NTU1NTU1NTU1NSIsInB1Ymxpc2giOiIiLCJzdWJzY3JpYmUiOiIiLCJpYXQiOjE3OTMwODE5ODUsImV4cCI6MjEwODQ0MTk4NSwicmVsYXlJZCI6InJlbGF5LWEifQ.DyVb-XVwjuYKppQCGu2yI-n5-ENrlSou8Akmb4pBqU0}
-      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-true}
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://clickstack-otel-collector:4317}
-      RELAY_STDOUT_FILTER: ${RELAY_STDOUT_FILTER:-relay=info,moqt=info}
-      RELAY_OTEL_FILTER: ${RELAY_OTEL_FILTER:-relay=info,moqt=info}
-      RELAY_LOG_FILTER: ${RELAY_LOG_FILTER:-relay=info,moqt=info}
-      RELAY_CACHE_TTL_SECS: ${RELAY_CACHE_TTL_SECS:-}
-      RELAY_CACHE_EVICT_INTERVAL_SECS: ${RELAY_CACHE_EVICT_INTERVAL_SECS:-}
-      RELAY_MOQT_VERSIONS: ${RELAY_MOQT_VERSIONS:-}
     ports:
       - "4433:443/udp"
-    # Lets AUTH_VTS_URL name a VTS running on the host, as the E2E runners do.
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    # Playwright pins the host certificate SPKI; relay must serve the same keypair.
-    volumes:
-      - ./services/relay/keys:/workspace/services/relay/keys:ro
-    depends_on:
-      redis:
-        condition: service_healthy
-      vts:
-        condition: service_started
 
   relay-b:
+    <<: *relay
     image: ${RELAY_B_IMAGE:-moqt-relay:local}
-    env_file:
-      - path: .env
-        required: false
     environment:
+      <<: *relay-environment
       RELAY_ID: relay-b
       RELAY_ADVERTISE_HOST: relay-b
-      # The relays share the self-signed certificate mounted below, whose SAN
-      # names relay-a and relay-b, so each trusts it to dial the other.
-      RELAY_INNER_CA_FILE: /workspace/services/relay/keys/cert.pem
       RELAY_PUBLIC_HOST: localhost:4434
-      RELAY_PORT: "443"
-      RELAY_INNER_PORT: "444"
-      REDIS_URL: redis://redis:6379
-      AUTH_VTS_URL: ${AUTH_VTS_URL:-http://vts:8081/verify}
       # Development relay token for this relay, minted from apps.example.json (see services/vts/README.md).
       AUTH_RELAY_TOKEN: ${AUTH_RELAY_TOKEN:-eyJhbGciOiJIUzI1NiJ9.eyJhcHBJZCI6IjExMTExMTExLTIyMjItMzMzMy00NDQ0LTU1NTU1NTU1NTU1NSIsInB1Ymxpc2giOiIiLCJzdWJzY3JpYmUiOiIiLCJpYXQiOjE3OTMwODE5ODUsImV4cCI6MjEwODQ0MTk4NSwicmVsYXlJZCI6InJlbGF5LWIifQ.Di7-8H0eJQZqDWhfrKzNMTPJHTHaTvbK38lP0QfstG4}
-      OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-true}
-      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://clickstack-otel-collector:4317}
-      RELAY_STDOUT_FILTER: ${RELAY_STDOUT_FILTER:-relay=info,moqt=info}
-      RELAY_OTEL_FILTER: ${RELAY_OTEL_FILTER:-relay=info,moqt=info}
-      RELAY_LOG_FILTER: ${RELAY_LOG_FILTER:-relay=info,moqt=info}
-      RELAY_CACHE_TTL_SECS: ${RELAY_CACHE_TTL_SECS:-}
-      RELAY_CACHE_EVICT_INTERVAL_SECS: ${RELAY_CACHE_EVICT_INTERVAL_SECS:-}
-      RELAY_MOQT_VERSIONS: ${RELAY_MOQT_VERSIONS:-}
     ports:
       - "4434:443/udp"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    # Playwright pins the host certificate SPKI; relay must serve the same keypair.
-    volumes:
-      - ./services/relay/keys:/workspace/services/relay/keys:ro
-    depends_on:
-      redis:
-        condition: service_healthy
-      vts:
-        condition: service_started
 
   clickhouse:
     profiles:

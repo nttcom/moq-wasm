@@ -5,9 +5,6 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 source tests/compose-relays.sh
 
-export RELAY_STDOUT_FILTER="${RELAY_STDOUT_FILTER:-relay=info,moqt=info}"
-export RELAY_LOG_FILTER="${RELAY_LOG_FILTER:-relay=info,moqt=info}"
-
 trap stop_compose_relays EXIT
 
 # object-dedup-e2e talks to a single relay, so only relay-a (and its redis)
