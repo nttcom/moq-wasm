@@ -24,7 +24,7 @@ runs:
         [[ "$EVENT_NAME" == pull_request ]] && base=HEAD^1
 
         if [[ -n "$base" && ! "$base" =~ ^0+$ ]] && git cat-file -e "$base^{commit}" 2>/dev/null; then
-          git diff --name-only "$base" HEAD > changed-files.txt
+          git diff --name-only --no-renames "$base" HEAD > changed-files.txt
         else
           base=
           git ls-tree -r --name-only HEAD > changed-files.txt
