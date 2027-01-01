@@ -145,6 +145,7 @@ impl Drop for OpenSubgroupGuard<'_> {
             self.publisher_peer,
             self.epoch,
             self.first_object_id.get().copied(),
+            *self.last_object_id(),
             self.finished,
         );
     }
@@ -207,7 +208,7 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey, publisher_peer: SessionPeer) -
     }
     ledger.number_runs_of(key.group_id());
     if matches!(key, SubgroupKey::Datagram { .. }) {
-        ledger.record_if_reopening_aborted_datagrams(key);
+        ledger.record_reopening_if_aborted(key);
         if !ledger.is_open(key) {
             ledger.open_datagram_run(key);
         }
@@ -230,6 +231,7 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey, publisher_peer: SessionPeer) -
                 epoch: *last_open_epoch,
                 earliest_first_object_id: None,
                 any_finished: false,
+                lost_from: None,
             }
         });
     open.guards += 1;
@@ -371,6 +373,7 @@ impl TrackCache {
         publisher_peer: SessionPeer,
         epoch: SubgroupEpoch,
         first_object_id: Option<u64>,
+        last_object_id: Option<u64>,
         finished: bool,
     ) {
         {
@@ -392,6 +395,13 @@ impl TrackCache {
             open.silent_guards -= usize::from(first_object_id.is_none());
             let is_stream = matches!(key, SubgroupKey::Stream { .. });
             open.any_finished |= finished;
+            if !finished {
+                // A datagram run may have lost any ID.
+                let from = last_object_id
+                    .filter(|_| is_stream)
+                    .map_or(ObjectCursor::At(0), ObjectCursor::after);
+                open.lost_from = Some(open.lost_from.map_or(from, |earlier| earlier.min(from)));
+            }
             if finished
                 && is_stream
                 && let Some(first) = first_object_id
@@ -418,6 +428,8 @@ impl TrackCache {
                 return;
             }
             let completed = finishes_every_stream || !is_stream && open.any_finished;
+            // Without such a stream the head of the run is missing.
+            let lost_from = open.lost_from.unwrap_or(ObjectCursor::At(0));
             live.open_subgroups.remove(&key);
             let stream_group_closed = is_stream && !live.has_open_stream();
             let knowledge_frontier = live.knowledge_frontier;
@@ -432,7 +444,7 @@ impl TrackCache {
                 ledger.finished_subgroups.insert(key);
             }
             if !completed {
-                ledger.aborted_subgroups.insert(key);
+                ledger.aborted_subgroups.insert(key, lost_from);
             }
             let group_complete = stream_group_closed && !ledger.is_group_aborted(group_id);
             // A group closed without a live object says nothing about its objects:
@@ -528,7 +540,9 @@ impl TrackCache {
                 (Some(object), None) => Some(NextObject::Object(object)),
                 (None, None) if run_end.is_some() => Some(NextObject::Aborted),
                 (None, None) if ledger.is_open_for(key, subscriber_peer) => None,
-                (None, None) if ledger.is_open(key) || ledger.aborted_subgroups.contains(&key) => {
+                (None, None)
+                    if ledger.is_open(key) || ledger.aborted_subgroups.contains_key(&key) =>
+                {
                     Some(NextObject::Aborted)
                 }
                 (None, None) => Some(NextObject::Finished),
@@ -685,7 +699,7 @@ impl TrackCache {
         end_exclusive: Option<u64>,
     ) -> Result<Option<Arc<CachedObject>>, FetchInterrupted> {
         self.wait_until(|ledger| {
-            if ledger.reopen_count_in_group(group_id) != reopen_count {
+            if ledger.reopen_count_in_group(group_id, end_exclusive) != reopen_count {
                 return Some(Err(FetchInterrupted::Incomplete));
             }
             let range_end = end_exclusive.map_or_else(
