@@ -4,7 +4,7 @@
 
 ## What
 
-`object_store` (`default-features = false`, features: `fs`, `gcp`) stores objects in Google Cloud Storage, or in a local directory through `file://` URLs. `url` parses the store URL, because `object_store::parse_url_opts` takes a `url::Url` ([url.md](url.md)).
+`object_store` (`default-features = false`, features: `fs`, `gcp`) stores objects in Google Cloud Storage, or in a local directory through `file://` URLs.
 
 ## Context
 
@@ -29,9 +29,3 @@ Use `object_store` with `fs` and `gcp`.
 - `PutMode::Create` and `PutMode::Update` map directly to GCS generation preconditions.
 
 `object_store` stores the app registry, bot state, and recordings; `google-cloud` covers metadata tokens and token verification.
-
-## Usage
-
-- **`recorder`** (2026-10-16): Builds the store from `--upload` and uploads closed recording files ([recorder/architecture.md](../recorder/architecture.md)).
-- **`bot-dispatcher`** (2026-11-18): `store.rs` keeps bot records, stop flags, and per-room holders in GCS or a local directory.
-- **`app-registry`** (2026-12-18): `object_storage.rs` reads and conditionally replaces the shared app registry object in GCS.

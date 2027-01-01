@@ -253,7 +253,7 @@ Each outbound request runs in its own span, with the wire `request_id` of its la
 - **When the session ends, `Subscription::done` resolves before the readers end**, so a caller can tell an ended session (`None`) from an ended track.
 - **Priority before data**: a stream's priority is set before its header is written.
 - **`Session::close`** waits up to 2 s until finished streams are acknowledged, because closing a QUIC connection discards what is not (RFC 9000 §10.2). QMux has no acknowledgement, so there it waits until the FIN is written to the WebSocket.
-- **Runtime**: the session stack uses `modules/executor`, never Tokio I/O or `std::time::Instant`, so it runs on `wasm32`. `set_spawn_wrapper` carries telemetry scopes into spawned tasks.
+- **Runtime**: the session stack uses `modules/executor`, never Tokio I/O or `std::time::Instant`, so it runs on `wasm32`. `tokio::time` panics there, and `JoinSet` needs a Tokio runtime, so `TrackReader` polls its subgroup readers in a `FuturesUnordered`. All of them share one task, which the relay does not pay for, since it does not use `TrackReader`. The browser `sleep` takes `setTimeout` from the global object, because a Web Worker has no `Window`. `set_spawn_wrapper` carries telemetry scopes into spawned tasks.
 
 ### Performance Invariants (Must Hold for Every Draft)
 1. **Uni-stream headers are read concurrently** once the session is set up: a stalled header never blocks later streams.

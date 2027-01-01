@@ -61,4 +61,3 @@ sequenceDiagram
 
 ## Dependencies
 - `hyper`, `hyper-util`, `http-body-util`: [hyper.md](../decisions/hyper.md)
-- `url` (for `query_params`): [url.md](../decisions/url.md)

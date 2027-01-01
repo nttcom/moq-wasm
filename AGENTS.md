@@ -40,7 +40,7 @@ This repository implements Media over QUIC Transport (MoQT).
 
 ### Architecture Documents
 - Located at `docs/architecture/<package_name>/` (`<package_name>` = `Cargo.toml` `name`, not the repository path). Main file: `architecture.md` (`sdk.md` for SDKs, `browser-sdk.md` for `wasm`). `docs/architecture/README.md` maps repository paths to package names and docs; add a new doc there.
-- External dependency ADRs live in `docs/architecture/decisions/`, one per dependency (`.agents/rules/coding-style.md` "Dependencies").
+- ADRs live in `docs/architecture/decisions/`, only for external dependencies whose choice has a reason that is not obvious (`.agents/rules/coding-style.md` "Dependencies").
 - An architecture doc holds parts, invariants, reasons, and external contracts, not a retelling of the code (`docs/architecture/README.md` "What an architecture doc holds").
 - Read the architecture doc before structural changes (module layout, layering, task/channel topology).
 - Update it in the same change when altering design intent, module boundaries, runtime flow, or key invariants.

@@ -8,6 +8,8 @@
 - Add `pyo3-build-config` in `build.rs` for macOS extension link arguments.
 - Build wheels with `maturin` (declared as the build backend in `pyproject.toml`, not a Cargo dependency).
 
+Upgrade `pyo3-async-runtimes` together with `pyo3`: the two are versioned alongside each other.
+
 ## Context
 
 Python bots require joining FETCH, object extension headers, and late-joiner publishing—capabilities provided by `moqt` but absent from `moq-rs` (see [architecture.md](../python/architecture.md)). Exposing Rust to Python requires either a CPython C-API extension or a C ABI loaded via `ctypes`/`cffi`.

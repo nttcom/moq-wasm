@@ -4,10 +4,9 @@
 
 ## What
 
-Add **PyAV** (`av`) to the `codecs` extra of the Python SDK (`moq-wasm[codecs]`, also included by `moq-wasm[pipecat]`):
+Add **PyAV** (`av`) to the `codecs` extra of the Python SDK (`moq-wasm[codecs]`, also included by `moq-wasm[pipecat]`).
 
-- `moq_wasm.codecs`: decodes/encodes Opus, decodes H.264, H.265, VP8, VP9, and AV1, and encodes H.264 and VP8.
-- `moq_system_one_bot.video`: encodes JPEG stills for System One bots.
+It decodes and encodes Opus, decodes H.264, H.265, VP8, VP9, and AV1, and encodes H.264 and VP8 for `moq_wasm.codecs`.
 
 ## Context
 
@@ -28,7 +27,3 @@ Depend on PyAV (`av`) behind the optional `codecs` extra. PyAV ships binary whee
 - **Positive:** No system FFmpeg or extra image library required; decodes any group produced by browser WebCodecs (SPS/PPS included).
 - **Negative:** Large wheel (tens of MB), kept opt-in via the `codecs` extra rather than a core dependency.
 - **Negative:** Decoders must start at a group boundary, requiring publishers to begin every group with a keyframe.
-
-## References
-
-- [PyAV](https://pyav.basswood-io.com/)
