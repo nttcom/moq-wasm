@@ -22,6 +22,7 @@ pub(crate) mod unacknowledged_steps;
 pub(crate) mod update_steps;
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
     net::Ipv4Addr,
     path::{Path, PathBuf},
@@ -136,10 +137,27 @@ fn init_test_tracing() {
         .try_init();
 }
 
-fn unique_cert_dir(name: &str) -> PathBuf {
+/// The certificate directories a thread asked for, removed as it ends: libtest
+/// runs each test on a thread of its own.
+#[derive(Default)]
+struct CertDirs(Vec<PathBuf>);
+
+impl Drop for CertDirs {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            // The test may have removed it already.
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+fn temporary_cert_dir(name: &str) -> PathBuf {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+    thread_local!(static CERT_DIRS: RefCell<CertDirs> = RefCell::default());
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("moqt-test-{name}-{}-{id}", std::process::id()))
+    let dir = std::env::temp_dir().join(format!("moqt-test-{name}-{}-{id}", std::process::id()));
+    CERT_DIRS.with_borrow_mut(|dirs| dirs.0.push(dir.clone()));
+    dir
 }
 
 pub(crate) const TEST_VERSIONS: &[Version] = &[Version::Draft14];
@@ -149,7 +167,7 @@ pub(crate) fn self_signed_server_config(name: &str) -> ServerConfig {
     let CertificateFiles {
         cert_path,
         key_path,
-    } = write_self_signed_cert(&unique_cert_dir(name), &["localhost", "127.0.0.1"]).unwrap();
+    } = write_self_signed_cert(&temporary_cert_dir(name), &["localhost", "127.0.0.1"]).unwrap();
     ServerConfig {
         port: 0,
         cert_path,
@@ -1782,4 +1800,21 @@ thread_local! {
 
 pub(crate) fn without_trace_context_declaration() {
     SERVER_DECLARES_TRACE_CONTEXT.set(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_certificate_directory_is_removed_with_the_thread_that_asked_for_it() {
+        // Arrange
+        let test_thread = std::thread::spawn(|| self_signed_server_config("removed-cert-dir"));
+
+        // Act
+        let config = test_thread.join().unwrap();
+
+        // Assert
+        assert!(!Path::new(&config.cert_path).parent().unwrap().exists());
+    }
 }
