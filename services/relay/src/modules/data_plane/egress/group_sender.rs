@@ -1349,9 +1349,14 @@ impl GroupSender {
     }
 
     async fn drained(stream: &mut OpenStream, task: &StreamSendTask) -> bool {
+        let mut live = task.source.live_priority(
+            stream.priority.publisher_priority,
+            stream.priority.subgroup_id,
+        );
+        // A change the stream has not taken yet fires at once.
+        live.followed = stream.priority;
         loop {
             {
-                let moved = position_moved(task.source.position.as_deref(), Some(stream.priority));
                 tokio::select! {
                     biased;
                     () = stream.sender.acknowledged() => return true,
@@ -1362,7 +1367,7 @@ impl GroupSender {
                         }
                     } => return false,
                     () = preempted(stream.preemptible.as_mut()) => return false,
-                    () = moved => {}
+                    () = live.changed() => {}
                 }
             }
             Self::reprioritize(task, &mut stream.sender, &mut stream.priority).await;
@@ -4218,6 +4223,33 @@ mod tests {
             }
         };
         assert_eq!(reprioritized.group_position, 0);
+    }
+
+    #[tokio::test]
+    async fn a_closed_stream_still_takes_a_new_subscriber_priority() {
+        // Arrange: group 0 is closed but unacknowledged
+        let cache = Arc::new(TrackCache::new());
+        open_group(&cache, 0, &[0]).finish();
+        let (publisher, mut observers) = MockPublisher::channel();
+        let (task_sender, control) = run_group_sender_controlled(
+            &cache,
+            publisher.withholding_acknowledgements(),
+            delivery_control(true),
+            mpsc::channel(1).0,
+            Arc::default(),
+        );
+        task_sender.send(send_task(0)).await.unwrap();
+        assert!(matches!(next_end(&mut observers.sent).await, Sent::Closed));
+
+        // Act
+        control.send_modify(|control| control.subscriber_priority = 10);
+
+        // Assert
+        let reprioritized = next_end(&mut observers.sent).await;
+        assert!(
+            matches!(reprioritized, Sent::Reprioritized(priority) if priority.subscriber_priority == 10),
+            "{reprioritized:?}"
+        );
     }
 
     #[tokio::test]
