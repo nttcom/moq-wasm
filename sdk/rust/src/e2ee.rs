@@ -69,8 +69,8 @@ mod tests {
         ExtensionHeaders, GroupStartOptions, PublishTrackOptions, ReceivedObject, Retention,
         Session, Version,
         media::{
-            self, AudioLevel, Catalog, EventTimelineOptions, FollowOptions, MediaSourceOptions,
-            RemoteBroadcast, WatchOptions, watch_broadcasts,
+            self, AudioLevel, Catalog, EventTimelineOptions, FollowOptions, FollowedTrack,
+            MediaSourceOptions, RemoteBroadcast, WatchOptions, watch_broadcasts,
         },
         test_support::{LocalRelay, TEST_TIMEOUT, TestRelay},
     };
@@ -80,6 +80,9 @@ mod tests {
     fn base_key(byte: u8) -> TrackBaseKey {
         TrackBaseKey::from_bytes(CipherSuite::Aes128GcmSha256_128, &[byte; 16]).unwrap()
     }
+
+    /// `vp8_keyframe` with another height, to tell it from the frames sent under the first key.
+    const ROTATED_VP8_KEYFRAME: &[u8] = &[0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 64, 0, 64, 0];
 
     fn vp8_keyframe() -> Bytes {
         Bytes::from_static(&[0x00, 0x00, 0x00, 0x9d, 0x01, 0x2a, 64, 0, 48, 0])
@@ -137,6 +140,24 @@ mod tests {
             .expect("the relay sent no object")
             .unwrap()
             .expect("the track ended before an object")
+    }
+
+    /// Reads past the objects already queued, as every push made while waiting for an earlier
+    /// object is still delivered.
+    async fn next_with_payload(
+        subscription: &mut FollowedTrack,
+        payload: &'static [u8],
+    ) -> ReceivedObject {
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            loop {
+                let object = subscription.next().await;
+                if object.payload == payload {
+                    return object;
+                }
+            }
+        })
+        .await
+        .expect("the object with the payload arrives")
     }
 
     /// Keeps pushing while waiting for `next`, since `follow` subscribes after the largest object.
@@ -304,10 +325,10 @@ mod tests {
             .append(&json!({"T": 2, "data": "after"}))
             .await
             .unwrap();
-        camera.push_video(vp8_keyframe(), video_timestamp).unwrap();
-        let video_object = tokio::time::timeout(TEST_TIMEOUT, video.next())
-            .await
-            .expect("the rotated video object arrives");
+        camera
+            .push_video(Bytes::from_static(ROTATED_VP8_KEYFRAME), video_timestamp)
+            .unwrap();
+        let video_object = next_with_payload(&mut video, ROTATED_VP8_KEYFRAME).await;
         camera
             .push_audio(
                 Bytes::from_static(b"opus2"),
@@ -318,16 +339,12 @@ mod tests {
                 }),
             )
             .unwrap();
-        let audio_object = tokio::time::timeout(TEST_TIMEOUT, audio.next())
-            .await
-            .expect("the rotated audio object arrives");
+        let audio_object = next_with_payload(&mut audio, b"opus2").await;
         sensors
             .write(Bytes::from_static(b"sensor2"), true, loc_headers())
             .await
             .unwrap();
-        let sensor_object = tokio::time::timeout(TEST_TIMEOUT, sensors_follow.next())
-            .await
-            .expect("the rotated sensor object arrives");
+        let sensor_object = next_with_payload(&mut sensors_follow, b"sensor2").await;
         let catalog = tokio::time::timeout(TEST_TIMEOUT, async {
             loop {
                 if let Some(catalog) = catalogs.next().await.unwrap()
@@ -345,7 +362,7 @@ mod tests {
 
         // Assert: the subscriber decrypts the objects published under key 2
         assert_eq!(audio_object.payload, Bytes::from_static(b"opus2"));
-        assert_eq!(video_object.payload, vp8_keyframe());
+        assert_eq!(video_object.payload, ROTATED_VP8_KEYFRAME);
         assert_eq!(sensor_object.payload, Bytes::from_static(b"sensor2"));
         assert!(catalog.tracks().iter().any(|track| track.name == "camera2"));
         assert_eq!(second_record, json!({"T": 2, "data": "after"}));
