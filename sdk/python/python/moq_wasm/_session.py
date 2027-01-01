@@ -579,6 +579,16 @@ class Session:
         if releasing := self._releasing(key):
             await asyncio.wait(releasing)
 
+    async def _released_tracks(self, namespace: tuple[str, ...]) -> None:
+        """Waits for every pending release of a published track of `namespace`."""
+        releasing = {
+            task
+            for task, key in self._releases.items()
+            if isinstance(key, tuple) and key[:2] == ("published track", namespace)
+        }
+        if releasing:
+            await asyncio.wait(releasing)
+
     def _releasing(self, key: Hashable) -> set[asyncio.Task]:
         return {task for task, released in self._releases.items() if released == key}
 
