@@ -28,6 +28,7 @@ const START: SubgroupStart = SubgroupStart {
     subgroup_id: 1,
     publisher_priority: 9,
     ends_group: true,
+    first_object: true,
 };
 
 /// Keeps the trait's `send_chunks`, as the browser and QMux streams do.
