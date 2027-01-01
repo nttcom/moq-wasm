@@ -134,7 +134,7 @@ test("a shared screen's still picture is repeated and listed so, and a camera's 
 
   // Assert: `addSource` takes the repeat after the bitrate and the frame rate
   const repeats = (track: FakeTrack) =>
-    environment.encoders(track)[0].messages.some(({ type }) => type === 'resendStillFrames')
+    environment.encoders(track)[0].messages.some(({ resendStillFrames }) => resendStillFrames)
   expect([repeats(camera), repeats(screen)]).toEqual([false, true])
   expect(environment.broadcast.addedSources.map((args) => args[4])).toEqual([undefined, 1_000])
 })

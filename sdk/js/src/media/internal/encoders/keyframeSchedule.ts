@@ -1,7 +1,7 @@
 export class KeyframeSchedule {
   private lastKeyframeMicros: number | undefined
 
-  constructor(public intervalMicros: number) {}
+  constructor(private readonly intervalMicros: number) {}
 
   reset(): void {
     this.lastKeyframeMicros = undefined

@@ -74,6 +74,7 @@ type WorkerMessage = {
   videoStream?: FakeReadable
   audioStream?: FakeReadable
   skipSilence?: boolean
+  resendStillFrames?: boolean
   rendition?: number
   wanted?: boolean
 }

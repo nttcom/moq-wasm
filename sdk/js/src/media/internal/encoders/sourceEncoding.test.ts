@@ -66,7 +66,7 @@ test('without MediaStreamTrackProcessor the video worker reads a clone of the tr
   worker.terminate = () => {
     terminated = true
   }
-  const sent = worker.messages.find(({ type }) => type === 'videoTrack')
+  const sent = worker.messages.find(({ type }) => type === 'start')
 
   // Act
   await broadcast.removeSource('source')
@@ -75,6 +75,34 @@ test('without MediaStreamTrackProcessor the video worker reads a clone of the tr
   expect(sent?.track).toBe(clone)
   expect(worker.messages.at(-1)).toEqual({ type: 'stop' })
   expect(terminated).toBe(false)
+})
+
+test('one message starts the video worker, with the main video before its renditions', async () => {
+  // Arrange
+  const broadcast = await createBroadcast(environment.session, ['room'])
+  const camera = new FakeTrack('video')
+
+  // Act
+  await broadcast.addSource('source', {
+    video: camera as unknown as MediaStreamTrack,
+    main: { bitrate: 800_000 },
+    renditions: [{ name: '360p', label: '360p', bitrate: 100_000, scaleResolutionDownBy: 2 }]
+  })
+  await settle()
+
+  // Assert: keyframes come every 30 s unless the source sets an interval
+  const [encoder] = environment.encoders(camera)
+  expect(encoder.messages).toEqual([
+    expect.objectContaining({
+      type: 'start',
+      keyframeIntervalMicros: 30_000_000,
+      configs: [
+        expect.objectContaining({ bitrate: 800_000 }),
+        expect.objectContaining({ bitrate: 100_000, scaleResolutionDownBy: 2 })
+      ],
+      resendStillFrames: false
+    })
+  ])
 })
 
 test('without MediaStreamTrackProcessor the audio worker reads the PCM of an audio context closed with the source', async () => {

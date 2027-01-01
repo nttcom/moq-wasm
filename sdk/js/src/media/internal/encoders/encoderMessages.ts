@@ -10,26 +10,23 @@ export type ChunkMessage<Chunk, Metadata> = {
   captureTimestampMicros: number | undefined
 }
 
+export type VideoEncoderStart = {
+  type: 'start'
+  keyframeIntervalMicros: number
+  /// The main video's, then each rendition's.
+  configs: RenditionEncoderConfig[]
+  resendStillFrames: boolean
+} & ({ videoStream: ReadableStream<VideoFrame> } | { track: MediaStreamTrack })
+
 export type VideoEncoderInput =
-  | { type: 'keyframeInterval'; keyframeIntervalMicros: number }
+  | VideoEncoderStart
   | { type: 'forceKeyframe' }
   | { type: 'wanted'; rendition: number; wanted: boolean }
-  | { type: 'resendStillFrames' }
-  | { type: 'encoderConfig'; config: Partial<VideoEncoderConfig> }
-  | { type: 'renditionConfigs'; configs: RenditionEncoderConfig[] }
-  | { type: 'videoStream'; videoStream: ReadableStream<VideoFrame> }
-  | { type: 'videoTrack'; track: MediaStreamTrack }
   | { type: 'stop' }
 
 export type VideoEncoderOutput =
   | (ChunkMessage<EncodedVideoChunk, EncodedVideoChunkMetadata> & { rendition: number })
-  | {
-      type: 'configError'
-      reason: 'unsupported' | 'reconfigure_failed'
-      message: string
-      config: VideoEncoderConfig
-      rendition: number
-    }
+  | { type: 'configError'; message: string; rendition: number }
   | { type: 'encoderError'; message: string; rendition: number }
   | { type: 'frameDropped' }
   | WorkerLogMessage
