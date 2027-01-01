@@ -2,6 +2,7 @@ use std::{collections::BTreeSet, time::Duration};
 
 use moqt::{object::ObjectStatus, publish::PublishDoneCode, subscribe::FilterType};
 use proptest::prelude::*;
+use tokio::time::Instant;
 
 use crate::modules::{
     data_plane::cache::subgroup_key::SubgroupKey,
@@ -449,6 +450,35 @@ async fn reordered_datagrams_from_two_publishers_are_delivered_once() {
 
     // Assert
     expect_datagrams_exactly(&mut egress, &[(1, 0), (1, 1), (1, 2)]).await;
+}
+
+#[tokio::test]
+async fn a_live_datagram_takes_the_place_of_the_fetched_copy_before_it() {
+    let mut does_not_exist = datagram_object(1, 0);
+    does_not_exist.object.status = ObjectStatus::DoesNotExist;
+    does_not_exist.object.payload = Default::default();
+    let mut expired = datagram_object(1, 0);
+    expired.expires_at = Some(Instant::now());
+    for fetched in [does_not_exist, expired] {
+        // Arrange
+        let harness = RelayHarness::new();
+        let mut egress = harness.start_egress(None).await;
+        let upstream = harness.start_track_ingest();
+        harness.cache().insert(fetched).unwrap();
+
+        // Act
+        send_datagram(&harness, &upstream, 1, 0).await;
+
+        // Assert
+        let live = datagram_object(1, 0).object;
+        match egress.expect_sent().await {
+            Sent::Datagram(object) => {
+                assert_eq!(object.status, ObjectStatus::Normal);
+                assert_eq!(object.payload, live.payload);
+            }
+            other => panic!("expected a datagram, got {other:?}"),
+        }
+    }
 }
 
 proptest! {

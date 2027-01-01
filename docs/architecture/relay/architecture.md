@@ -257,7 +257,7 @@ The VTS (the token verification service) verifies every token, and the relay the
 ## Data plane
 
 ### Ingress
-All publishers of a track feed one `TrackCache` (draft-14 §8.2), which drops duplicates (§8.1).
+All publishers of a track feed one `TrackCache` (draft-14 §8.2), which drops duplicates (§8.1). A live datagram takes the place of a fetched copy cached before it.
 
 - **Memory of arriving objects**: at most 64 MiB for a client session and 512 MiB for a relay session, which carries the tracks of many publishers. A fixed overhead per object and per piece counts too. The stream that would exceed it is stopped; the session stays.
 - **A stalled payload** ends its stream after 10 s.
