@@ -140,6 +140,48 @@ test('a request the relay rejects throws a RequestError with its code', async ()
   expect((error as RequestError).errorCode).toBe(0x4n)
 })
 
+test('a PUBLISH the relay rejects throws a RequestError with its code', async () => {
+  // Arrange
+  const rejection = Object.assign(new Error('unauthorized'), { code: 0x1n })
+  const session = new MoqSession({
+    closed: new Promise(() => {}),
+    publishTrack: async () => {
+      throw rejection
+    }
+  } as unknown as ConstructorParameters<typeof MoqSession>[0])
+
+  // Act
+  const error = await session.publishTrack(['live'], 'video', { publish: true }).catch((error: unknown) => error)
+
+  // Assert
+  expect(error).toBeInstanceOf(RequestError)
+  expect((error as RequestError).errorCode).toBe(0x1n)
+})
+
+test('a namespace of an MP4 broadcast the relay rejects throws a RequestError with its code', async () => {
+  // Arrange
+  const rejection = Object.assign(new Error('unauthorized'), { code: 0x1n })
+  const session = new MoqSession({
+    closed: new Promise(() => {}),
+    mp4Broadcast: () => ({
+      announce: async () => {
+        throw rejection
+      }
+    })
+  } as unknown as ConstructorParameters<typeof MoqSession>[0])
+  const index = {} as Parameters<MoqSession['mp4Broadcast']>[1]
+
+  // Act
+  const error = await session
+    .mp4Broadcast(['live'], index)
+    .announce()
+    .catch((error: unknown) => error)
+
+  // Assert
+  expect(error).toBeInstanceOf(RequestError)
+  expect((error as RequestError).errorCode).toBe(0x1n)
+})
+
 test('transportStats copies the byte counts without RTT while unknown and frees the wasm object', () => {
   // Arrange
   let freed = 0

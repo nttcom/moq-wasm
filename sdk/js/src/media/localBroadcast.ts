@@ -1,4 +1,4 @@
-import { checkInteger, type MoqSession, type PublishTrackOptions } from '../core/session'
+import { checkInteger, request, type MoqSession, type PublishTrackOptions } from '../core/session'
 import type { MediaBroadcast, TrackWriter } from '../../pkg/moqt'
 import { forwardSdkLog, sdkLog } from '../core/log'
 import { registerPublisherStats } from '../core/telemetry'
@@ -153,8 +153,8 @@ export interface LocalBroadcast {
   /// the relay, so put secrets in the payload. Rejects for a name the
   /// broadcast writes itself (empty, `catalog`, `chat`, ending in `_audio`,
   /// `_cmaf` or `_timeline`, an offered event timeline, or a track of a source
-  /// until its removal ends), once the broadcast is closed, and with the
-  /// relay's error. Calling it again with the same name returns a new writer
+  /// until its removal ends), once the broadcast is closed, and with a
+  /// `RequestError` when the relay refuses the PUBLISH. Calling it again with the same name returns a new writer
   /// on the same track. The name stays unavailable to `addSource` until the
   /// broadcast closes, also after a failure or the writer's `end()`.
   publishTrack(name: string, options?: PublishTrackOptions): Promise<TrackWriter>
@@ -173,7 +173,8 @@ export interface LocalBroadcast {
 
 /// Announces `namespace` on `session` at once and returns the broadcast its
 /// sources are added to. Every track of every source is listed in one MSF
-/// catalog (draft-ietf-moq-msf-02 §5).
+/// catalog (draft-ietf-moq-msf-02 §5). Rejects with a `RequestError` when the
+/// relay refuses the namespace.
 export async function createBroadcast(
   session: MoqSession,
   namespace: string[],
@@ -184,7 +185,7 @@ export async function createBroadcast(
     checkInteger('publisher priority', timeline.priority, 0, 0xff)
   }
   const broadcast = session.broadcast(namespace, options.keys)
-  await broadcast.announce()
+  await request('PUBLISH_NAMESPACE', () => broadcast.announce())
   noteOwnBroadcast(session, namespace)
   const offers = new Map<string, EventTimelineSettings>()
   if (options.offerChat) {
@@ -299,12 +300,8 @@ class Broadcast implements LocalBroadcast {
     this.checkName('track', name, [name], this.ownTrackNames([...this.closing]))
     // Kept after a failure: the native broadcast keeps the track it registered.
     this.rawTracks.add(name)
-    const writer = await this.broadcast.publishTrack(
-      name,
-      options.retentionMs,
-      options.publish,
-      options.datagram,
-      options.priority
+    const writer = await request('PUBLISH', () =>
+      this.broadcast.publishTrack(name, options.retentionMs, options.publish, options.datagram, options.priority)
     )
     if (this.closed) {
       await writer.end()

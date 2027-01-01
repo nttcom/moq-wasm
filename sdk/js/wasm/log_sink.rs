@@ -14,7 +14,7 @@ use tracing_subscriber::layer::{Context, Layer, SubscriberExt};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
 
-use crate::{anyhow_error, js_error};
+use crate::{js_error, session::publishing_error};
 
 thread_local! {
     static LOG_CALLBACK: RefCell<Option<Function>> = const { RefCell::new(None) };
@@ -46,7 +46,7 @@ impl SessionScope {
         self,
         future: impl Future<Output = anyhow::Result<T>>,
     ) -> Result<T, JsValue> {
-        self.scoped(future).await.map_err(anyhow_error)
+        self.scoped(future).await.map_err(publishing_error)
     }
 
     /// `run` as a promise that resolves to `undefined`.
