@@ -501,6 +501,7 @@ impl RelayHarness {
     /// returned gate.
     pub(crate) async fn start_egress_gating_arriving_writes(
         &self,
+        largest_location: Option<moqt::object::Location>,
     ) -> (EgressRunnerHandle, WriteGateController) {
         let (publisher, observers) = MockPublisher::channel();
         let (publisher, gate) = publisher.gating_arriving_writes();
@@ -508,7 +509,7 @@ impl RelayHarness {
             .start_egress_to(
                 (publisher, observers),
                 moqt::subscribe::FilterType::LargestObject,
-                None,
+                largest_location,
             )
             .await;
         (egress, gate)

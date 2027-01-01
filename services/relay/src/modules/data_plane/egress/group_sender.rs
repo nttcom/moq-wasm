@@ -5,7 +5,7 @@ use moqt::{
         UnencodableObject,
     },
 };
-use std::{ops::Range, pin::pin, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, ops::Range, pin::pin, sync::Arc, time::Duration};
 
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch},
@@ -26,6 +26,7 @@ use crate::modules::{
     domain::{
         delivery_control::{DeliveryControl, Resumes, starts_before},
         delivery_stats::DeliveryStats,
+        id_ranges::{range_end_holding, remember_id},
         object_cursor::ObjectCursor,
         publish_done_reason::PublishDoneReason,
         session_id::SessionId,
@@ -912,6 +913,9 @@ impl GroupSender {
         // Every object from the reader's start, or from where it last resumed,
         // up to here was sent.
         let mut given_until = task.object_id;
+        // The IDs of the objects written whole: a start moved back does not
+        // bring them again.
+        let mut sent_whole = BTreeMap::new();
         // The Object ID gaps the current downstream stream jumped over, and
         // the first Object ID it was given.
         let mut gaps: Vec<Range<u64>> = Vec::new();
@@ -1104,6 +1108,15 @@ impl GroupSender {
                     continue;
                 }
             };
+            if range_end_holding(&sent_whole, object_id).is_some() {
+                // Sent before a start moved back.
+                waited = None;
+                sent.unsent = ObjectCursor::after(object_id);
+                if given_until == ObjectCursor::At(object_id) {
+                    given_until = sent.unsent;
+                }
+                continue;
+            }
             if sender.is_none() {
                 // Every object of a subgroup has this priority (draft-14 §10.4.2).
                 drop(next);
@@ -1305,6 +1318,7 @@ impl GroupSender {
             }
             last_deadline = deadline;
             sent.unsent = ObjectCursor::after(object_id);
+            remember_id(&mut sent_whole, object_id);
         }
     }
 

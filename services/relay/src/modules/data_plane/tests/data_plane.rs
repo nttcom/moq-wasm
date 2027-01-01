@@ -7,19 +7,25 @@ use std::{
 };
 
 use bytes::Bytes;
-use moqt::object::{DataStreamResetCode, SubgroupPart};
+use moqt::{
+    object::{DataStreamResetCode, SubgroupPart},
+    subscribe::FilterType,
+};
 
 use crate::modules::data_plane::cache::{
     cached_object::OBJECT_OVERHEAD_BYTES,
     track_cache::{NextObject, PIECE_OVERHEAD_BYTES},
 };
-use crate::modules::domain::{object_cursor::ObjectCursor, publish_done_reason::PublishDoneReason};
+use crate::modules::domain::{
+    delivery_control::DeliveryControl, object_cursor::ObjectCursor,
+    publish_done_reason::PublishDoneReason,
+};
 use crate::modules::test_support::relay_harness::{
     EgressRunnerHandle, OBJECT_COUNT, RelayHarness, Sent, assert_full_ordered_delivery,
     downstream_object_ids,
     fixtures::{
         cached_object::{FIXTURE_PRIORITY, stream_key, stream_object},
-        data_object::{make_header, make_object_start, make_payload_piece},
+        data_object::{make_header, make_object_start, make_payload_object, make_payload_piece},
         location,
     },
     ordered_payload, payloads_of, receive_objects_until_close, receive_objects_until_end,
@@ -813,7 +819,7 @@ async fn a_reset_object_is_freed_while_its_subscriber_blocks_the_send() {
     // Arrange: three pieces arrived, and the subscriber blocks the first one
     const PIECES: usize = 3;
     let harness = RelayHarness::new();
-    let (mut egress, gate) = harness.start_egress_gating_arriving_writes().await;
+    let (mut egress, gate) = harness.start_egress_gating_arriving_writes(None).await;
     let freed = Arc::new(AtomicUsize::new(0));
     let mut stream = harness.open_upstream_stream();
     stream.send(make_header(0));
@@ -847,6 +853,99 @@ async fn a_reset_object_is_freed_while_its_subscriber_blocks_the_send() {
         end,
         Sent::Reset(DataStreamResetCode::InternalError)
     ));
+}
+
+#[tokio::test]
+async fn an_object_arriving_through_a_pause_and_a_resume_is_sent_once() {
+    // Arrange: group 1 object 0 is arriving and the subscriber blocks its write
+    let harness = RelayHarness::new();
+    let largest = Some(location(0, 0));
+    let (mut egress, gate) = harness.start_egress_gating_arriving_writes(largest).await;
+    let stream = harness.open_upstream_stream();
+    stream.send(make_header(1));
+    stream.send(make_object_start(1, 0, 1));
+    within(gate.wait_until_entered()).await;
+
+    // Act: one update pauses and moves the start back, another resumes
+    let start = FilterType::AbsoluteStart {
+        location: location(0, 0),
+    };
+    egress.apply_subscribe_update(DeliveryControl::new(128, false, &start, largest));
+    egress.resume(largest);
+    // A permit for every write, also for those of a second copy
+    for _ in 0..4 {
+        gate.release();
+    }
+    stream.send(make_payload_piece(b"x", true));
+    stream.send(make_payload_object(1, 1, Bytes::from_static(b"y")));
+    stream.fin();
+
+    // Assert: the new stream starts after the object the reset one got
+    let (_, first_end) = receive_objects_until_end(&mut egress).await;
+    assert!(matches!(
+        first_end,
+        Sent::Reset(DataStreamResetCode::Cancelled)
+    ));
+    let objects = receive_objects_until_close(&mut egress).await;
+    assert_eq!(downstream_object_ids(&objects), vec![1]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_object_that_fills_a_gap_after_a_pause_and_a_resume_is_sent() {
+    // Arrange: group 1 object 0 went out, object 2 is arriving on another
+    // upstream stream and the subscriber blocks its write
+    let harness = RelayHarness::new();
+    let largest = Some(location(0, 0));
+    let (mut egress, gate) = harness.start_egress_gating_arriving_writes(largest).await;
+    let first = harness.open_upstream_stream();
+    first.send(make_header(1));
+    first.send(make_payload_object(1, 0, Bytes::from_static(b"a")));
+    harness.wait_largest_location(location(1, 0)).await;
+    let second = harness.open_upstream_stream();
+    second.send(make_header(1));
+    second.send(make_object_start(1, 2, 1));
+    within(gate.wait_until_entered()).await;
+
+    // Act: one update pauses and moves the start back, another resumes; then
+    // object 1 arrives
+    let start = FilterType::AbsoluteStart {
+        location: location(0, 0),
+    };
+    let told = Some(location(1, 0));
+    egress.apply_subscribe_update(DeliveryControl::new(128, false, &start, told));
+    egress.resume(told);
+    first.send(make_payload_object(1, 1, Bytes::from_static(b"b")));
+    within(async {
+        while harness.cache().begun_object(location(1, 1)).is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    for _ in 0..8 {
+        gate.release();
+    }
+    second.send(make_payload_piece(b"x", true));
+    first.send(make_payload_object(1, 3, Bytes::from_static(b"y")));
+    first.fin();
+    second.fin();
+
+    // Assert: object 1 is sent, and objects 0 and 2 are not sent again
+    let mut events = Vec::new();
+    while let Ok(sent) = tokio::time::timeout(Duration::from_secs(1), egress.expect_sent()).await {
+        match sent {
+            Sent::Object(SubgroupPart::Object(object)) => {
+                events.push(object.location.object_id.to_string())
+            }
+            Sent::Object(SubgroupPart::ObjectStart { object, .. }) => {
+                events.push(object.location.object_id.to_string())
+            }
+            Sent::Object(_) => {}
+            Sent::Closed => events.push("fin".to_string()),
+            Sent::Reset(_) => events.push("reset".to_string()),
+            other => panic!("expected a subgroup stream, got {other:?}"),
+        }
+    }
+    assert_eq!(events, ["0", "reset", "2", "reset", "1", "3", "fin"]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

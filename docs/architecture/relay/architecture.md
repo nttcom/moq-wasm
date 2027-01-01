@@ -177,7 +177,7 @@ What came from a relay goes only to clients. The relay therefore forwards nothin
 - A `SUBSCRIBE` from a relay waits only for attempts to client publishers. It never waits for an attempt to a third relay. The asking relay looks elsewhere meanwhile, because its own attempt here becomes overdue.
 
 ### Updates and Forward State
-- **Widening** the range of a subscription is a protocol violation on draft-14 (§9.10) and allowed on draft-18 (§10.9.1). A Start Location that moves back restarts delivery past the Largest Object, and `FETCH` serves the rest.
+- **Widening** the range of a subscription is a protocol violation on draft-14 (§9.10) and allowed on draft-18 (§10.9.1). A Start Location that moves back restarts delivery past the Largest Object, and `FETCH` serves the rest. An object sent while its payload was arriving is not sent again, although that Largest Object did not count it.
 - **Applying an update**: from reading the Largest Object to applying the update, the delivery is marked `resuming`: nothing is sent or skipped meanwhile. The scheduler then takes up what opened in between, and a send task reads again what it had read, so what arrived in between goes out as the update says.
 - **Early requests**: a request that may name a `PUBLISH` this relay forwarded is held until that `PUBLISH` was answered. The relay handles the peer's `PUBLISH_OK` and its next request in different tasks, so it may see the request first.
 - **`NEW_GROUP_REQUEST` (draft-18 §10.2.13)** goes to all publishers with `DYNAMIC_GROUPS`, unless the requested group already exists or an equal or larger request is outstanding. A request in an upstream `SUBSCRIBE` counts only from its `SUBSCRIBE_OK`, so that a refused one holds none back.

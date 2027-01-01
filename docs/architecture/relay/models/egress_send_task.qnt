@@ -43,9 +43,11 @@
 // SKIPPABLE objects are refused with `Refusal::Nothing` (a DoesNotExist status
 // to a draft-18 subscriber): the stream stays open and gets nothing.
 //
-// Left out: payload pieces and partial objects, an object whose payload cannot
-// be loaded (`ObjectSendFailure::Lost`), the bytes budget, datagrams, draft-14
-// single preference, unencodable Location and Extension Headers, malformed
+// Left out: payload pieces and partial objects (so a Largest Object that does
+// not count an object already written, which `send_stream` skips by the
+// IDs it wrote), an object whose payload cannot be loaded
+// (`ObjectSendFailure::Lost`), the bytes budget,
+// datagrams, draft-14 single preference, unencodable Location and Extension Headers, malformed
 // tracks, a subgroup reopened after an abort (so `given_until` and
 // `reached_fin`, which need a second upstream stream, have no effect), FETCH
 // refills of evicted objects, Subscriber Priority and group position changes,
