@@ -144,15 +144,11 @@ mod tests {
 
     /// Reads past the objects already queued, as every push made while waiting for an earlier
     /// object is still delivered.
-    async fn next_with_payload(
-        subscription: &mut FollowedTrack,
-        payload: &'static [u8],
-    ) -> ReceivedObject {
+    async fn next_with_payload(subscription: &mut FollowedTrack, payload: &'static [u8]) {
         tokio::time::timeout(TEST_TIMEOUT, async {
             loop {
-                let object = subscription.next().await;
-                if object.payload == payload {
-                    return object;
+                if subscription.next().await.payload == payload {
+                    return;
                 }
             }
         })
@@ -328,7 +324,7 @@ mod tests {
         camera
             .push_video(Bytes::from_static(ROTATED_VP8_KEYFRAME), video_timestamp)
             .unwrap();
-        let video_object = next_with_payload(&mut video, ROTATED_VP8_KEYFRAME).await;
+        next_with_payload(&mut video, ROTATED_VP8_KEYFRAME).await;
         camera
             .push_audio(
                 Bytes::from_static(b"opus2"),
@@ -339,12 +335,12 @@ mod tests {
                 }),
             )
             .unwrap();
-        let audio_object = next_with_payload(&mut audio, b"opus2").await;
+        next_with_payload(&mut audio, b"opus2").await;
         sensors
             .write(Bytes::from_static(b"sensor2"), true, loc_headers())
             .await
             .unwrap();
-        let sensor_object = next_with_payload(&mut sensors_follow, b"sensor2").await;
+        next_with_payload(&mut sensors_follow, b"sensor2").await;
         let catalog = tokio::time::timeout(TEST_TIMEOUT, async {
             loop {
                 if let Some(catalog) = catalogs.next().await.unwrap()
@@ -361,9 +357,6 @@ mod tests {
             .unwrap();
 
         // Assert: the subscriber decrypts the objects published under key 2
-        assert_eq!(audio_object.payload, Bytes::from_static(b"opus2"));
-        assert_eq!(video_object.payload, ROTATED_VP8_KEYFRAME);
-        assert_eq!(sensor_object.payload, Bytes::from_static(b"sensor2"));
         assert!(catalog.tracks().iter().any(|track| track.name == "camera2"));
         assert_eq!(second_record, json!({"T": 2, "data": "after"}));
 
