@@ -345,6 +345,12 @@ impl OriginTrack {
         }
     }
 
+    /// Sets the Track Properties the origin tells a subscriber of the track,
+    /// keeping the others already in `track_properties`.
+    fn set_track_properties(&self, track_properties: &mut TrackProperties) {
+        track_properties.set_dynamic_groups(self.new_group_requests.is_some());
+    }
+
     fn outlet_send_task(
         &self,
         publisher: &Publisher,
@@ -672,7 +678,7 @@ impl OriginalPublisher {
                 return Ok(());
             }
             let mut track_properties = TrackProperties::default();
-            track_properties.set_dynamic_groups(track.new_group_requests.is_some());
+            track.set_track_properties(&mut track_properties);
             PublishOption {
                 content_exists: content_exists(track.numbering.largest()),
                 forward: track.demand.is_none(),
@@ -994,9 +1000,7 @@ impl OriginalPublisher {
             return Ok(Some(handler));
         };
         let largest = track.numbering.largest();
-        handler
-            .track_properties
-            .set_dynamic_groups(track.new_group_requests.is_some());
+        track.set_track_properties(&mut handler.track_properties);
         if let Some(new_group_request) = handler.new_group_request {
             track.request_new_group(new_group_request);
         }
@@ -1200,20 +1204,15 @@ impl OriginalPublisher {
 
     pub(crate) async fn answer_track_status(&self, handler: TrackStatusHandler) -> Result<()> {
         let key = track_key(handler.track_namespace(), handler.track_name());
-        let largest = self
-            .state
-            .lock()
-            .await
-            .live_track_mut(&key)
-            .map(|track| track.numbering.largest());
-        match largest {
-            Some(largest) => {
+        let status = self.state.lock().await.live_track_mut(&key).map(|track| {
+            let mut track_properties = TrackProperties::default();
+            track.set_track_properties(&mut track_properties);
+            (track.numbering.largest(), track_properties)
+        });
+        match status {
+            Some((largest, track_properties)) => {
                 handler
-                    .ok(
-                        Duration::ZERO,
-                        content_exists(largest),
-                        TrackProperties::default(),
-                    )
+                    .ok(Duration::ZERO, content_exists(largest), track_properties)
                     .await?
             }
             None => {
@@ -5329,6 +5328,18 @@ mod tests {
         // Assert
         published.unwrap();
         assert!(is_notified(&requested));
+    }
+
+    #[tokio::test]
+    async fn a_track_status_says_the_track_has_dynamic_groups() {
+        // Arrange
+        let (peers, _requested) = origin_with_dynamic_groups("origin-new-group-track-status").await;
+
+        // Act
+        let status = track_status(&peers, &TRACK).await;
+
+        // Assert: draft-18 §10.14, the Track Properties of a SUBSCRIBE_OK
+        assert!(status.unwrap().track_properties.dynamic_groups());
     }
 
     #[tokio::test]
