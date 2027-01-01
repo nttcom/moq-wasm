@@ -6,7 +6,8 @@ use std::{
     time::Duration,
 };
 
-use serde_json::Value;
+use quint_replay::{Step, by_index, replay_all};
+use serde::Deserialize;
 use tokio::sync::OwnedMutexGuard;
 use tracing::Span;
 
@@ -23,10 +24,7 @@ use crate::{
             },
             version::Version,
         },
-        test_support::{
-            in_memory_connection,
-            quint_replay::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
-        },
+        test_support::in_memory_connection,
         transport::{
             transport_connection::BoxedSendStream, transport_send_stream::TransportSendError,
         },
@@ -37,14 +35,16 @@ const STREAMS: usize = 2;
 const TIMEOUT: u64 = 2;
 const TIME_UNIT: Duration = Duration::from_secs(1);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Phase {
     Open,
     Closing,
     Closed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum ModelStream {
     Writing,
     Fin,
@@ -52,21 +52,18 @@ enum ModelStream {
     Stopped,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Observed {
+    #[serde(deserialize_with = "by_index")]
     streams: [ModelStream; STREAMS],
+    #[serde(deserialize_with = "by_index")]
     locked: [bool; STREAMS],
     held: Vec<u64>,
     awaiting: Vec<u64>,
     phase: Phase,
     elapsed: u64,
     timed_out: bool,
-}
-
-struct ModelState {
-    action: String,
-    stream: Option<usize>,
-    observed: Observed,
 }
 
 #[derive(Debug)]
@@ -154,8 +151,10 @@ struct Driver {
     timed_out: bool,
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Observed;
+
+    async fn new(_index: usize, _steps: &[Step<Observed>]) -> Self {
         let (to_router, connection_events) = session_events::channel();
         let (connection, control_receiver, server) = in_memory_connection(
             Version::Draft14,
@@ -205,52 +204,29 @@ impl Driver {
         }
     }
 
-    fn poll_close(&mut self) -> bool {
-        let Some(future) = self.close.as_mut() else {
-            return true;
-        };
-        let waker = futures::task::noop_waker();
-        let mut cx = Context::from_waker(&waker);
-        match future.as_mut().poll(&mut cx) {
-            Poll::Ready(()) => {
-                self.close = None;
-                self.phase = Phase::Closed;
-                true
-            }
-            Poll::Pending => false,
-        }
-    }
-
-    fn set_stream(&self, stream: usize, state: ModelStream) {
-        let mut fake = self.fake_states[stream].lock().unwrap();
-        fake.state = state;
-        if let Some(waker) = fake.waker.take() {
-            waker.wake();
-        }
-    }
-
-    async fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
+    async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
+        let after = &step.state;
+        match step.action.as_str() {
             "finish" => {
-                let stream = after.stream.expect("finish picks x");
+                let stream: usize = step.pick("x");
                 self.senders[stream].close().await.unwrap();
             }
             "ack" => {
-                let stream = after.stream.expect("ack picks x");
+                let stream: usize = step.pick("x");
                 self.set_stream(stream, ModelStream::Acked);
             }
             "stop" => {
-                let stream = after.stream.expect("stop picks x");
+                let stream: usize = step.pick("x");
                 self.set_stream(stream, ModelStream::Stopped);
             }
             "lockStream" => {
-                let stream = after.stream.expect("lockStream picks x");
+                let stream: usize = step.pick("x");
                 assert!(self.locks[stream].is_none());
                 let shared = self.shared[stream].clone();
                 self.locks[stream] = Some(shared.stream.lock_owned().await);
             }
             "unlockStream" => {
-                let stream = after.stream.expect("unlockStream picks x");
+                let stream: usize = step.pick("x");
                 drop(self.locks[stream].take().expect("the stream mutex is held"));
             }
             "close" => {
@@ -273,18 +249,17 @@ impl Driver {
                 assert_eq!(self.phase, Phase::Closing);
                 tokio::time::advance(TIME_UNIT).await;
             }
-            "init" => return,
             other => panic!("unknown action {other}"),
         }
-        if self.close.is_some() && self.poll_close() && after.action == "tick" {
+        if self.close.is_some() && self.poll_close() && step.action == "tick" {
             self.timed_out = true;
         }
-        let past_wait = match after.observed.phase {
-            Phase::Closing => after.observed.awaiting.first().is_some_and(|&stream| {
+        let past_wait = match after.phase {
+            Phase::Closing => after.awaiting.first().is_some_and(|&stream| {
                 matches!(
-                    after.observed.streams[stream as usize],
+                    after.streams[stream as usize],
                     ModelStream::Acked | ModelStream::Stopped
-                ) && !after.observed.locked[stream as usize]
+                ) && !after.locked[stream as usize]
             }),
             Phase::Open | Phase::Closed => false,
         };
@@ -292,8 +267,42 @@ impl Driver {
             self.unacknowledged.steps.held_at_wait(),
             past_wait,
             "the close is past the awaited stream after step {}",
-            after.action
+            step.action
         );
+    }
+
+    async fn check(&mut self, model: &Observed) {
+        assert_eq!(self.observed(), *model);
+        assert!(
+            model.elapsed <= TIMEOUT,
+            "the time unit matches the close timeout"
+        );
+    }
+}
+
+impl Driver {
+    fn poll_close(&mut self) -> bool {
+        let Some(future) = self.close.as_mut() else {
+            return true;
+        };
+        let waker = futures::task::noop_waker();
+        let mut cx = Context::from_waker(&waker);
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(()) => {
+                self.close = None;
+                self.phase = Phase::Closed;
+                true
+            }
+            Poll::Pending => false,
+        }
+    }
+
+    fn set_stream(&self, stream: usize, state: ModelStream) {
+        let mut fake = self.fake_states[stream].lock().unwrap();
+        fake.state = state;
+        if let Some(waker) = fake.waker.take() {
+            waker.wake();
+        }
     }
 
     fn stream_index(&self, stream: &SharedSendStream) -> u64 {
@@ -338,92 +347,9 @@ impl Driver {
     }
 }
 
-fn parse_phase(value: &Value) -> Phase {
-    match tag(value) {
-        "Open" => Phase::Open,
-        "Closing" => Phase::Closing,
-        "Closed" => Phase::Closed,
-        other => panic!("unknown Phase {other}"),
-    }
-}
-
-fn parse_stream(value: &Value) -> ModelStream {
-    match tag(value) {
-        "Writing" => ModelStream::Writing,
-        "Fin" => ModelStream::Fin,
-        "Acked" => ModelStream::Acked,
-        "Stopped" => ModelStream::Stopped,
-        other => panic!("unknown StreamState {other}"),
-    }
-}
-
-fn per_stream<T: Copy>(value: &Value, parse: impl Fn(&Value) -> T) -> [T; STREAMS] {
-    let mut values: [Option<T>; STREAMS] = std::array::from_fn(|_| None);
-    for (key, value) in map(value) {
-        let stream = usize::try_from(uint(key)).expect("stream id");
-        assert!(stream < STREAMS, "stream id {stream} in bounds");
-        values[stream] = Some(parse(value));
-    }
-    std::array::from_fn(|stream| values[stream].take().expect("the model has every stream"))
-}
-
-fn parse_list(value: &Value) -> Vec<u64> {
-    value.as_array().expect("a list").iter().map(uint).collect()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let s = var(state, "s");
-    ModelState {
-        action: action(state).to_owned(),
-        stream: nondet(state, "x").map(|value| usize::try_from(uint(value)).expect("stream id")),
-        observed: Observed {
-            streams: per_stream(&s["streams"], parse_stream),
-            locked: per_stream(&s["locked"], boolean),
-            held: parse_list(&s["held"]),
-            awaiting: parse_list(&s["awaiting"]),
-            phase: parse_phase(&s["phase"]),
-            elapsed: uint(&s["elapsed"]),
-            timed_out: boolean(&s["timedOut"]),
-        },
-    }
-}
-
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new().await;
-    assert_eq!(driver.observed(), states[0].observed, "the initial state");
-    for (index, pair) in states.windows(2).enumerate() {
-        let after = &pair[1];
-        eprintln!(
-            "{} step {}: {} {:?}",
-            trace.path.display(),
-            index + 1,
-            after.action,
-            after.stream
-        );
-        driver.step(after).await;
-        assert_eq!(
-            driver.observed(),
-            after.observed,
-            "step {} ({})",
-            index + 1,
-            after.action
-        );
-        assert!(
-            after.observed.elapsed <= TIMEOUT,
-            "the time unit matches the close timeout"
-        );
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

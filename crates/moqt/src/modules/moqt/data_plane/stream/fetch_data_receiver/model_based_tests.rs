@@ -18,7 +18,8 @@ use std::{
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::{
     io::ReadBuf,
     sync::{Mutex as AsyncMutex, mpsc},
@@ -41,9 +42,7 @@ use crate::{
             version::{ControlReceiver, FetchEncoder, Version},
         },
         test_support::{
-            HANDSHAKE_TIMEOUT, SETTLED, connect_in_memory, in_memory_transports,
-            quint_replay::{Trace, action, boolean, int, nondet, traces, uint, var},
-            settle, within,
+            HANDSHAKE_TIMEOUT, SETTLED, connect_in_memory, in_memory_transports, settle, within,
         },
         transport::{
             read_error::ReadError,
@@ -371,11 +370,13 @@ fn scenario(index: i64) -> (i64, i64, i64, i64) {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelResume {
     start_g: i64,
     start_o: i64,
     prev_arrival: i64,
+    #[serde(rename = "gen")]
     generation: i64,
     failed: bool,
     last_g: i64,
@@ -383,9 +384,9 @@ struct ModelResume {
     returned_count: i64,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelState {
-    action: String,
     phase: String,
     carry: bool,
     has_request_end: bool,
@@ -408,102 +409,6 @@ struct ModelState {
     in_count: i64,
     resume_log: Vec<ModelResume>,
     resumable_closed: bool,
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let resume_log = var(state, "resumeLog")
-        .as_array()
-        .expect("the resume log")
-        .iter()
-        .map(|entry| ModelResume {
-            start_g: int(&entry["startG"]),
-            start_o: int(&entry["startO"]),
-            prev_arrival: int(&entry["prevArrival"]),
-            generation: int(&entry["gen"]),
-            failed: boolean(&entry["failed"]),
-            last_g: int(&entry["lastG"]),
-            last_o: int(&entry["lastO"]),
-            returned_count: int(&entry["returnedCount"]),
-        })
-        .collect();
-    ModelState {
-        action: action(state).to_owned(),
-        phase: var(state, "phase").as_str().unwrap().to_owned(),
-        carry: boolean(var(state, "carry")),
-        has_request_end: boolean(var(state, "hasRequestEnd")),
-        session_gen: int(var(state, "sessionGen")),
-        arrival_gen: int(var(state, "arrivalGen")),
-        ledger: boolean(var(state, "ledger")),
-        request_end: var(state, "requestEnd").as_str().unwrap().to_owned(),
-        dropped: boolean(var(state, "dropped")),
-        range_g: int(var(state, "rangeG")),
-        range_o: int(var(state, "rangeO")),
-        end_g: int(var(state, "endG")),
-        end_o: int(var(state, "endO")),
-        rem_g: int(var(state, "remG")),
-        rem_o: int(var(state, "remO")),
-        last_g: int(var(state, "lastG")),
-        last_o: int(var(state, "lastO")),
-        returned_count: int(var(state, "returnedCount")),
-        in_g: int(var(state, "inG")),
-        in_o: int(var(state, "inO")),
-        in_count: int(var(state, "inCount")),
-        resume_log,
-        resumable_closed: boolean(var(state, "resumableClosed")),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct ObservedState {
-    phase: String,
-    carry: bool,
-    has_request_end: bool,
-    session_gen: i64,
-    arrival_gen: i64,
-    ledger: bool,
-    request_end: String,
-    dropped: bool,
-    range_g: i64,
-    range_o: i64,
-    end_g: i64,
-    end_o: i64,
-    rem_g: i64,
-    rem_o: i64,
-    last_g: i64,
-    last_o: i64,
-    returned_count: i64,
-    in_g: i64,
-    in_o: i64,
-    in_count: i64,
-    resume_log: Vec<ModelResume>,
-    resumable_closed: bool,
-}
-
-impl ObservedState {
-    fn matches_model(&self, model: &ModelState) -> bool {
-        self.phase == model.phase
-            && self.carry == model.carry
-            && self.has_request_end == model.has_request_end
-            && self.session_gen == model.session_gen
-            && self.arrival_gen == model.arrival_gen
-            && self.ledger == model.ledger
-            && self.request_end == model.request_end
-            && self.dropped == model.dropped
-            && self.range_g == model.range_g
-            && self.range_o == model.range_o
-            && self.end_g == model.end_g
-            && self.end_o == model.end_o
-            && self.rem_g == model.rem_g
-            && self.rem_o == model.rem_o
-            && self.last_g == model.last_g
-            && self.last_o == model.last_o
-            && self.returned_count == model.returned_count
-            && self.in_g == model.in_g
-            && self.in_o == model.in_o
-            && self.in_count == model.in_count
-            && self.resume_log == model.resume_log
-            && self.resumable_closed == model.resumable_closed
-    }
 }
 
 fn loc_g(location: Option<Location>) -> i64 {
@@ -547,8 +452,10 @@ struct Driver {
     last_rem: Location,
 }
 
-impl Driver {
-    fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         Self {
             session: None,
             context: None,
@@ -583,11 +490,56 @@ impl Driver {
         }
     }
 
+    async fn step(&mut self, _before: &ModelState, step: &Step<ModelState>) {
+        match step.action.as_str() {
+            "stutter" => {}
+            "setup" => {
+                let index = step.pick("i");
+                let use_carry = step.pick("useCarry");
+                let with_request_end = step.pick("withRequestEnd");
+                self.setup(use_carry, with_request_end, scenario(index))
+                    .await;
+            }
+            "migrate" => {
+                let version = self.receiver.as_ref().unwrap().version();
+                let generation = self.session_context().connection().generation + 1;
+                let index = self.create_extra_connection(version, generation).await;
+                self.current_connection = index;
+            }
+            "object" => {
+                let g = step.pick("g");
+                let o = step.pick("o");
+                let bad = step.pick("bad");
+                self.object(g, o, bad).await;
+            }
+            "unknownRange" => {
+                let g = step.pick("g");
+                let o = step.pick("o");
+                self.unknown_range(g, o).await;
+            }
+            "endStream" => self.end_stream().await,
+            "closedError" => {
+                let rest_fails = step.pick("restFails");
+                let resume_has_request_end = step.pick("resumeHasRequestEnd");
+                self.closed_error(rest_fails, resume_has_request_end).await;
+            }
+            "otherError" => self.other_error().await,
+            "dropReceiver" => self.drop_receiver().await,
+            other => panic!("unknown action {other}"),
+        }
+    }
+
+    async fn check(&mut self, model: &ModelState) {
+        assert_eq!(self.observe(), *model);
+    }
+}
+
+impl Driver {
     fn session_context(&self) -> &Arc<SessionContext> {
         self.context.as_ref().expect("a configured session")
     }
 
-    fn observe(&self) -> ObservedState {
+    fn observe(&self) -> ModelState {
         let (carry, has_request_end, arrival_gen, ledger, rem) = match &self.receiver {
             Some(receiver) => {
                 let carry = receiver.carry.is_some();
@@ -617,7 +569,7 @@ impl Driver {
         let session_gen = self.session.as_ref().map_or(0, |session| {
             i64::try_from(session.context().connection().generation).unwrap()
         });
-        ObservedState {
+        ModelState {
             phase: self.phase.clone(),
             carry,
             has_request_end,
@@ -803,51 +755,6 @@ impl Driver {
         };
         self.phase = "reading".to_owned();
         self.receiver = Some(receiver);
-    }
-
-    async fn step(&mut self, state: &Value) {
-        let after = model_state(state);
-        match after.action.as_str() {
-            "init" | "stutter" => {}
-            "setup" => {
-                let index =
-                    i64::try_from(uint(nondet(state, "i").expect("setup scenario"))).unwrap();
-                let use_carry = boolean(nondet(state, "useCarry").expect("setup useCarry"));
-                let with_request_end =
-                    boolean(nondet(state, "withRequestEnd").expect("setup withRequestEnd"));
-                self.setup(use_carry, with_request_end, scenario(index))
-                    .await;
-            }
-            "migrate" => {
-                let version = self.receiver.as_ref().unwrap().version();
-                let generation = self.session_context().connection().generation + 1;
-                let index = self.create_extra_connection(version, generation).await;
-                self.current_connection = index;
-            }
-            "object" => {
-                let g = uint(nondet(state, "g").expect("object g"));
-                let o = uint(nondet(state, "o").expect("object o"));
-                let bad = boolean(nondet(state, "bad").expect("object bad"));
-                self.object(g, o, bad).await;
-            }
-            "unknownRange" => {
-                let g = uint(nondet(state, "g").expect("unknownRange g"));
-                let o = uint(nondet(state, "o").expect("unknownRange o"));
-                self.unknown_range(g, o).await;
-            }
-            "endStream" => self.end_stream().await,
-            "closedError" => {
-                let rest_fails =
-                    boolean(nondet(state, "restFails").expect("closedError restFails"));
-                let resume_has_request_end = boolean(
-                    nondet(state, "resumeHasRequestEnd").expect("closedError resumeHasRequestEnd"),
-                );
-                self.closed_error(rest_fails, resume_has_request_end).await;
-            }
-            "otherError" => self.other_error().await,
-            "dropReceiver" => self.drop_receiver().await,
-            other => panic!("unknown action {other}"),
-        }
     }
 
     async fn object(&mut self, g: u64, o: u64, bad: bool) {
@@ -1132,39 +1039,9 @@ impl Driver {
     }
 }
 
-async fn replay(trace: &Trace) {
-    let mut driver = Driver::new();
-    let states: Vec<(Value, ModelState)> = trace
-        .states
-        .iter()
-        .map(|state| (state.clone(), model_state(state)))
-        .collect();
-    assert!(
-        driver.observe().matches_model(&states[0].1),
-        "init: {:?} != {:?}",
-        driver.observe(),
-        states[0].1
-    );
-    for (index, (state, after)) in states.iter().enumerate().skip(1) {
-        eprintln!("{} step {index}: {}", trace.path.display(), after.action);
-        driver.step(state).await;
-        let observed = driver.observe();
-        assert!(
-            observed.matches_model(after),
-            "after {}: {observed:?} != {after:?}",
-            after.action
-        );
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

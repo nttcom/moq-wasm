@@ -4,39 +4,40 @@ use std::{
     time::Duration,
 };
 
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
+use tracing::subscriber::DefaultGuard;
 
 use super::{super::publish_namespace_handler::PublishNamespaceHandler, *};
 use crate::{
     Session, SessionEvent, TrackNamespace,
     modules::test_support::{
         CapturedTelemetry, capture_telemetry, in_memory_draft18_sessions, next_event,
-        quint_replay::{Trace, action, boolean, int, map, nondet, tag, traces, var},
     },
 };
 
 const ERROR_CODE: RequestErrorCode = RequestErrorCode::Unauthorized;
+const TRACK_NAMESPACE: &str = "room";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum ModelClone {
     NotCloned,
     Live,
     Dropped,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum ModelResponse {
     Ok,
     Error,
     NotSupported,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelState {
-    action: String,
-    g: Option<String>,
-    h: Option<String>,
-    r: Option<ModelResponse>,
     clones: HashMap<String, ModelClone>,
     responded: bool,
     strong_count: usize,
@@ -47,16 +48,19 @@ struct Driver {
     _client: Session,
     _server: Session,
     telemetry: CapturedTelemetry,
-    track_namespace: String,
+    _telemetry_guard: DefaultGuard,
     handlers: HashMap<String, PublishNamespaceHandler>,
 }
 
-impl Driver {
-    async fn new(telemetry: &CapturedTelemetry, index: usize, init: &ModelState) -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, steps: &[Step<ModelState>]) -> Self {
+        let init = &steps[0].state;
+        let (telemetry, guard) = capture_telemetry();
         let (client, server) = in_memory_draft18_sessions().await;
-        let track_namespace = format!("trace{index}");
         let publisher = client.publisher();
-        let namespace = TrackNamespace::from([track_namespace.as_str()]);
+        let namespace = TrackNamespace::from([TRACK_NAMESPACE]);
         tokio::spawn(async move { publisher.publish_namespace(namespace).await });
         let SessionEvent::PublishNamespace(handler) = next_event(&server).await else {
             panic!("expected PUBLISH_NAMESPACE from the client");
@@ -70,23 +74,23 @@ impl Driver {
         Self {
             _client: client,
             _server: server,
-            telemetry: telemetry.clone(),
-            track_namespace,
+            telemetry,
+            _telemetry_guard: guard,
             handlers: HashMap::from([(first, handler)]),
         }
     }
 
-    async fn step(&mut self, after: &ModelState) {
-        let g = after.g.as_deref().expect("every action picks g");
-        match after.action.as_str() {
+    async fn step(&mut self, _before: &ModelState, step: &Step<ModelState>) {
+        let g: String = step.pick("g");
+        match step.action.as_str() {
             "cloneHandler" => {
-                let copy = after.h.clone().expect("cloneHandler picks h");
-                let handler = self.handlers[g].clone();
+                let copy = step.pick("h");
+                let handler = self.handlers[&g].clone();
                 self.handlers.insert(copy, handler);
             }
             "respond" => {
-                let handler = &self.handlers[g];
-                let result = match after.r.expect("respond picks r") {
+                let handler = &self.handlers[&g];
+                let result = match step.pick("r") {
                     ModelResponse::Ok => handler.ok().await,
                     ModelResponse::Error => handler.error(ERROR_CODE, "denied".to_string()).await,
                     ModelResponse::NotSupported => panic!("the application never answers it"),
@@ -94,39 +98,14 @@ impl Driver {
                 result.expect("a response the guard sends or skips");
             }
             "dropCheck" => {
-                drop(self.handlers.remove(g));
+                drop(self.handlers.remove(&g));
             }
             other => panic!("unknown action {other}"),
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
 
-    fn request(&self) -> Option<&Arc<Request>> {
-        self.handlers
-            .values()
-            .next()
-            .map(|handler| &handler.guard.inner)
-    }
-
-    fn sent(&self, response: ModelResponse) -> usize {
-        let (message, code) = match response {
-            ModelResponse::Ok => ("PUBLISH_NAMESPACE_OK sent", None),
-            ModelResponse::Error => ("PUBLISH_NAMESPACE_ERROR sent", Some(ERROR_CODE)),
-            ModelResponse::NotSupported => (
-                "PUBLISH_NAMESPACE_ERROR sent",
-                Some(RequestErrorCode::NotSupported),
-            ),
-        };
-        let code = code.map(|code| format!("{code:?}"));
-        self.telemetry
-            .events(message)
-            .iter()
-            .filter(|event| event.field("track_namespace") == Some(&self.track_namespace))
-            .filter(|event| event.field("error_code") == code.as_deref())
-            .count()
-    }
-
-    fn check(&self, model: &ModelState) {
+    async fn check(&mut self, model: &ModelState) {
         let live: BTreeSet<&String> = model
             .clones
             .iter()
@@ -161,64 +140,36 @@ impl Driver {
     }
 }
 
-fn response(value: &Value) -> ModelResponse {
-    match tag(value) {
-        "Ok" => ModelResponse::Ok,
-        "Error" => ModelResponse::Error,
-        "NotSupported" => ModelResponse::NotSupported,
-        other => panic!("unknown Response {other}"),
+impl Driver {
+    fn request(&self) -> Option<&Arc<Request>> {
+        self.handlers
+            .values()
+            .next()
+            .map(|handler| &handler.guard.inner)
+    }
+
+    fn sent(&self, response: ModelResponse) -> usize {
+        let (message, code) = match response {
+            ModelResponse::Ok => ("PUBLISH_NAMESPACE_OK sent", None),
+            ModelResponse::Error => ("PUBLISH_NAMESPACE_ERROR sent", Some(ERROR_CODE)),
+            ModelResponse::NotSupported => (
+                "PUBLISH_NAMESPACE_ERROR sent",
+                Some(RequestErrorCode::NotSupported),
+            ),
+        };
+        let code = code.map(|code| format!("{code:?}"));
+        self.telemetry
+            .events(message)
+            .iter()
+            .filter(|event| event.field("track_namespace") == Some(TRACK_NAMESPACE))
+            .filter(|event| event.field("error_code") == code.as_deref())
+            .count()
     }
 }
 
-fn clone_state(value: &Value) -> ModelClone {
-    match tag(value) {
-        "NotCloned" => ModelClone::NotCloned,
-        "Live" => ModelClone::Live,
-        "Dropped" => ModelClone::Dropped,
-        other => panic!("{other} does not occur with LAST_DROP_ATOMIC"),
-    }
-}
-
-fn name(value: &Value) -> String {
-    value.as_str().unwrap().to_owned()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let s = var(state, "s");
-    ModelState {
-        action: action(state).to_owned(),
-        g: nondet(state, "g").map(name),
-        h: nondet(state, "h").map(name),
-        r: nondet(state, "r").map(response),
-        clones: map(&s["clones"])
-            .map(|(name_value, clone)| (name(name_value), clone_state(clone)))
-            .collect(),
-        responded: boolean(&s["responded"]),
-        strong_count: usize::try_from(int(&s["strongCount"])).unwrap(),
-        sent: s["sent"].as_array().unwrap().iter().map(response).collect(),
-    }
-}
-
-async fn replay(telemetry: &CapturedTelemetry, index: usize, trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new(telemetry, index, &states[0]).await;
-    driver.check(&states[0]);
-    for (step, after) in states.iter().enumerate().skip(1) {
-        eprintln!("{} step {step}: {}", trace.path.display(), after.action);
-        driver.step(after).await;
-        driver.check(after);
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let (telemetry, _guard) = capture_telemetry();
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for (index, trace) in traces.iter().enumerate() {
-        replay(&telemetry, index, trace).await;
-    }
+    replay_all::<Driver>();
 }

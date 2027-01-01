@@ -1,27 +1,27 @@
 use std::{sync::Arc, time::Duration};
 
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::{sync::Notify, time::Instant};
 
 use super::{
     super::object_numbering::{GroupBoundary, ObjectNumbering},
     *,
 };
-use crate::modules::test_support::{
-    is_notified,
-    quint_replay::{Trace, action, boolean, tag, traces, uint, var},
-};
+use crate::modules::test_support::is_notified;
 
 const TIME_UNIT: Duration = MIN_GROUP_DURATION.checked_div(2).unwrap();
 const MODEL_MIN_OBJECTS: u64 = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum ModelGroup {
     NoGroup,
     Open { began: u64, objects: u64 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum ModelOutstanding {
     NotOutstanding,
     PassedOn,
@@ -30,7 +30,8 @@ enum ModelOutstanding {
     DelayDone,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value", rename_all_fields = "camelCase")]
 enum ModelRequests {
     Disabled,
     Enabled {
@@ -39,9 +40,8 @@ enum ModelRequests {
     },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Deserialize)]
 struct ModelState {
-    action: String,
     now: u64,
     track: ModelGroup,
     requests: ModelRequests,
@@ -55,8 +55,10 @@ struct Driver {
     fires_at: Option<Instant>,
 }
 
-impl Driver {
-    fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         Self {
             numbering: ObjectNumbering::new(0),
             requests: None,
@@ -65,10 +67,11 @@ impl Driver {
         }
     }
 
-    async fn step(&mut self, before: &ModelState, after: &ModelState) {
+    async fn step(&mut self, before: &ModelState, step: &Step<ModelState>) {
+        let after = &step.state;
         let now = TIME_UNIT * u32::try_from(after.now).unwrap();
-        match after.action.as_str() {
-            "init" | "tick" => {}
+        match step.action.as_str() {
+            "tick" => {}
             "enable" => NewGroupRequests::accept(
                 &mut self.requests,
                 self.requested.clone(),
@@ -118,6 +121,35 @@ impl Driver {
         }
     }
 
+    async fn check(&mut self, model: &ModelState) {
+        let expected = match model.requests {
+            ModelRequests::Enabled {
+                open_group,
+                outstanding:
+                    ModelOutstanding::Delayed(_)
+                    | ModelOutstanding::DelayEnded
+                    | ModelOutstanding::DelayDone,
+            } => ModelRequests::Enabled {
+                open_group,
+                outstanding: ModelOutstanding::Delayed(0),
+            },
+            other => other,
+        };
+        assert_eq!(self.observed(), expected, "requests");
+        assert_eq!(self.permit(), model.permit, "the requested Notify's permit");
+        let track_objects = match model.track {
+            ModelGroup::Open { objects, .. } => Some(objects),
+            ModelGroup::NoGroup => None,
+        };
+        assert_eq!(
+            self.track_objects(),
+            track_objects,
+            "the track's open group"
+        );
+    }
+}
+
+impl Driver {
     fn place(&mut self, boundary: GroupBoundary, now: Duration) {
         let placement = self
             .numbering
@@ -185,33 +217,6 @@ impl Driver {
             },
         }
     }
-
-    fn check(&self, model: &ModelState) {
-        let expected = match model.requests {
-            ModelRequests::Enabled {
-                open_group,
-                outstanding:
-                    ModelOutstanding::Delayed(_)
-                    | ModelOutstanding::DelayEnded
-                    | ModelOutstanding::DelayDone,
-            } => ModelRequests::Enabled {
-                open_group,
-                outstanding: ModelOutstanding::Delayed(0),
-            },
-            other => other,
-        };
-        assert_eq!(self.observed(), expected, "requests");
-        assert_eq!(self.permit(), model.permit, "the requested Notify's permit");
-        let track_objects = match model.track {
-            ModelGroup::Open { objects, .. } => Some(objects),
-            ModelGroup::NoGroup => None,
-        };
-        assert_eq!(
-            self.track_objects(),
-            track_objects,
-            "the track's open group"
-        );
-    }
 }
 
 fn model_objects(objects: u64) -> u64 {
@@ -226,70 +231,9 @@ fn model_objects(objects: u64) -> u64 {
     }
 }
 
-fn group(value: &Value) -> ModelGroup {
-    match tag(value) {
-        "NoGroup" => ModelGroup::NoGroup,
-        "Open" => ModelGroup::Open {
-            began: uint(&value["value"]["began"]),
-            objects: uint(&value["value"]["objects"]),
-        },
-        other => panic!("unknown OpenGroup {other}"),
-    }
-}
-
-fn outstanding(value: &Value) -> ModelOutstanding {
-    match tag(value) {
-        "NotOutstanding" => ModelOutstanding::NotOutstanding,
-        "PassedOn" => ModelOutstanding::PassedOn,
-        "Delayed" => ModelOutstanding::Delayed(uint(&value["value"])),
-        "DelayEnded" => ModelOutstanding::DelayEnded,
-        "DelayDone" => ModelOutstanding::DelayDone,
-        other => panic!("unknown Outstanding {other}"),
-    }
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let requests = var(state, "requests");
-    ModelState {
-        action: action(state).to_owned(),
-        now: uint(var(state, "now")),
-        track: group(var(state, "track")),
-        requests: match tag(requests) {
-            "Disabled" => ModelRequests::Disabled,
-            "Enabled" => ModelRequests::Enabled {
-                open_group: group(&requests["value"]["openGroup"]),
-                outstanding: outstanding(&requests["value"]["outstanding"]),
-            },
-            other => panic!("unknown Requests {other}"),
-        },
-        permit: boolean(var(state, "permit")),
-    }
-}
-
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new();
-    driver.check(&states[0]);
-    for (index, pair) in states.windows(2).enumerate() {
-        eprintln!(
-            "{} step {}: {}",
-            trace.path.display(),
-            index + 1,
-            pair[1].action
-        );
-        driver.step(&pair[0], &pair[1]).await;
-        driver.check(&pair[1]);
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

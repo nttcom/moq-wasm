@@ -1,18 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 
 use super::{
     NAMESPACE, OriginalPublisher, OutletKind, PublishTrackError, Publishing, SessionPair, TRACK,
-    ensure_track, settle, track_view,
+    ensure_track, non_empty, settle, track_view,
 };
 use crate::{
     RequestErrorCode, RequestFailure, SessionEvent, Subscription,
-    modules::test_support::{
-        next_event,
-        quint_replay::{Trace, action, boolean, map, nondet, set, tag, traces, var},
-        within,
-    },
+    modules::test_support::{next_event, within},
     publish::PublishHandler,
     subscribe::{FilterType, SubscribeOption},
 };
@@ -21,53 +18,67 @@ use crate::{
 const SUBSCRIBERS: [&str; 2] = ["s1", "s2"];
 const PUBLISH_PEER: &str = "p1";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Publication {
     Subscribed,
     Published,
     Released,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum SubscribeState {
+    #[serde(rename = "SIdle")]
     Idle,
+    #[serde(rename = "SSent")]
     Sent,
+    #[serde(rename = "SChecked")]
     Checked,
+    #[serde(rename = "SActive")]
     Active,
+    #[serde(rename = "SUnsubscribing")]
     Unsubscribing,
+    #[serde(rename = "SUnsubscribed")]
     Unsubscribed,
+    #[serde(rename = "SDone")]
     Done,
+    #[serde(rename = "SRejected")]
     Rejected,
+    #[serde(rename = "SNotSupported")]
     NotSupported,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum PeerState {
+    #[serde(rename = "PIdle")]
     Idle,
+    #[serde(rename = "POffered")]
     Offered,
+    #[serde(rename = "PActive")]
     Active,
+    #[serde(rename = "PUnsubscribing")]
     Unsubscribing,
+    #[serde(rename = "PUnsubscribed")]
     Unsubscribed,
+    #[serde(rename = "PDone")]
     Done,
+    #[serde(rename = "PRefused")]
     Refused,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 struct Observed {
     registered: bool,
     ended: bool,
     outlets: BTreeMap<String, Publication>,
     subscriptions: BTreeSet<String>,
+    #[serde(deserialize_with = "non_empty")]
     publishing: Option<String>,
     registering: BTreeSet<String>,
     subscribers: BTreeMap<String, SubscribeState>,
     peers: BTreeMap<String, PeerState>,
-}
-
-struct ModelState {
-    action: String,
-    actor: Option<String>,
-    observed: Observed,
 }
 
 struct SubscriberDriver {
@@ -91,8 +102,10 @@ struct Driver {
     peer: PeerDriver,
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Observed;
+
+    async fn new(_index: usize, _steps: &[Step<Observed>]) -> Self {
         let mut subscribers = BTreeMap::new();
         for name in SUBSCRIBERS {
             subscribers.insert(
@@ -118,30 +131,22 @@ impl Driver {
         }
     }
 
-    fn subscriber(&mut self, model: &ModelState) -> &mut SubscriberDriver {
-        let name = model
-            .actor
-            .as_deref()
-            .expect("a subscriber action names one");
-        self.subscribers.get_mut(name).unwrap()
-    }
-
-    async fn step(&mut self, model: &ModelState) {
+    async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
         let origin = self.origin.clone();
-        match model.action.as_str() {
+        match step.action.as_str() {
             "ensureTrack" => ensure_track(&origin).await,
             "endTrack" => origin.end_track(&NAMESPACE, &TRACK).await.unwrap(),
-            "sendSubscribe" => self.subscriber(model).state = SubscribeState::Sent,
-            "handleSubscribe" => self.subscriber(model).handle_subscribe(&origin).await,
-            "sendUnsubscribe" => self.subscriber(model).state = SubscribeState::Unsubscribing,
+            "sendSubscribe" => self.subscriber(step).state = SubscribeState::Sent,
+            "handleSubscribe" => self.subscriber(step).handle_subscribe(&origin).await,
+            "sendUnsubscribe" => self.subscriber(step).state = SubscribeState::Unsubscribing,
             "releaseSubscriber" => {
-                let subscriber = self.subscriber(model);
+                let subscriber = self.subscriber(step);
                 let subscription = subscriber.subscription.take().unwrap();
                 subscriber.pair.unsubscribe(&origin, &subscription).await;
                 subscriber.state = SubscribeState::Unsubscribed;
             }
             "resubscribe" => {
-                let subscriber = self.subscriber(model);
+                let subscriber = self.subscriber(step);
                 subscriber.state = SubscribeState::Idle;
                 subscriber.subscription = None;
             }
@@ -170,6 +175,18 @@ impl Driver {
             }
             other => panic!("unknown action {other}"),
         }
+        self.settle().await;
+    }
+
+    async fn check(&mut self, model: &Observed) {
+        assert_eq!(self.observed().await, *model);
+    }
+}
+
+impl Driver {
+    fn subscriber(&mut self, step: &Step<Observed>) -> &mut SubscriberDriver {
+        let name: String = step.pick("r");
+        self.subscribers.get_mut(name.as_str()).unwrap()
     }
 
     async fn settle(&mut self) {
@@ -341,105 +358,9 @@ async fn accept(offer: &PublishHandler) -> Subscription {
     subscription
 }
 
-fn name(value: &Value) -> String {
-    value.as_str().unwrap().to_string()
-}
-
-fn names(value: &Value) -> BTreeSet<String> {
-    set(value).iter().map(name).collect()
-}
-
-fn publication(value: &Value) -> Publication {
-    match tag(value) {
-        "Subscribed" => Publication::Subscribed,
-        "Published" => Publication::Published,
-        "Released" => Publication::Released,
-        other => panic!("unknown Publication {other}"),
-    }
-}
-
-fn subscribe_state(value: &Value) -> SubscribeState {
-    match tag(value) {
-        "SIdle" => SubscribeState::Idle,
-        "SSent" => SubscribeState::Sent,
-        "SChecked" => SubscribeState::Checked,
-        "SActive" => SubscribeState::Active,
-        "SUnsubscribing" => SubscribeState::Unsubscribing,
-        "SUnsubscribed" => SubscribeState::Unsubscribed,
-        "SDone" => SubscribeState::Done,
-        "SRejected" => SubscribeState::Rejected,
-        "SNotSupported" => SubscribeState::NotSupported,
-        other => panic!("unknown SubscribeState {other}"),
-    }
-}
-
-fn peer_state(value: &Value) -> PeerState {
-    match tag(value) {
-        "PIdle" => PeerState::Idle,
-        "POffered" => PeerState::Offered,
-        "PActive" => PeerState::Active,
-        "PUnsubscribing" => PeerState::Unsubscribing,
-        "PUnsubscribed" => PeerState::Unsubscribed,
-        "PDone" => PeerState::Done,
-        "PRefused" => PeerState::Refused,
-        other => panic!("unknown PeerState {other}"),
-    }
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let s = var(state, "s");
-    let publishing = name(&s["publishing"]);
-    ModelState {
-        action: action(state).to_string(),
-        actor: nondet(state, "r").or_else(|| nondet(state, "p")).map(name),
-        observed: Observed {
-            registered: boolean(&s["registered"]),
-            ended: boolean(&s["ended"]),
-            outlets: map(&s["outlets"])
-                .map(|(key, value)| (name(key), publication(value)))
-                .collect(),
-            subscriptions: names(&s["subscriptions"]),
-            publishing: (!publishing.is_empty()).then_some(publishing),
-            registering: names(&s["registering"]),
-            subscribers: map(&s["subscribers"])
-                .map(|(key, value)| (name(key), subscribe_state(value)))
-                .collect(),
-            peers: map(&s["peers"])
-                .map(|(key, value)| (name(key), peer_state(value)))
-                .collect(),
-        },
-    }
-}
-
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new().await;
-    assert_eq!(
-        driver.observed().await,
-        states[0].observed,
-        "the initial state"
-    );
-    for (index, state) in states.iter().enumerate().skip(1) {
-        eprintln!(
-            "{} step {index}: {} {:?}",
-            trace.path.display(),
-            state.action,
-            state.actor
-        );
-        driver.step(state).await;
-        driver.settle().await;
-        assert_eq!(driver.observed().await, state.observed);
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

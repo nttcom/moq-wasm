@@ -5,16 +5,13 @@
 //! entry after every step.
 
 use bytes::Bytes;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::{Deserialize, Deserializer};
 
 use super::*;
 use crate::{
-    modules::{
-        moqt::{
-            control_plane::control_messages::messages::parameters::location::Location,
-            version::Version,
-        },
-        test_support::quint_replay::{Trace, action, boolean, traces, uint, var},
+    modules::moqt::{
+        control_plane::control_messages::messages::parameters::location::Location, version::Version,
     },
     object::{
         ExtensionHeaders, ForwardingPreference, KeyValuePair, MalformedTrackError, Object,
@@ -27,7 +24,17 @@ const LOCATION: Location = Location {
     object_id: 0,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+fn object_status(status: &str) -> ObjectStatus {
+    match status {
+        "normal" => ObjectStatus::Normal,
+        "missing" => ObjectStatus::DoesNotExist,
+        "eog" => ObjectStatus::EndOfGroup,
+        "eot" => ObjectStatus::EndOfTrack,
+        other => panic!("unknown status {other}"),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct ModelCopy {
     source: String,
     forwarding: String,
@@ -39,28 +46,6 @@ struct ModelCopy {
 }
 
 impl ModelCopy {
-    fn of(value: &Value) -> Self {
-        Self {
-            source: value["source"].as_str().unwrap().to_owned(),
-            forwarding: value["forwarding"].as_str().unwrap().to_owned(),
-            subgroup: uint(&value["subgroup"]),
-            priority: u8::try_from(uint(&value["priority"])).unwrap(),
-            status: value["status"].as_str().unwrap().to_owned(),
-            payload: uint(&value["payload"]),
-            ext: uint(&value["ext"]),
-        }
-    }
-
-    fn status(&self) -> ObjectStatus {
-        match self.status.as_str() {
-            "normal" => ObjectStatus::Normal,
-            "missing" => ObjectStatus::DoesNotExist,
-            "eog" => ObjectStatus::EndOfGroup,
-            "eot" => ObjectStatus::EndOfTrack,
-            other => panic!("unknown status {other}"),
-        }
-    }
-
     fn payload_bytes(&self) -> Bytes {
         match self.payload {
             0 => Bytes::from_static(b"payload zero"),
@@ -89,7 +74,7 @@ impl ModelCopy {
             location: LOCATION,
             forwarding,
             publisher_priority: self.priority,
-            status: self.status(),
+            status: object_status(&self.status),
             extension_headers,
             payload: self.payload_bytes(),
             ends_group: false,
@@ -105,74 +90,51 @@ impl ModelCopy {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+fn recorded_status<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ObjectStatus, D::Error> {
+    String::deserialize(deserializer).map(|status| object_status(&status))
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 struct ModelRecorded {
     subgroup: u64,
     datagram: bool,
     inferred: bool,
     priority: u8,
+    #[serde(deserialize_with = "recorded_status")]
     status: ObjectStatus,
     payload: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum ModelEntry {
     Absent,
     Present(ModelRecorded),
 }
 
-#[derive(Debug)]
-struct ModelState {
-    action: String,
-    version: Option<Version>,
-    entry: ModelEntry,
-    log: Vec<(ModelCopy, bool)>,
-}
-
-fn model_entry(value: &Value) -> ModelEntry {
-    match value["tag"].as_str().unwrap() {
-        "Absent" => ModelEntry::Absent,
-        "Present" => {
-            let recorded = &value["value"];
-            let status = match recorded["status"].as_str().unwrap() {
-                "normal" => ObjectStatus::Normal,
-                "missing" => ObjectStatus::DoesNotExist,
-                "eog" => ObjectStatus::EndOfGroup,
-                "eot" => ObjectStatus::EndOfTrack,
-                other => panic!("unknown recorded status {other}"),
-            };
-            ModelEntry::Present(ModelRecorded {
-                subgroup: uint(&recorded["subgroup"]),
-                datagram: boolean(&recorded["datagram"]),
-                inferred: boolean(&recorded["inferred"]),
-                priority: u8::try_from(uint(&recorded["priority"])).unwrap(),
-                status,
-                payload: uint(&recorded["payload"]),
-            })
-        }
-        other => panic!("unknown entry {other}"),
-    }
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let version = match var(state, "version").as_str().unwrap() {
+fn session_version<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Version>, D::Error> {
+    Ok(match String::deserialize(deserializer)?.as_str() {
         "unset" => None,
         "d14" => Some(Version::Draft14),
         "d18" => Some(Version::Draft18),
         other => panic!("unknown version {other}"),
-    };
-    let log = var(state, "log")
-        .as_array()
-        .expect("the model log")
-        .iter()
-        .map(|entry| (ModelCopy::of(&entry["copy"]), boolean(&entry["accepted"])))
-        .collect();
-    ModelState {
-        action: action(state).to_owned(),
-        version,
-        entry: model_entry(var(state, "entry")),
-        log,
-    }
+    })
+}
+
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+struct Decision {
+    copy: ModelCopy,
+    accepted: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ModelState {
+    #[serde(deserialize_with = "session_version")]
+    version: Option<Version>,
+    entry: ModelEntry,
+    log: Vec<Decision>,
 }
 
 struct Driver {
@@ -181,8 +143,12 @@ struct Driver {
     accepted_log: Vec<bool>,
 }
 
-impl Driver {
-    fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, steps: &[Step<ModelState>]) -> Self {
+        let init = &steps[0].state;
+        assert_eq!(init.entry, ModelEntry::Absent);
         Self {
             ledger: ObjectLedger::new(),
             version: None,
@@ -190,30 +156,37 @@ impl Driver {
         }
     }
 
-    fn check(&self, copy: &ModelCopy) -> bool {
-        let version = self.version.expect("a version before check");
-        match self.ledger.check(&copy.object(), copy.source(version)) {
-            Ok(()) => true,
-            Err(MalformedTrackError::ConflictingDuplicate { location }) => {
-                assert_eq!(location, LOCATION, "conflicting duplicate location");
-                false
+    async fn step(&mut self, before: &ModelState, step: &Step<ModelState>) {
+        let after = &step.state;
+        match step.action.as_str() {
+            "setUp" => {
+                assert_eq!(before.version, None, "setUp leaves the version unset");
+                assert!(after.version.is_some(), "setUp sets the version");
+                self.version = after.version;
             }
-            Err(error) => panic!("unexpected error {error:?}"),
+            "check" => {
+                assert_eq!(
+                    after.log.len(),
+                    before.log.len() + 1,
+                    "check appends one decision"
+                );
+                assert_eq!(
+                    &after.log[..before.log.len()],
+                    &before.log[..],
+                    "previous decisions unchanged"
+                );
+                let copy = &after.log.last().expect("the appended copy").copy;
+                let accepted = self.check_copy(copy);
+                let expected = after.log.last().expect("the appended decision").accepted;
+                assert_eq!(accepted, expected, "the check result for {copy:?}");
+                self.accepted_log.push(accepted);
+            }
+            "stutter" => {}
+            other => panic!("unknown action {other}"),
         }
     }
 
-    fn payload_hash(&self, payload: u64) -> u64 {
-        let bytes = match payload {
-            0 => &b"payload zero"[..],
-            1 => &b"payload one"[..],
-            other => panic!("unknown payload {other}"),
-        };
-        let mut hasher = self.ledger.payload_hasher();
-        hasher.update(bytes);
-        hasher.0.finish() & PAYLOAD_HASH
-    }
-
-    fn check_state(&self, model: &ModelState) {
+    async fn check(&mut self, model: &ModelState) {
         assert_eq!(self.version, model.version, "the session version");
         let objects = self.ledger.objects.lock().expect("object ledger poisoned");
         match &model.entry {
@@ -240,67 +213,39 @@ impl Driver {
             }
         }
         drop(objects);
-        let model_log: Vec<bool> = model.log.iter().map(|(_, accepted)| *accepted).collect();
+        let model_log: Vec<bool> = model.log.iter().map(|decision| decision.accepted).collect();
         assert_eq!(self.accepted_log, model_log, "the check decisions");
-    }
-
-    fn step(&mut self, before: &ModelState, after: &ModelState) {
-        match after.action.as_str() {
-            "init" => {}
-            "setUp" => {
-                assert_eq!(before.version, None, "setUp leaves the version unset");
-                assert!(after.version.is_some(), "setUp sets the version");
-                self.version = after.version;
-            }
-            "check" => {
-                assert_eq!(
-                    after.log.len(),
-                    before.log.len() + 1,
-                    "check appends one decision"
-                );
-                assert_eq!(
-                    &after.log[..before.log.len()],
-                    &before.log[..],
-                    "previous decisions unchanged"
-                );
-                let copy = after.log.last().expect("the appended copy").0.clone();
-                let accepted = self.check(&copy);
-                let expected = after.log.last().expect("the appended decision").1;
-                assert_eq!(accepted, expected, "the check result for {copy:?}");
-                self.accepted_log.push(accepted);
-            }
-            "stutter" => {}
-            other => panic!("unknown action {other}"),
-        }
     }
 }
 
-fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new();
-    assert_eq!(states[0].action, "init");
-    assert_eq!(states[0].entry, ModelEntry::Absent);
-    driver.check_state(&states[0]);
-    for (index, pair) in states.windows(2).enumerate() {
-        eprintln!(
-            "{} step {}: {}",
-            trace.path.display(),
-            index + 1,
-            pair[1].action
-        );
-        driver.step(&pair[0], &pair[1]);
-        driver.check_state(&pair[1]);
+impl Driver {
+    fn check_copy(&self, copy: &ModelCopy) -> bool {
+        let version = self.version.expect("a version before check");
+        match self.ledger.check(&copy.object(), copy.source(version)) {
+            Ok(()) => true,
+            Err(MalformedTrackError::ConflictingDuplicate { location }) => {
+                assert_eq!(location, LOCATION, "conflicting duplicate location");
+                false
+            }
+            Err(error) => panic!("unexpected error {error:?}"),
+        }
+    }
+
+    fn payload_hash(&self, payload: u64) -> u64 {
+        let bytes = match payload {
+            0 => &b"payload zero"[..],
+            1 => &b"payload one"[..],
+            other => panic!("unknown payload {other}"),
+        };
+        let mut hasher = self.ledger.payload_hasher();
+        hasher.update(bytes);
+        hasher.0.finish() & PAYLOAD_HASH
     }
 }
 
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
     // Act / Assert
-    for trace in &traces {
-        replay(trace);
-    }
+    replay_all::<Driver>();
 }

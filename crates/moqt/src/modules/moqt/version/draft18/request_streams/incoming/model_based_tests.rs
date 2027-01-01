@@ -22,6 +22,7 @@ use std::{
 
 use bytes::BytesMut;
 use futures::FutureExt;
+use quint_replay::{Driver, Step, assert_eq};
 use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
 use self::{
@@ -57,11 +58,7 @@ use crate::{
                 track_subscriptions::{Admission, SameKind, SubscriptionRequest},
             },
         },
-        test_support::{
-            in_memory_draft18_sessions, next_event,
-            quint_replay::{self, Driver, Step, assert_eq},
-            settle, within,
-        },
+        test_support::{in_memory_draft18_sessions, next_event, settle, within},
         transport::transport_connection::BoxedReceiveStream,
     },
     subscribe::FilterType,

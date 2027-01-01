@@ -88,10 +88,6 @@ pub fn tag(value: &Value) -> &str {
     value["tag"].as_str().unwrap()
 }
 
-pub fn tuple(value: &Value) -> &[Value] {
-    value["#tup"].as_array().unwrap()
-}
-
 pub fn set(value: &Value) -> &[Value] {
     value["#set"].as_array().unwrap()
 }
@@ -125,6 +121,12 @@ where
     Ok(std::array::from_fn(|index| map.remove(&index).unwrap()))
 }
 
+/// A model sum type whose variants carry no value, by its tag.
+#[derive(Debug, PartialEq, Deserialize)]
+pub struct Tag {
+    pub tag: String,
+}
+
 /// One step of a trace: the action the model took and the state it left.
 pub struct Step<S> {
     pub action: String,
@@ -136,11 +138,15 @@ impl<S> Step<S> {
     /// The value the action picked for the `nondet` `name`; panics when it
     /// picked none.
     pub fn pick<T: DeserializeOwned>(&self, name: &str) -> T {
-        let value = self
-            .picks
-            .get(name)
-            .unwrap_or_else(|| panic!("{} picks no {name}", self.action));
-        itf::from_value(value.clone()).unwrap_or_else(|error| panic!("pick {name}: {error}"))
+        self.try_pick(name)
+            .unwrap_or_else(|| panic!("{} picks no {name}", self.action))
+    }
+
+    /// As [`Step::pick`], for a `nondet` that only some actions pick.
+    pub fn try_pick<T: DeserializeOwned>(&self, name: &str) -> Option<T> {
+        self.picks.get(name).map(|value| {
+            itf::from_value(value.clone()).unwrap_or_else(|error| panic!("pick {name}: {error}"))
+        })
     }
 
     /// Every pick as ` name=value`, for the line a replay prints per step.
@@ -222,6 +228,7 @@ fn steps<S: DeserializeOwned>(trace: &Trace) -> Vec<Step<S>> {
 async fn replay<D: Driver>(trace: &Trace, replayed: &mut BTreeMap<String, usize>) {
     let path = trace.path.display();
     let steps = steps::<D::State>(trace);
+    assert_eq!(steps[0].action, "init", "{path}");
     eprintln!("{path} init");
     let mut driver = D::new(trace.index, &steps).await;
     driver.check(&steps[0].state).await;

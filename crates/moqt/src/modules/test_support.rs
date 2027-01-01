@@ -20,7 +20,6 @@ pub(crate) mod track_reader_steps;
 pub(crate) mod unacknowledged_steps;
 pub(crate) mod update_steps;
 
-pub(crate) use ::quint_replay;
 use std::{
     collections::HashMap,
     net::Ipv4Addr,

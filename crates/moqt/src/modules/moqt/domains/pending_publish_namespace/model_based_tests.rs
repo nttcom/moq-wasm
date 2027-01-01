@@ -1,7 +1,12 @@
-use std::{collections::BTreeSet, mem, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    mem,
+    sync::Arc,
+};
 
 use futures::FutureExt;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::task::{self, JoinHandle};
 use tracing::Span;
 
@@ -23,7 +28,6 @@ use crate::{
             in_memory_connection,
             namespace_steps::{NamespaceStep, NamespaceSteps},
             next_event,
-            quint_replay::{Trace, action, boolean, map, nondet, set, tag, traces, var},
             scripted_endpoint::ScriptedEndpoint,
             settle, within,
         },
@@ -32,8 +36,6 @@ use crate::{
 };
 
 const URL: &str = "moqt://localhost";
-/// The connections `C1` and `C2` of the model.
-const CONNECTIONS: usize = 2;
 /// A SUBSCRIBE the model does not have. Serving it on the first connection
 /// keeps the code from retiring that connection before the model does.
 const HOLD: LogicalRequestId = LogicalRequestId::new(u64::MAX - 1);
@@ -42,8 +44,10 @@ fn namespace() -> TrackNamespace {
     TrackNamespace::from(["live", "room"])
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Handle {
+    #[serde(rename = "NoHandle")]
     None,
     Sending,
     Pending,
@@ -53,7 +57,8 @@ enum Handle {
     Dropped,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Intent {
     Wanted,
     CancelReceived,
@@ -61,43 +66,60 @@ enum Intent {
     Withdrawn,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Answer {
+    #[serde(rename = "NoAnswer")]
     None,
     OkInFlight,
     ErrorInFlight,
     ClosedInFlight,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Migration {
     NotMoved,
     Locked,
     Moved,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The model's name of a connection generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Conn {
+    C1,
+    C2,
+}
+
+impl Conn {
+    fn of(generation: u64) -> Self {
+        [Self::C1, Self::C2][generation as usize]
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
+enum Forget {
+    NoForget,
+    /// The connection `forget` started from.
+    AwaitCarried(Conn),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct Observed {
     handle: Handle,
     intent: Intent,
-    conn: u64,
+    conn: Conn,
     answer: Answer,
     published: bool,
     /// `None` while `migrate` holds the `carried` write lock, which hides it.
     carried: Option<bool>,
     migration: Migration,
-    current: u64,
-    live: BTreeSet<u64>,
-    peer: [bool; CONNECTIONS],
-}
-
-struct ModelState {
-    action: String,
-    accepts: bool,
-    canceller: Option<u64>,
-    /// The connection `forget` started from.
-    forget: Option<u64>,
-    observed: Observed,
+    current: Conn,
+    live: BTreeSet<Conn>,
+    peer: BTreeMap<Conn, bool>,
+    forget: Forget,
 }
 
 enum AppHandle {
@@ -176,8 +198,10 @@ struct Driver {
     cancel_heard: bool,
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Observed;
+
+    async fn new(_index: usize, _steps: &[Step<Observed>]) -> Self {
         let endpoint = Arc::new(ScriptedEndpoint::default());
         let (to_router, connection_events) = session_events::channel();
         let (connection, control_receiver, server) = in_memory_connection(
@@ -219,6 +243,74 @@ impl Driver {
         }
     }
 
+    async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
+        match step.action.as_str() {
+            "begin" => self.begin(step.pick("accepts")).await,
+            "record" => self.release(NamespaceStep::Record),
+            "takeAnswer" => self.take_answer().await,
+            "dropHandle" => {
+                let AppHandle::Pending(pending) =
+                    mem::replace(&mut self.handle, AppHandle::Dropped)
+                else {
+                    panic!("the model drops a handle the application does not hold");
+                };
+                drop(pending);
+            }
+            "forgetCarried" => self.forget_carried().await,
+            "done" => {
+                let publisher = self.session.publisher();
+                self.withdrawal = Withdrawal::Running(tokio::spawn(async move {
+                    publisher.publish_namespace_done(namespace()).await
+                }));
+            }
+            "doneFinish" => self.release(NamespaceStep::DoneFinish),
+            "peerCancels" => {
+                let peer = &mut self.peers[step.pick::<Conn>("c") as usize];
+                peer.server
+                    .publisher()
+                    .publish_namespace_cancel(
+                        namespace(),
+                        RequestErrorCode::Uninterested,
+                        String::new(),
+                    )
+                    .await
+                    .unwrap();
+                peer.announces = false;
+            }
+            "migrateLock" => self.start_migration().await,
+            "migrateFinish" => self.finish_migration().await,
+            "retireOld" => {
+                self.first.stop_serving(HOLD);
+                self.session.context().note_served_changed();
+            }
+            other => panic!("unknown action {other}"),
+        }
+        self.settle().await;
+    }
+
+    async fn check(&mut self, model: &Observed) {
+        let expected = Observed {
+            carried: model
+                .carried
+                .filter(|_| model.migration != Migration::Locked),
+            forget: Forget::NoForget,
+            ..model.clone()
+        };
+        assert_eq!(self.observed(), expected, "the code against the model");
+        let forgets = self.forgets();
+        match model.forget {
+            Forget::NoForget => {
+                assert!(forgets.is_empty(), "forgets {forgets:?} the model has not")
+            }
+            Forget::AwaitCarried(from) => assert!(
+                forgets.contains(&(from as u64)),
+                "no forget from {from:?} among {forgets:?}"
+            ),
+        }
+    }
+}
+
+impl Driver {
     fn steps(&self) -> &NamespaceSteps {
         &self.session.context().namespace_steps
     }
@@ -253,50 +345,6 @@ impl Driver {
             .iter()
             .map(|connection| connection.generation)
             .collect()
-    }
-
-    async fn act(&mut self, after: &ModelState) {
-        match after.action.as_str() {
-            "begin" => self.begin(after.accepts).await,
-            "record" => self.release(NamespaceStep::Record),
-            "takeAnswer" => self.take_answer().await,
-            "dropHandle" => {
-                let AppHandle::Pending(pending) =
-                    mem::replace(&mut self.handle, AppHandle::Dropped)
-                else {
-                    panic!("the model drops a handle the application does not hold");
-                };
-                drop(pending);
-            }
-            "forgetCarried" => self.forget_carried().await,
-            "done" => {
-                let publisher = self.session.publisher();
-                self.withdrawal = Withdrawal::Running(tokio::spawn(async move {
-                    publisher.publish_namespace_done(namespace()).await
-                }));
-            }
-            "doneFinish" => self.release(NamespaceStep::DoneFinish),
-            "peerCancels" => {
-                let peer = &mut self.peers[after.canceller.unwrap() as usize];
-                peer.server
-                    .publisher()
-                    .publish_namespace_cancel(
-                        namespace(),
-                        RequestErrorCode::Uninterested,
-                        String::new(),
-                    )
-                    .await
-                    .unwrap();
-                peer.announces = false;
-            }
-            "migrateLock" => self.start_migration().await,
-            "migrateFinish" => self.finish_migration().await,
-            "retireOld" => {
-                self.first.stop_serving(HOLD);
-                self.session.context().note_served_changed();
-            }
-            other => panic!("unknown action {other}"),
-        }
     }
 
     async fn begin(&mut self, accepts: bool) {
@@ -510,13 +558,14 @@ impl Driver {
             .collect()
     }
 
+    /// `forget` is left out: [`Driver::forgets`] is held to the model's apart.
     fn observed(&self) -> Observed {
         let context = self.session.context();
         let migration = self.migration();
         Observed {
             handle: self.handle(),
             intent: self.intent(),
-            conn: self.conn,
+            conn: Conn::of(self.conn),
             answer: self.answer(),
             published: context.publishes_namespace(&namespace()),
             carried: (migration != Migration::Locked).then(|| {
@@ -525,123 +574,24 @@ impl Driver {
                     .contains(&namespace())
             }),
             migration,
-            current: self.current(),
-            live: self.live(),
-            peer: std::array::from_fn(|connection| {
-                self.peers
-                    .get(connection)
-                    .is_some_and(|peer| peer.announces && !peer.is_closed())
-            }),
-        }
-    }
-
-    fn check(&self, model: &ModelState) {
-        assert_eq!(
-            self.observed(),
-            model.observed,
-            "the code against the model"
-        );
-        let forgets = self.forgets();
-        match model.forget {
-            None => assert!(forgets.is_empty(), "forgets {forgets:?} the model has not"),
-            Some(from) => assert!(
-                forgets.contains(&from),
-                "no forget from {from} among {forgets:?}"
-            ),
+            current: Conn::of(self.current()),
+            live: self.live().into_iter().map(Conn::of).collect(),
+            peer: [Conn::C1, Conn::C2]
+                .into_iter()
+                .map(|conn| {
+                    let peer = self.peers.get(conn as usize);
+                    let announces = peer.is_some_and(|peer| peer.announces && !peer.is_closed());
+                    (conn, announces)
+                })
+                .collect(),
+            forget: Forget::NoForget,
         }
     }
 }
 
-fn connection(value: &Value) -> u64 {
-    match value.as_str().unwrap() {
-        "c1" => 0,
-        "c2" => 1,
-        other => panic!("unknown connection {other}"),
-    }
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let model = var(state, "s");
-    let migration = match tag(&model["migration"]) {
-        "NotMoved" => Migration::NotMoved,
-        "Locked" => Migration::Locked,
-        "Moved" => Migration::Moved,
-        other => panic!("unknown Migration {other}"),
-    };
-    let mut peer = [false; CONNECTIONS];
-    for (key, announces) in map(&model["peer"]) {
-        peer[connection(key) as usize] = boolean(announces);
-    }
-    ModelState {
-        action: action(state).to_string(),
-        accepts: nondet(state, "accepts").is_some_and(boolean),
-        canceller: nondet(state, "c").map(connection),
-        forget: match tag(&model["forget"]) {
-            "NoForget" => None,
-            "AwaitCarried" => Some(connection(&model["forget"]["value"])),
-            other => panic!("unknown Forget {other}"),
-        },
-        observed: Observed {
-            handle: match tag(&model["handle"]) {
-                "NoHandle" => Handle::None,
-                "Sending" => Handle::Sending,
-                "Pending" => Handle::Pending,
-                "Accepted" => Handle::Accepted,
-                "Lost" => Handle::Lost,
-                "Refused" => Handle::Refused,
-                "Dropped" => Handle::Dropped,
-                other => panic!("unknown Handle {other}"),
-            },
-            intent: match tag(&model["intent"]) {
-                "Wanted" => Intent::Wanted,
-                "CancelReceived" => Intent::CancelReceived,
-                "Withdrawing" => Intent::Withdrawing,
-                "Withdrawn" => Intent::Withdrawn,
-                other => panic!("unknown Intent {other}"),
-            },
-            conn: connection(&model["conn"]),
-            answer: match tag(&model["answer"]) {
-                "NoAnswer" => Answer::None,
-                "OkInFlight" => Answer::OkInFlight,
-                "ErrorInFlight" => Answer::ErrorInFlight,
-                "ClosedInFlight" => Answer::ClosedInFlight,
-                other => panic!("unknown Answer {other}"),
-            },
-            published: boolean(&model["published"]),
-            carried: (migration != Migration::Locked).then(|| boolean(&model["carried"])),
-            migration,
-            current: connection(&model["current"]),
-            live: set(&model["live"]).iter().map(connection).collect(),
-            peer,
-        },
-    }
-}
-
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new().await;
-    driver.check(&states[0]);
-    for (index, after) in states.iter().enumerate().skip(1) {
-        eprintln!(
-            "{} step {index}: {} {:?}",
-            trace.path.display(),
-            after.action,
-            after.observed
-        );
-        driver.act(after).await;
-        driver.settle().await;
-        driver.check(after);
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_namespace_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_namespace_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

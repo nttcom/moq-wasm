@@ -5,6 +5,7 @@ use std::{
 };
 
 use futures::FutureExt;
+use serde::{Deserialize, Deserializer};
 
 use super::{
     Lifecycle, OriginalPublisher, OutletState, PublishTrackError, Retention, SessionKey,
@@ -24,6 +25,11 @@ static TRACK: LazyLock<TrackName> = LazyLock::new(|| TrackName::from("track"));
 const RETENTION: Retention = Retention::For(Duration::from_secs(60));
 
 type Publishing = Pin<Box<dyn Future<Output = Result<(), PublishTrackError>>>>;
+
+/// The model writes "none" as an empty string.
+fn non_empty<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(|name| (!name.is_empty()).then_some(name))
+}
 
 struct SessionPair {
     origin_side: Arc<Session>,
