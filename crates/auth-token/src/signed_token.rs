@@ -129,27 +129,28 @@ impl SignedToken {
         self.claimed_prefix(access)
     }
 
-    fn within_prefix(prefix: &str, namespace: &str) -> bool {
-        namespace == prefix
-            || namespace
-                .strip_prefix(prefix)
-                .is_some_and(|suffix| suffix.starts_with('/'))
-    }
-
     /// Whether the claim for `access` covers `namespace`, a full namespace
     /// starting with the app id, element by element: `""` covers the whole
     /// app, `room` covers `<appId>/room` and below but not `<appId>/room2`.
     pub fn covers(&self, access: Access, namespace: &str) -> bool {
         self.claimed_prefix(access)
-            .is_some_and(|prefix| Self::within_prefix(&prefix, namespace))
+            .is_some_and(|prefix| is_within(&prefix, namespace))
     }
 
     /// Whether a client token's claim covers `access` on `namespace`. Always
     /// false for a relay token.
     pub fn permits(&self, access: Access, namespace: &str) -> bool {
         self.permitted_prefix(access)
-            .is_some_and(|prefix| Self::within_prefix(&prefix, namespace))
+            .is_some_and(|prefix| is_within(&prefix, namespace))
     }
+}
+
+/// Whether `namespace` is `prefix` or below it, element by element: `app`
+/// holds `app/room` but not `application`.
+pub fn is_within(prefix: &str, namespace: &str) -> bool {
+    namespace
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 #[cfg(test)]
@@ -185,6 +186,15 @@ mod tests {
 
     fn check(token: &SignedToken) -> Result<(), ClaimError> {
         token.check(ClaimPolicy::default(), now())
+    }
+
+    #[test]
+    fn a_namespace_is_within_a_prefix_on_element_boundaries() {
+        // Act / Assert
+        assert!(is_within("app", "app"));
+        assert!(is_within("app", "app/room/alice"));
+        assert!(!is_within("app", "application/room"));
+        assert!(!is_within("app", "other/app"));
     }
 
     #[test]

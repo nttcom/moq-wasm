@@ -21,7 +21,7 @@ pub use jwt::{decode_unverified_claims, decode_unverified_payload};
 pub use moqt::token_claims_reader;
 #[cfg(feature = "hmac")]
 pub use random_key::{key_digest, key_matches, random_hex};
-pub use signed_token::{Access, ClaimError, ClaimPolicy, SignedToken};
+pub use signed_token::{Access, ClaimError, ClaimPolicy, SignedToken, is_within};
 pub use temporary_app::{TemporaryAppTokenError, temporary_app_id};
 #[cfg(feature = "temporary-apps-client")]
 pub use temporary_apps_client::renew_temporary_app_token;
