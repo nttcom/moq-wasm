@@ -31,9 +31,10 @@ impl Resumes {
 pub(crate) struct DeliveryControl {
     pub(crate) subscriber_priority: u8,
     pub(crate) forward: bool,
-    /// An update that turns Forward on was taken and is not applied yet.
-    /// Nothing is sent, as with Forward 0, and a send task that holds unsent
-    /// objects stays for them.
+    /// An update was taken and is not applied yet. Nothing is sent, skipped
+    /// or ended on meanwhile, as what arrives since it was taken may be owed
+    /// only under what it sets; a send task that holds unsent objects stays
+    /// for them.
     pub(crate) resuming: bool,
     pub(crate) start: Option<Location>,
     /// The first group past the subscription; `None` is open-ended.

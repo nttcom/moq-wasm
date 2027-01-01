@@ -20,7 +20,7 @@ pub(crate) struct JoinableSubscription {
 /// An ended subscription until its PUBLISH_DONE is sent.
 pub(crate) struct EndingSubscription {
     joinable: Mutex<JoinableSubscription>,
-    /// Set when a resume was taken and not yet applied as the subscription
+    /// Set when an update was taken and not yet applied as the subscription
     /// ended: its egress waits for the update to send what it holds.
     pub(crate) resuming_delivery: Option<watch::Sender<DeliveryControl>>,
 }
