@@ -15,8 +15,9 @@ Each step contains all steps above it. Its numbers compare it with the step befo
 | `shared` | Payloads shared with quinn |
 | `dist` | Build profile with fat LTO |
 | `jemalloc` | jemalloc as the allocator |
+| `held` | Two held streams checked per close. Measured later, in its own session |
 
-All steps together:
+All steps up to `jemalloc` together:
 
 | Metric | Scenario | Before (`base`) | After (`jemalloc`) | Change |
 |---|---|---:|---:|---:|
@@ -114,6 +115,23 @@ The relay allocates and frees memory for every object that it forwards. The [dec
 - Cost: RSS rose by 14.3% in `video-fanout`, 9.4% in `audio-fanout`, 5.7% in `idle`, and 3.6% in `meeting`. The binary grew by 3.1%.
 - `connect`: connections per second +6.8%, CPU per connection -8.7%, RSS +32.5%.
 
+### 7. Two held streams checked per close (`held`)
+
+`refactor(moqt): check two held streams per close instead of all of them` (`98ebf21cea`)
+
+The relay holds each closed stream until its data is acknowledged. At each close it checked every held stream, so a close cost more the more streams were in flight. It now checks two. We had dropped this change because it moved nothing at normal load, and took it back when the overload test showed a gain.
+
+- Normal load: all metrics of `video-fanout`, `audio-fanout`, `meeting`, and `idle` are within noise ([2027-01-02-held.json](results/2027-01-02-held.json)). `connect` used 0.2% less CPU per connection.
+- Overload, `audio-fanout` with 24 busy loops on the 16 CPUs ([2027-01-02-overload.json](results/2027-01-02-overload.json)). The ranges of `jemalloc` and `held` overlap, so read the gain as a tendency:
+
+| | base | jemalloc | held | moq-dev |
+|---|---:|---:|---:|---:|
+| Objects missing of 500,000, median of 8 attempts | 250,563 (211,880–335,519) | 182,930 (124,912–228,337) | 96,816 (25,970–217,003) | 0 |
+| Relay CPU per delivered object (µs), median of 2 runs | 37.35 | 52.22 | 35.04 | 25.27 |
+| p99 latency (ms), median of 2 runs | 10,912 | 9,601 | 6,865 | 3,351 |
+
+The measured build was `a9ce256085` with only this change added. A later fix, `fix(moqt): reset a finished stream its peer stopped`, belongs to this change and was not measured: it stops the relay from resending data that a subscriber has refused.
+
 ### Step tables
 
 `python3 tests/relay-bench/bench.py changes` printed these tables from [2027-01-01-steps.json](results/2027-01-01-steps.json). The interrupted `connect` runs of that file are left out. The `connect` rows come from [2027-01-01-connect.json](results/2027-01-01-connect.json). Each cell has the median and its change from the column to its left. `(~)` marks a change within noise. `†` marks a median that includes a noisy run: run 2 of `udp` in `meeting`.
@@ -200,7 +218,6 @@ The last column is moq-dev, so its change is from the latest moq-wasm.
 These experiments ran in two earlier sessions, on older revisions. Their results files are not published. Compare these numbers only with each other. Each side has 5 runs, unless a line says otherwise.
 
 - **Write a subgroup header together with its first object.** This saves one write per group. CPU per object changed by -1.1% in `audio-fanout` and +1.6% in `video-fanout`, both within noise, as was latency. quinn may already pack both writes into one packet. We did not check that.
-- **Check two held streams per close instead of all.** At each close, the relay checks every closed stream whose data is not yet acknowledged. CPU per object changed by +0.9% in `audio-fanout` and -0.8% in `video-fanout`, both within noise. `meeting` has only one run per side, with the same CPU per object. In a CPU profile of `meeting` this scan took up to 13.5% of the relay's CPU time, so the idea may be worth another try.
 - **mimalloc instead of jemalloc.** We preloaded each allocator into the same binary. mimalloc used 2.4% more CPU per object in `audio-fanout` and 2.9% more in `meeting`. Its RSS was 6.1% higher in `video-fanout`, 1.2% higher in `meeting`, and 2.3% lower in `audio-fanout`.
 - **jemalloc with 4 arenas, and with a 1 s decay as well.** Both were meant to lower RSS. Four arenas left it within noise. With the shorter decay it fell by 3.0% in `audio-fanout` and stayed within noise in `video-fanout`. CPU per object was within noise for both. This gain does not justify a setting.
 - **Thin LTO instead of fat LTO.** Thin LTO gave most of the gain. Against thin, fat LTO made the binary 8.4% smaller and used 1.6% less CPU per object in `audio-fanout` and 2.0% less in `meeting`. In `video-fanout` and `idle` the difference is within noise. We chose fat LTO because only the published images pay for its longer build.

@@ -2,7 +2,7 @@
 
 This report measures what this repository's MoQT relay (moq-wasm) costs, and compares it with other MoQT relays under the same load. This first edition, of 2027-01-01, compares it with [moq-dev's `moq-relay`](https://github.com/moq-dev/moq). [changes.md](changes.md) lists which change to moq-wasm moved which number.
 
-In the four media scenarios, moq-wasm used less CPU and memory than moq-dev and had lower latency. One of these gaps, CPU in `meeting`, is within noise. With 1 core, it served 42% more video subscribers and 36% more audio subscribers than moq-dev. moq-dev accepts 1.7 times as many connections per second.
+In the four media scenarios, moq-wasm used less CPU and memory than moq-dev and had lower latency. One of these gaps, CPU in `meeting`, is within noise. With 1 core, it served 42% more video subscribers and 36% more audio subscribers than moq-dev. moq-dev accepts 1.7 times as many connections per second, and it still delivers every object when the machine is overloaded, while moq-wasm loses many.
 
 Each relay ran alone with the load generator on one machine. The report says nothing about packet loss or wide-area networks.
 
@@ -57,6 +57,7 @@ In every counted run of a scenario, and in every passing probe of a search, both
 ### Where moq-wasm is worse
 
 - **Connections per second.** moq-dev accepts 1.7 times as many (10,797 against 6,309), and its median setup took 2.77 ms against 5.09 ms. It runs one QUIC worker per CPU and used 3.8 of the 4 logical CPUs, while moq-wasm used only 2.0. moq-wasm serves its clients from one QUIC endpoint, which processes the first TLS flight of each connection under one lock. We infer this cause from the code and a CPU profile. No experiment has proven it.
+- **Overload.** We ran `audio-fanout` with 24 busy loops on the 16 CPUs. moq-wasm missed 25% to 46% of the objects at `a9ce2560859f`, and 5% to 43% with the [change made after it](changes.md#7-two-held-streams-checked-per-close-held). moq-dev missed none and had a lower p99 latency, 3.4 s against 9.6 s and 6.9 s. Each figure covers 8 attempts. We do not know the cause of the rest of the gap.
 - **Memory in `connect`.** RSS was 78.1 MiB against 66.2 MiB. The same moq-wasm build without jemalloc had 58.9 MiB ([changes.md](changes.md)).
 - **Connection setup in `video-fanout`.** The median setup took 6.21 ms (6.05–6.82), against 4.48 ms (4.25–4.86) for moq-dev. In the other three scenarios moq-wasm was faster.
 - **Cost for the clients.** The load generator used 1.77 cores (1.75–1.80) to receive `audio-fanout` from moq-wasm and 1.56 (1.55–1.61) from moq-dev. In `meeting` it used 0.71 (0.69–0.73) and 0.60 (0.59–0.60). We have not looked for the cause.
@@ -79,7 +80,7 @@ In every counted run of a scenario, and in every passing probe of a search, both
 - **Order.** Each run started a fresh relay. The builds took turns within each round, so a drift of the machine affected all of them.
 - **Window.** Each run measured 10 s after a warmup of 3 s. An object that had not arrived 5 s after the window counted as missing.
 - **Noise.** A run was repeated, up to 3 times, when other processes used more than 5% of the machine or of the relay's CPUs. The media scenarios of this session took 182 attempts for 160 counted runs. One counted run is still noisy. It belongs to an intermediate build and is marked `†` in [changes.md](changes.md).
-- **Discarded losses.** Two discarded attempts of an intermediate moq-wasm build missed 1,526 and 8,181 of 500,000 objects in `audio-fanout`. Other processes used 54% and 62% of the machine at the time. This is not specific to that build: with every CPU deliberately overloaded, `base` missed 39% to 49% of the objects, and the latest moq-wasm 24% to 40%. That check has no published file.
+- **Discarded losses.** Two discarded attempts of an intermediate moq-wasm build missed 1,526 and 8,181 of 500,000 objects in `audio-fanout`. Other processes used 54% and 62% of the machine at the time. This is not specific to that build: see the overload test above.
 
 The [relay-bench README](../../../tests/relay-bench/README.md) describes the scenarios, the metrics, and the rules in full.
 
@@ -97,6 +98,8 @@ The [relay-bench README](../../../tests/relay-bench/README.md) describes the sce
 | [2027-01-01-steps.json](results/2027-01-01-steps.json) | Every step of [changes.md](changes.md) and moq-dev in the four media scenarios. Its `connect` runs are an interrupted attempt. Ignore them. |
 | [2027-01-01-connect.json](results/2027-01-01-connect.json) | The `connect` scenario |
 | [2027-01-01-capacity.json](results/2027-01-01-capacity.json) | The search for the most subscribers |
+| [2027-01-02-held.json](results/2027-01-02-held.json) | The latest step of [changes.md](changes.md) against the one before it |
+| [2027-01-02-overload.json](results/2027-01-02-overload.json) | `audio-fanout` with busy loops on every CPU. The harness marks every run as noisy, as intended. |
 
 Each file records the host, compiler, revisions, build commands, binary hashes, and every attempt. `python3 tests/relay-bench/bench.py report <file>` prints all metrics.
 
