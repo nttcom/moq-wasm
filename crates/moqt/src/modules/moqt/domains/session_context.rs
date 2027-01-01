@@ -722,6 +722,13 @@ impl SessionContext {
         lock_ignoring_poison(&self.connections).current.clone()
     }
 
+    /// Whether a connection the session loses now may still be replaced: the
+    /// session follows GOAWAY, which also reconnects it, has not ended, and
+    /// this side is not closing it.
+    pub(crate) fn replaces_lost_connections(&self) -> bool {
+        self.follows_go_away() && !*self.moves.borrow() && !self.connection().closed_locally()
+    }
+
     pub(crate) fn live_connections(&self) -> Vec<Arc<Connection>> {
         let connections = lock_ignoring_poison(&self.connections);
         std::iter::once(connections.current.clone())

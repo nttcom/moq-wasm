@@ -144,7 +144,9 @@ async fn publish_queued_events(mut consumer: QueueConsumer, mut tracks: TrackPub
 mod tests {
     use std::time::Duration;
 
+    use bytes::Bytes;
     use mediapack::{AudioConfig, Timestamp};
+    use moqt::publish::{GroupBoundary, OutgoingObject};
 
     use super::*;
     use crate::test_support::{
@@ -238,6 +240,51 @@ mod tests {
             format!("{err:#}").contains("MoQ publisher disconnected"),
             "{err:#}"
         );
+    }
+
+    #[tokio::test]
+    async fn a_source_publishes_again_after_it_lost_the_relay() {
+        // Arrange: the relay restarts, and takes no connection yet
+        let mut relay = FakeRelay::spawn("writer-relay-lost");
+        let (mut restarted, dialed, accept) =
+            FakeRelay::spawn_holding_accept("writer-relay-restarted");
+        let broadcast = relay.broadcast(&["live"]).await;
+        let mut writer = BroadcastWriter::run(broadcast.clone(), SourceTracks::default());
+        writer.push(MediaEvent::VideoConfig(vp8_config())).unwrap();
+        relay.newest_catalog().await;
+        let probe = || OutgoingObject::plain(GroupBoundary::Next, Bytes::from_static(b"probe"));
+        broadcast.send_object("probe", probe()).await.unwrap();
+        let _probe_subscription = relay.subscribe("live", "probe").await;
+        let session = relay.session().await;
+        session.go_away(restarted.url.clone()).await.unwrap();
+        tokio::time::timeout(TEST_TIMEOUT, dialed)
+            .await
+            .expect("the publisher dials the restarted relay")
+            .unwrap();
+        session.close().await;
+
+        // Act: media is published while no relay takes it
+        tokio::time::timeout(TEST_TIMEOUT, async {
+            while broadcast
+                .send_object("probe", probe())
+                .await
+                .is_ok_and(|sent| sent)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the publisher sees the relay gone");
+        writer.push(keyframe_at(40_000)).unwrap();
+        // Queued after the keyframe, so this returns once that was published.
+        writer.remove_track("absent").await.unwrap();
+        accept.send(()).unwrap();
+        let subscription = restarted.subscribe("live", "video_cmaf").await;
+        writer.push(keyframe_at(80_000)).unwrap();
+        writer.push(keyframe_at(120_000)).unwrap();
+
+        // Assert
+        restarted.first_object(&subscription).await;
     }
 
     #[tokio::test]

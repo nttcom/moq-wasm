@@ -12,6 +12,7 @@ use crate::modules::transport::transport_addresses::TransportAddresses;
 use crate::modules::transport::transport_connection::{
     DatagramDelivery, TransportClose, TransportConnection,
 };
+use crate::modules::transport::transport_send_stream::TransportSendError;
 use crate::modules::transport::transport_stats::TransportStats;
 
 #[derive(Debug)]
@@ -109,6 +110,12 @@ impl TransportConnection for QUICConnection {
         match self.connection.send_datagram(bytes.into()) {
             Ok(()) => Ok(DatagramDelivery::Sent),
             Err(quinn::SendDatagramError::TooLarge) => Ok(DatagramDelivery::TooLarge),
+            Err(quinn::SendDatagramError::ConnectionLost(error)) => {
+                Err(TransportSendError::ConnectionLost {
+                    reason: error.to_string(),
+                }
+                .into())
+            }
             Err(error) => Err(error.into()),
         }
     }

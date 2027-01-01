@@ -49,6 +49,14 @@ impl TransportSendError {
             Some(TransportSendError::Stopped { .. })
         )
     }
+
+    /// Whether the connection or its session is gone, rather than one stream.
+    pub fn is_connection_lost(&self) -> bool {
+        matches!(
+            self,
+            TransportSendError::ConnectionLost { .. } | TransportSendError::SessionError { .. }
+        )
+    }
 }
 
 /// The kind of failure a browser WebTransport send stream reports, from the

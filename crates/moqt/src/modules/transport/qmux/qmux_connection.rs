@@ -26,6 +26,7 @@ use crate::modules::transport::{
     transport_connection::{
         BoxedReceiveStream, BoxedSendStream, DatagramDelivery, TransportClose, TransportConnection,
     },
+    transport_send_stream::TransportSendError,
     transport_stats::TransportStats,
 };
 
@@ -219,7 +220,12 @@ impl TransportConnection for QmuxConnection {
         if frame_size > max_frame_size.min(peer.max_record_size) {
             return Ok(DatagramDelivery::TooLarge);
         }
-        anyhow::ensure!(!self.session.is_closed(), "QMux session closed");
+        if self.session.is_closed() {
+            return Err(TransportSendError::ConnectionLost {
+                reason: "QMux session closed".to_string(),
+            }
+            .into());
+        }
         self.session.send_datagram(bytes.freeze());
         Ok(DatagramDelivery::Sent)
     }

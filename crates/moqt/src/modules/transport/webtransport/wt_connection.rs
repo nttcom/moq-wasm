@@ -12,6 +12,7 @@ use crate::modules::transport::transport_addresses::TransportAddresses;
 use crate::modules::transport::transport_connection::{
     DatagramDelivery, TransportClose, TransportConnection,
 };
+use crate::modules::transport::transport_send_stream::TransportSendError;
 use crate::modules::transport::transport_stats::TransportStats;
 
 type OpeningBi = BoxFuture<
@@ -146,6 +147,16 @@ impl TransportConnection for WtConnection {
             Err(web_transport_quinn::SessionError::SendDatagramError(
                 quinn::SendDatagramError::TooLarge,
             )) => Ok(DatagramDelivery::TooLarge),
+            Err(
+                error @ (web_transport_quinn::SessionError::ConnectionError(_)
+                | web_transport_quinn::SessionError::WebTransportError(_)
+                | web_transport_quinn::SessionError::SendDatagramError(
+                    quinn::SendDatagramError::ConnectionLost(_),
+                )),
+            ) => Err(TransportSendError::ConnectionLost {
+                reason: error.to_string(),
+            }
+            .into()),
             Err(error) => Err(error.into()),
         }
     }
