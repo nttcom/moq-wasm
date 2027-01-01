@@ -41,6 +41,38 @@ class PushDirectories(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertEqual(hook.push_directories(command, "/repo"), ["/repo"])
 
+    def test_a_cd_in_a_subshell_ends_with_the_subshell(self):
+        for command in (
+            "(cd other && ls); git push",
+            "(cd other); git push",
+            "x=$(cd other && pwd)\ngit push",
+            "(cd other; ls) && git push",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(hook.push_directories(command, "/repo"), ["/repo"])
+        self.assertEqual(hook.push_directories("(cd other && git push)", "/repo"), ["/repo/other"])
+
+    def test_a_push_after_a_conditional_cd_checks_both_directories(self):
+        for command in (
+            "if false; then cd other; fi; git push",
+            "if false; then cd other; else :; fi; git push",
+            "for d in x; do cd other; done; git push",
+            "while false; do cd other; done && git push",
+            "case x in y) cd other;; esac; git push",
+            "false && cd other; git push",
+            "false &&\ncd other\ngit push",
+            "true || cd other && git push",
+            "false && cd other && (ls)\ngit push",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(sorted(hook.push_directories(command, "/repo")), ["/repo", "/repo/other"])
+
+    def test_a_push_inside_a_branch_follows_the_cd_of_that_branch_only(self):
+        self.assertEqual(hook.push_directories("if true; then cd other && git push; fi", "/repo"), ["/repo/other"])
+        self.assertEqual(hook.push_directories("if true; then cd other; else git push; fi", "/repo"), ["/repo"])
+        self.assertEqual(hook.push_directories("case x in a) cd other;; b) git push;; esac", "/repo"), ["/repo"])
+        self.assertEqual(hook.push_directories("cd other || exit 1; git push", "/repo"), ["/repo/other"])
+
     def test_non_push_commands_are_ignored(self):
         for command in ("git status", "echo git push", "git log --grep push", "cd sub && git status", "git push origin --delete b"):
             self.assertEqual(hook.push_directories(command, "/repo"), [])
@@ -87,7 +119,7 @@ class Check(unittest.TestCase):
                     hook.main()
             decision = json.loads(out.getvalue())["hookSpecificOutput"]
             self.assertEqual(decision["permissionDecision"], "deny")
-            self.assertIn("Cargo.lock is out of date", decision["permissionDecisionReason"])
+            self.assertIn(f"{directory}: Cargo.lock is out of date", decision["permissionDecisionReason"])
 
             with mock.patch("sys.stdin", io.StringIO(json.dumps(call))), mock.patch("sys.stdout", io.StringIO()) as out:
                 with mock.patch.object(hook, "run", return_value=result()):

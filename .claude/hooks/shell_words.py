@@ -1,9 +1,11 @@
 """Splits a shell command line for the PreToolUse hooks."""
 
+import re
 import shlex
 
 # Words after which the command they precede still runs.
 PREFIX_WORDS = {"if", "then", "elif", "else", "while", "until", "do", "!", "{", "time"}
+OPERATOR = re.compile(r"&&|\|\||;;|[;&|()\n]")
 
 
 def command_words(words):
@@ -14,7 +16,8 @@ def command_words(words):
     return words[start:]
 
 
-def simple_commands(command):
+def commands_and_operators(command):
+    """Yields (words, operator) in order; `words` is empty between two operators."""
     lexer = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
     lexer.whitespace = " \t\r"
     lexer.commenters = ""
@@ -28,6 +31,12 @@ def simple_commands(command):
         if token.strip(";&|()\n"):
             words.append(token)
         else:
-            if command_words(words):
-                yield command_words(words)
-            words = []
+            for operator in OPERATOR.findall(token):
+                yield words, operator
+                words = []
+
+
+def simple_commands(command):
+    for words, _ in commands_and_operators(command):
+        if command_words(words):
+            yield command_words(words)
