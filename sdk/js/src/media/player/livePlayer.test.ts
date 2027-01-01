@@ -508,6 +508,31 @@ class AttemptSession extends FakeTextTrackSession {
   }
 }
 
+for (const restart of ['the same player', 'a new player'] as const) {
+  test(`${restart} started while the catalog SUBSCRIBE of a stopped one is unanswered sends no second one`, async () => {
+    // Arrange
+    const session = new FakeTextTrackSession()
+    session.holdNextSubscribe()
+    const container = () => new FakePictureContainer() as unknown as HTMLElement
+    const first = new LivePlayer({ container: container() })
+    const firstStart = first.start(session.session, ['room'])
+    await settle()
+    await first.stop()
+    const second = restart === 'the same player' ? first : new LivePlayer({ container: container() })
+
+    // Act
+    const secondStart = second.start(session.session, ['room'])
+    await settle()
+    const sentBeforeTheAnswer = session.subscriptions.length
+    session.releaseSubscribe()
+    await Promise.all([firstStart, secondStart])
+
+    // Assert: the stopped SUBSCRIBE is accepted and unsubscribed before the next is sent
+    expect(sentBeforeTheAnswer).toBe(0)
+    expect(session.subscriptions.map(({ closed }) => closed)).toEqual([true, false])
+  })
+}
+
 test('given tracks refused with TrackDoesNotExist wait for the publisher and subscribe once it appears', async () => {
   // Arrange: the publisher is absent when the player starts with given tracks
   const environment = installEnvironment()
