@@ -5,7 +5,8 @@ use std::{
 };
 
 use futures::FutureExt;
-use serde_json::Value;
+use quint_replay::{Step, by_index, replay_all};
+use serde::Deserialize;
 use tokio::task;
 use tracing::Span;
 
@@ -24,7 +25,7 @@ use crate::{
             version::Version,
         },
         test_support::{
-            in_memory_connection, next_event, open_subgroup, quint_replay,
+            in_memory_connection, next_event, open_subgroup,
             scripted_endpoint::ScriptedEndpoint,
             send_payload, settle,
             update_steps::{UpdateCarried, UpdateOption, UpdateStep},
@@ -52,22 +53,27 @@ const INITIAL_CARRIED: Carried = Carried {
     filter_start: 0,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Opt {
     forward: bool,
     priority: u8,
     start: u64,
+    #[serde(rename = "endGroup")]
     end_group_plus_one: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Config {
     forward: bool,
     priority: u8,
+    #[serde(rename = "endGroup")]
     end_group_plus_one: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Carried {
     present: bool,
     forward: bool,
@@ -86,44 +92,63 @@ impl Opt {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Last {
     NoUpdate,
+    #[serde(rename = "LastUpdate")]
     Updated(Opt),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Stage {
     NeedCarried,
     Sending(BTreeSet<String>),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Patch {
+    #[serde(rename = "RForward")]
     Forward(bool),
+    #[serde(rename = "RPriority")]
     Priority(u8),
+    #[serde(rename = "REndGroup")]
     EndGroup(u64),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Slot {
+    #[serde(rename = "SIdle")]
     Idle,
+    #[serde(rename = "SWaiting")]
     Waiting(Patch),
+    #[serde(rename = "SComputed")]
     Computed(Opt),
+    #[serde(rename = "SWriter")]
     Writer { opt: Opt, stage: Stage },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Migration {
+    #[serde(rename = "MIdle")]
     Idle,
+    #[serde(rename = "MWaiting")]
     Waiting,
+    #[serde(rename = "MHolding")]
     Holding,
+    #[serde(rename = "MRead")]
     Read,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Observed {
     last_update: Last,
+    #[serde(deserialize_with = "by_index")]
     slots: [Slot; CALLERS],
     updates_started: u64,
     migration: Migration,
@@ -134,16 +159,6 @@ struct Observed {
     wire_log: BTreeMap<String, Vec<Opt>>,
     carried: Carried,
     subscription_ended: bool,
-}
-
-struct ModelState {
-    action: String,
-    c: Option<usize>,
-    conn: Option<String>,
-    fwd: Option<bool>,
-    p: Option<u64>,
-    g: Option<u64>,
-    observed: Observed,
 }
 
 struct Active {
@@ -270,8 +285,10 @@ fn wire_option_from_handler(handler: &SubscribeUpdateHandler) -> Opt {
     }
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Observed;
+
+    async fn new(_index: usize, _steps: &[Step<Observed>]) -> Self {
         let endpoint = Arc::new(ScriptedEndpoint::default());
         let (to_router, connection_events) = session_events::channel();
         let (connection, control_receiver, server_a) = in_memory_connection(
@@ -382,6 +399,43 @@ impl Driver {
         }
     }
 
+    async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
+        match step.action.as_str() {
+            "computeForward" | "computePriority" | "computeEndGroup" => {
+                self.compute(step).await;
+            }
+            "setLastUpdate" => self.set_last_update(step).await,
+            "acquireCarried" => self.acquire_carried(step).await,
+            "sendOne" => self.send_one(step).await,
+            "migrateBegin" => self.migrate_begin().await,
+            "migrateAcquire" => self.migrate_acquire().await,
+            "migrateRead" => self.migrate_read().await,
+            "migrateResubscribe" => self.migrate_resubscribe().await,
+            "migrateFinish" => self.migrate_finish().await,
+            "unsubscribe" => {
+                within(self.session.subscriber().unsubscribe(&self.subscription))
+                    .await
+                    .unwrap();
+                tokio::task::yield_now().await;
+                self.pump_servers();
+            }
+            other => panic!("unknown action {other}"),
+        }
+        self.settle(&step.state).await;
+    }
+
+    async fn check(&mut self, model: &Observed) {
+        assert_eq!(self.observed(), *model, "the code against the model");
+        if let Ok(recorded) = self.subscription.last_update().try_lock() {
+            let recorded = recorded.as_ref().map_or(Last::NoUpdate, |recorded| {
+                Last::Updated(opt_from_code(recorded))
+            });
+            assert_eq!(recorded, model.last_update, "the recorded last update");
+        }
+    }
+}
+
+impl Driver {
     fn pump_servers(&mut self) {
         let mut events = Vec::new();
         while let Some(result) = self.server_a.receive_event().now_or_never() {
@@ -638,39 +692,14 @@ impl Driver {
         }
     }
 
-    async fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
-            "computeForward" | "computePriority" | "computeEndGroup" => {
-                self.compute(after).await;
-            }
-            "setLastUpdate" => self.set_last_update(after).await,
-            "acquireCarried" => self.acquire_carried(after).await,
-            "sendOne" => self.send_one(after).await,
-            "migrateBegin" => self.migrate_begin().await,
-            "migrateAcquire" => self.migrate_acquire().await,
-            "migrateRead" => self.migrate_read().await,
-            "migrateResubscribe" => self.migrate_resubscribe().await,
-            "migrateFinish" => self.migrate_finish().await,
-            "unsubscribe" => {
-                within(self.session.subscriber().unsubscribe(&self.subscription))
-                    .await
-                    .unwrap();
-                tokio::task::yield_now().await;
-                self.pump_servers();
-            }
-            "init" => {}
-            other => panic!("unknown action {other}"),
-        }
-    }
-
-    async fn compute(&mut self, after: &ModelState) {
-        let caller = after.c.expect("the action picks a caller");
+    async fn compute(&mut self, step: &Step<Observed>) {
+        let caller: usize = step.pick("c");
         assert!(self.active[caller].is_none(), "the caller is idle");
         let session = self.session.clone();
         let subscription = self.subscription.clone();
-        let (handle, request) = match after.action.as_str() {
+        let (handle, request) = match step.action.as_str() {
             "computeForward" => {
-                let forward = after.fwd.expect("computeForward picks fwd");
+                let forward = step.pick("fwd");
                 let handle = tokio::spawn(async move {
                     session
                         .subscriber()
@@ -681,7 +710,7 @@ impl Driver {
                 (handle, Patch::Forward(forward))
             }
             "computePriority" => {
-                let priority = u8::try_from(after.p.expect("computePriority picks p")).unwrap();
+                let priority = step.pick("p");
                 let handle = tokio::spawn(async move {
                     session
                         .subscriber()
@@ -692,7 +721,7 @@ impl Driver {
                 (handle, Patch::Priority(priority))
             }
             "computeEndGroup" => {
-                let group = after.g.expect("computeEndGroup picks g");
+                let group = step.pick("g");
                 let handle = tokio::spawn(async move {
                     session
                         .subscriber()
@@ -715,7 +744,7 @@ impl Driver {
             sent: BTreeSet::new(),
         });
         self.updates_started += 1;
-        match &after.observed.slots[caller] {
+        match &step.state.slots[caller] {
             Slot::Waiting(patch) => {
                 assert_eq!(*patch, request, "the parked caller keeps its patch");
                 // The paused clock advances only once every task is idle, so
@@ -748,9 +777,9 @@ impl Driver {
         }
     }
 
-    async fn settle(&mut self, after: &ModelState) {
+    async fn settle(&mut self, model: &Observed) {
         for caller in 0..CALLERS {
-            if !matches!(after.observed.slots[caller], Slot::Computed(_)) {
+            if !matches!(model.slots[caller], Slot::Computed(_)) {
                 continue;
             }
             let Some(active) = self.active[caller].as_ref() else {
@@ -770,8 +799,8 @@ impl Driver {
         }
     }
 
-    async fn set_last_update(&mut self, after: &ModelState) {
-        let caller = after.c.expect("setLastUpdate picks c");
+    async fn set_last_update(&mut self, step: &Step<Observed>) {
+        let caller = step.pick::<usize>("c");
         let id = self.active[caller].as_ref().expect("an active update").id;
         if self.active[caller].as_ref().unwrap().option.is_none() {
             let UpdateStep::Computed(option) = self
@@ -793,11 +822,11 @@ impl Driver {
         self.tracked_last = Last::Updated(option);
     }
 
-    async fn acquire_carried(&mut self, after: &ModelState) {
-        let caller = after.c.expect("acquireCarried picks c");
+    async fn acquire_carried(&mut self, step: &Step<Observed>) {
+        let caller = step.pick::<usize>("c");
         let id = self.active[caller].as_ref().expect("an active update").id;
         let sends = matches!(
-            after.observed.slots[caller],
+            step.state.slots[caller],
             Slot::Writer {
                 stage: Stage::Sending(ref remaining),
                 ..
@@ -818,9 +847,9 @@ impl Driver {
         }
     }
 
-    async fn send_one(&mut self, after: &ModelState) {
-        let caller = after.c.expect("sendOne picks c");
-        let conn = after.conn.clone().expect("sendOne picks conn");
+    async fn send_one(&mut self, step: &Step<Observed>) {
+        let caller = step.pick::<usize>("c");
+        let conn = step.pick::<String>("conn");
         let expected_generation = generation(&conn);
         let id = self.active[caller].as_ref().expect("an active update").id;
         let held = self.step_of(id);
@@ -1003,267 +1032,9 @@ impl Driver {
     }
 }
 
-fn parse_opt(value: &Value) -> Opt {
-    Opt {
-        forward: value["forward"].as_bool().unwrap(),
-        priority: u8::try_from(
-            value["priority"]["#bigint"]
-                .as_str()
-                .unwrap()
-                .parse::<u64>()
-                .unwrap(),
-        )
-        .unwrap(),
-        start: value["start"]["#bigint"].as_str().unwrap().parse().unwrap(),
-        end_group_plus_one: value["endGroup"]["#bigint"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
-    }
-}
-
-fn parse_config(value: &Value) -> Config {
-    Config {
-        forward: value["forward"].as_bool().unwrap(),
-        priority: u8::try_from(
-            value["priority"]["#bigint"]
-                .as_str()
-                .unwrap()
-                .parse::<u64>()
-                .unwrap(),
-        )
-        .unwrap(),
-        end_group_plus_one: value["endGroup"]["#bigint"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
-    }
-}
-
-fn parse_carried(value: &Value) -> Carried {
-    Carried {
-        present: value["present"].as_bool().unwrap(),
-        forward: value["forward"].as_bool().unwrap(),
-        priority: value["priority"]["#bigint"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
-        filter_end: value["filterEnd"]["#bigint"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
-        filter_start: value["filterStart"]["#bigint"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
-    }
-}
-
-fn parse_last(value: &Value) -> Last {
-    match value["tag"].as_str().unwrap() {
-        "NoUpdate" => Last::NoUpdate,
-        "LastUpdate" => Last::Updated(parse_opt(&value["value"])),
-        other => panic!("unknown LastUpdate {other}"),
-    }
-}
-
-fn parse_slot(value: &Value) -> Slot {
-    match value["tag"].as_str().unwrap() {
-        "SIdle" => Slot::Idle,
-        "SWaiting" => {
-            let request = &value["value"];
-            let patch = match request["tag"].as_str().unwrap() {
-                "RForward" => Patch::Forward(request["value"].as_bool().unwrap()),
-                "RPriority" => Patch::Priority(
-                    u8::try_from(
-                        request["value"]["#bigint"]
-                            .as_str()
-                            .unwrap()
-                            .parse::<u64>()
-                            .unwrap(),
-                    )
-                    .unwrap(),
-                ),
-                "REndGroup" => Patch::EndGroup(
-                    request["value"]["#bigint"]
-                        .as_str()
-                        .unwrap()
-                        .parse()
-                        .unwrap(),
-                ),
-                other => panic!("unknown Request {other}"),
-            };
-            Slot::Waiting(patch)
-        }
-        "SComputed" => Slot::Computed(parse_opt(&value["value"])),
-        "SWriter" => {
-            let stage = &value["value"]["stage"];
-            let stage = match stage["tag"].as_str().unwrap() {
-                "NeedCarried" => Stage::NeedCarried,
-                "Sending" => Stage::Sending(
-                    stage["value"]["#set"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|conn| conn.as_str().unwrap().to_string())
-                        .collect(),
-                ),
-                other => panic!("unknown Stage {other}"),
-            };
-            Slot::Writer {
-                opt: parse_opt(&value["value"]["opt"]),
-                stage,
-            }
-        }
-        other => panic!("unknown Slot {other}"),
-    }
-}
-
-fn parse_migration(value: &Value) -> Migration {
-    match value["tag"].as_str().unwrap() {
-        "MIdle" => Migration::Idle,
-        "MWaiting" => Migration::Waiting,
-        "MHolding" => Migration::Holding,
-        "MRead" => Migration::Read,
-        other => panic!("unknown Migration {other}"),
-    }
-}
-
-fn parse_list(value: &Value) -> Vec<Opt> {
-    value.as_array().unwrap().iter().map(parse_opt).collect()
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let s = quint_replay::var(state, "s");
-    let slots = s["slots"]["#map"].as_array().unwrap();
-    let mut parsed_slots: [Option<Slot>; CALLERS] = std::array::from_fn(|_| None);
-    for entry in slots {
-        let entry = entry.as_array().unwrap();
-        let caller = entry[0]["#bigint"]
-            .as_str()
-            .unwrap()
-            .parse::<usize>()
-            .unwrap();
-        parsed_slots[caller] = Some(parse_slot(&entry[1]));
-    }
-    let conn_config = map_entries(&s["connConfig"], parse_config);
-    let conn_carried_start = map_entries(&s["connCarriedStart"], |value| {
-        value["#bigint"].as_str().unwrap().parse().unwrap()
-    });
-    let wire_log = map_entries(&s["wireLog"], parse_list);
-    let conns = s["conns"]["#set"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|conn| conn.as_str().unwrap().to_string())
-        .collect();
-    ModelState {
-        action: state["mbt::actionTaken"].as_str().unwrap().to_string(),
-        c: nondet_value(state, "c")
-            .map(|value| value["#bigint"].as_str().unwrap().parse::<usize>().unwrap()),
-        conn: nondet_value(state, "conn").map(|value| value.as_str().unwrap().to_string()),
-        fwd: nondet_value(state, "fwd").map(|value| value.as_bool().unwrap()),
-        p: nondet_value(state, "p")
-            .map(|value| value["#bigint"].as_str().unwrap().parse().unwrap()),
-        g: nondet_value(state, "g")
-            .map(|value| value["#bigint"].as_str().unwrap().parse().unwrap()),
-        observed: Observed {
-            last_update: parse_last(&s["lastUpdate"]),
-            slots: std::array::from_fn(|caller| {
-                parsed_slots[caller]
-                    .take()
-                    .expect("the model has every caller")
-            }),
-            updates_started: s["updatesStarted"]["#bigint"]
-                .as_str()
-                .unwrap()
-                .parse()
-                .unwrap(),
-            migration: parse_migration(&s["migration"]),
-            carried_snapshot: parse_carried(&s["carriedSnapshot"]),
-            conns,
-            conn_config,
-            conn_carried_start,
-            wire_log,
-            carried: parse_carried(&s["carried"]),
-            subscription_ended: s["subscriptionEnded"].as_bool().unwrap(),
-        },
-    }
-}
-
-fn nondet_value<'a>(state: &'a Value, name: &str) -> Option<&'a Value> {
-    let pick = &state["mbt::nondetPicks"][name];
-    (pick["tag"].as_str() == Some("Some")).then(|| &pick["value"])
-}
-
-fn map_entries<T>(value: &Value, parse: impl Fn(&Value) -> T) -> BTreeMap<String, T> {
-    value["#map"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| {
-            let entry = entry.as_array().unwrap();
-            (entry[0].as_str().unwrap().to_string(), parse(&entry[1]))
-        })
-        .collect()
-}
-
-async fn replay(trace: &quint_replay::Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new().await;
-    assert_eq!(driver.observed(), states[0].observed, "the initial state");
-    for (index, pair) in states.windows(2).enumerate() {
-        let after = &pair[1];
-        eprintln!(
-            "{} step {}: {} c={:?} conn={:?}",
-            trace.path.display(),
-            index + 1,
-            after.action,
-            after.c,
-            after.conn
-        );
-        driver.step(after).await;
-        driver.settle(after).await;
-        let observed = driver.observed();
-        assert_eq!(
-            observed,
-            after.observed,
-            "step {} ({})",
-            index + 1,
-            after.action
-        );
-        if let Ok(recorded) = driver.subscription.last_update().try_lock() {
-            match recorded.as_ref() {
-                Some(recorded) => assert_eq!(
-                    Last::Updated(opt_from_code(recorded)),
-                    after.observed.last_update,
-                    "the recorded last update after step {}",
-                    index + 1
-                ),
-                None => assert_eq!(
-                    Last::NoUpdate,
-                    after.observed.last_update,
-                    "the recorded last update after step {}",
-                    index + 1
-                ),
-            }
-        }
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = quint_replay::traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

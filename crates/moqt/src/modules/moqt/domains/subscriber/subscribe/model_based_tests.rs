@@ -10,7 +10,8 @@ use std::{
 use async_trait::async_trait;
 use bytes::BytesMut;
 use futures::FutureExt;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::{Deserialize, Deserializer};
 use tokio::{io::ReadBuf, sync::Semaphore};
 use tracing::Span;
 
@@ -33,13 +34,9 @@ use crate::{
             version::Version,
         },
         test_support::{
-            OpenSubgroup, SETTLED, connect_in_memory,
-            connection_wrapper::ConnectionWrapper,
-            in_memory_transports, next_event, open_subgroup,
-            quint_replay::{Trace, action, boolean, tag, traces, uint, var},
-            send_payload, settle,
-            subscription_steps::SubscriptionStep,
-            within,
+            OpenSubgroup, SETTLED, connect_in_memory, connection_wrapper::ConnectionWrapper,
+            in_memory_transports, next_event, open_subgroup, send_payload, settle,
+            subscription_steps::SubscriptionStep, within,
         },
         transport::{
             read_error::ReadError,
@@ -53,30 +50,43 @@ use crate::{
     wire::take_control_message,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Peer {
+    #[serde(rename = "PAnswering")]
     Answering,
+    #[serde(rename = "PServing")]
     Serving,
+    #[serde(rename = "PDone")]
     Done,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Control {
     SubscribeOk,
     PublishDone(u64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Caller {
+    #[serde(rename = "CWaiting")]
     Waiting,
+    #[serde(rename = "CGotOk")]
     GotOk,
+    #[serde(rename = "CRegistered")]
     Registered,
+    #[serde(rename = "CReturned")]
     Returned,
+    #[serde(rename = "CWrapped")]
     Wrapped,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Channel {
+    #[serde(rename = "NoChannel")]
     None,
     Unclaimed(u64),
     Claimed,
@@ -84,36 +94,51 @@ enum Channel {
     Ended(u64),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Reader {
+    #[serde(rename = "RIdle")]
     Idle,
+    #[serde(rename = "RReading")]
     Reading,
+    #[serde(rename = "RNoReceiver")]
     NoReceiver,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 struct Wait {
     count: u64,
     watch: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Expiry {
+    #[serde(rename = "EIdle")]
     Idle,
+    #[serde(rename = "EQueued")]
     Queued(u64),
+    #[serde(rename = "ELooked")]
     Looked(Wait),
+    #[serde(rename = "EWaiting")]
     Waiting(Wait),
+    #[serde(rename = "ECancelled")]
     Cancelled,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Done {
+    #[serde(rename = "DWaiting")]
     Waiting,
+    #[serde(rename = "DResolved")]
     Resolved,
+    #[serde(rename = "DClosed")]
     Closed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Observed {
     peer: Peer,
     peer_streams: u64,
@@ -122,6 +147,7 @@ struct Observed {
     task_blocked: bool,
     ok_in_channel: bool,
     caller: Caller,
+    #[serde(deserialize_with = "sink_state")]
     sink: SinkState,
     channel: Channel,
     reader: Reader,
@@ -135,11 +161,6 @@ struct Observed {
     ended: bool,
     msg_after_end: bool,
     lost: bool,
-}
-
-struct ModelState {
-    action: String,
-    observed: Observed,
 }
 
 /// What the client's transport holds back until the driver releases it:
@@ -307,8 +328,10 @@ struct Driver {
     lost: bool,
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Observed;
+
+    async fn new(_index: usize, _steps: &[Step<Observed>]) -> Self {
         let gates = Arc::new(Gates::new());
         let (client_transport, server_transport) =
             in_memory_transports(Version::Draft14, |source| source).await;
@@ -390,23 +413,29 @@ impl Driver {
         driver
     }
 
-    async fn step(&mut self, action: &str) {
+    async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
         let ended = self.ended();
         let peer_received = self.peer_received;
         let channel = self.channel(self.caller()).await;
-        self.act(action).await;
+        self.act(&step.action).await;
         self.settle().await;
         if ended && self.peer_received > peer_received {
             self.msg_after_end = true;
         }
         if matches!(channel, Channel::Unclaimed(streams) if streams > 0)
             && self.channel(self.caller()).await == Channel::Removed
-            && action != "appUnsubscribes"
+            && step.action != "appUnsubscribes"
         {
             self.lost = true;
         }
     }
 
+    async fn check(&mut self, model: &Observed) {
+        assert_eq!(self.observed().await, *model, "the code against the model");
+    }
+}
+
+impl Driver {
     async fn act(&mut self, action: &str) {
         match action {
             "peerOk" => {
@@ -734,138 +763,29 @@ impl Driver {
             lost: self.lost,
         }
     }
-
-    async fn check(&self, model: &ModelState) {
-        assert_eq!(
-            self.observed().await,
-            model.observed,
-            "the code against the model"
-        );
-    }
 }
 
-fn wait(value: &Value) -> Wait {
-    Wait {
-        count: uint(&value["count"]),
-        watch: boolean(&value["watch"]),
+fn sink_state<'de, D: Deserializer<'de>>(deserializer: D) -> Result<SinkState, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(tag = "tag", content = "value")]
+    #[expect(clippy::enum_variant_names, reason = "the model's tags")]
+    enum Sink {
+        SAbsent,
+        SBuffer(u64),
+        SReceiver(u64),
+        SCancelled,
     }
+    Ok(match Sink::deserialize(deserializer)? {
+        Sink::SAbsent => SinkState::Absent,
+        Sink::SBuffer(objects) => SinkState::Buffer(objects),
+        Sink::SReceiver(objects) => SinkState::Receiver(objects),
+        Sink::SCancelled => SinkState::Cancelled,
+    })
 }
 
-fn model_state(state: &Value) -> ModelState {
-    let model = var(state, "s");
-    let peer = match tag(&model["peer"]) {
-        "PAnswering" => Peer::Answering,
-        "PServing" => Peer::Serving,
-        "PDone" => Peer::Done,
-        other => panic!("unknown Peer {other}"),
-    };
-    let control = model["control"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|message| match tag(message) {
-            "SubscribeOk" => Control::SubscribeOk,
-            "PublishDone" => Control::PublishDone(uint(&message["value"])),
-            other => panic!("unknown Control {other}"),
-        })
-        .collect();
-    let caller = match tag(&model["caller"]) {
-        "CWaiting" => Caller::Waiting,
-        "CGotOk" => Caller::GotOk,
-        "CRegistered" => Caller::Registered,
-        "CReturned" => Caller::Returned,
-        "CWrapped" => Caller::Wrapped,
-        other => panic!("unknown Caller {other}"),
-    };
-    let sink = &model["sink"];
-    let sink = match tag(sink) {
-        "SAbsent" => SinkState::Absent,
-        "SBuffer" => SinkState::Buffer(uint(&sink["value"])),
-        "SReceiver" => SinkState::Receiver(uint(&sink["value"])),
-        "SCancelled" => SinkState::Cancelled,
-        other => panic!("unknown Sink {other}"),
-    };
-    let channel = &model["channel"];
-    let channel = match tag(channel) {
-        "NoChannel" => Channel::None,
-        "Unclaimed" => Channel::Unclaimed(uint(&channel["value"])),
-        "Claimed" => Channel::Claimed,
-        "Removed" => Channel::Removed,
-        "Ended" => Channel::Ended(uint(&channel["value"])),
-        other => panic!("unknown Channel {other}"),
-    };
-    let reader = match tag(&model["reader"]) {
-        "RIdle" => Reader::Idle,
-        "RReading" => Reader::Reading,
-        "RNoReceiver" => Reader::NoReceiver,
-        other => panic!("unknown Reader {other}"),
-    };
-    let expiry = &model["expiry"];
-    let expiry = match tag(expiry) {
-        "EIdle" => Expiry::Idle,
-        "EQueued" => Expiry::Queued(uint(&expiry["value"])),
-        "ELooked" => Expiry::Looked(wait(&expiry["value"])),
-        "EWaiting" => Expiry::Waiting(wait(&expiry["value"])),
-        "ECancelled" => Expiry::Cancelled,
-        other => panic!("unknown Expiry {other}"),
-    };
-    let done = match tag(&model["done"]) {
-        "DWaiting" => Done::Waiting,
-        "DResolved" => Done::Resolved,
-        "DClosed" => Done::Closed,
-        other => panic!("unknown Done {other}"),
-    };
-    ModelState {
-        action: action(state).to_string(),
-        observed: Observed {
-            peer,
-            peer_streams: uint(&model["peerStreams"]),
-            in_flight: uint(&model["inFlight"]),
-            control,
-            task_blocked: boolean(&model["taskBlocked"]),
-            ok_in_channel: boolean(&model["okInChannel"]),
-            caller,
-            sink,
-            channel,
-            reader,
-            expiry,
-            carried_record: boolean(&model["carriedRecord"]),
-            forgotten: boolean(&model["forgotten"]),
-            pd_event: boolean(&model["pdEvent"]),
-            pd_routed: boolean(&model["pdRouted"]),
-            done,
-            routes_ended: boolean(&model["routesEnded"]),
-            ended: boolean(&model["ended"]),
-            msg_after_end: boolean(&model["msgAfterEnd"]),
-            lost: boolean(&model["lost"]),
-        },
-    }
-}
-
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new().await;
-    driver.check(&states[0]).await;
-    for (index, state) in states.iter().enumerate().skip(1) {
-        eprintln!(
-            "{} step {index}: {} {:?}",
-            trace.path.display(),
-            state.action,
-            state.observed
-        );
-        driver.step(&state.action).await;
-        driver.check(state).await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

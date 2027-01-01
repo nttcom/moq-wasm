@@ -2,7 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use serde_json::Value;
+use quint_replay::{Step, Tag, replay_all};
+use serde::Deserialize;
 use tokio::task::JoinHandle;
 
 use super::{FetchProgress, fetch_steps::FetchStep};
@@ -34,9 +35,7 @@ use crate::{
         test_support::{
             connect_in_memory,
             connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
-            in_memory_transports, next_event,
-            quint_replay::{Trace, action, boolean, tag, traces, var},
-            settle, within,
+            in_memory_transports, next_event, settle, within,
         },
         transport::{
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
@@ -49,34 +48,23 @@ use crate::{
 const STOP_CODE: u64 = 0x1;
 
 /// The model's `State`, each sum type by its tag.
-#[derive(Debug, PartialEq)]
-struct State<'a> {
-    entry: &'a str,
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct State {
+    entry: Tag,
     attached: bool,
-    half: &'a str,
-    resp: &'a str,
-    sender: &'a str,
-    report: &'a str,
-    answer: &'a str,
+    half: Tag,
+    resp: Tag,
+    sender: Tag,
+    report: Tag,
+    answer: Tag,
     peer_stopped: bool,
     peer_stopped_data: bool,
     noticed: bool,
 }
 
-fn model_state(state: &Value) -> State<'_> {
-    let s = var(state, "s");
-    State {
-        entry: tag(&s["entry"]),
-        attached: boolean(&s["attached"]),
-        half: tag(&s["half"]),
-        resp: tag(&s["resp"]),
-        sender: tag(&s["sender"]),
-        report: tag(&s["report"]),
-        answer: tag(&s["answer"]),
-        peer_stopped: boolean(&s["peerStopped"]),
-        peer_stopped_data: boolean(&s["peerStoppedData"]),
-        noticed: boolean(&s["noticed"]),
-    }
+fn tag(tag: &str) -> Tag {
+    Tag { tag: tag.into() }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,8 +191,10 @@ struct Driver {
     peer_stopped_data: bool,
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = State;
+
+    async fn new(_index: usize, _steps: &[Step<State>]) -> Self {
         let streams = Arc::new(ServerStreams::default());
         let (transport, server_transport) =
             in_memory_transports(Version::Draft18, |source| source).await;
@@ -267,16 +257,8 @@ impl Driver {
         }
     }
 
-    fn channel(&self) -> &ControlChannel {
-        ControlChannel::of(&self.connection)
-    }
-
-    fn sender(&self) -> Arc<FetchDataSender> {
-        self.sender.clone().expect("the model has a live sender")
-    }
-
-    async fn step(&mut self, action: &str, after: &State<'_>) {
-        match action {
+    async fn step(&mut self, _before: &State, step: &Step<State>) {
+        match step.action.as_str() {
             "appOkWrite" => {
                 let handler = self.handler.clone();
                 let end_location = Location {
@@ -342,12 +324,12 @@ impl Driver {
             }
             "peerStop" => {
                 self.request_receiver.stop(STOP_CODE);
-                if after.peer_stopped_data {
+                if step.state.peer_stopped_data {
                     let response = self.response_receiver.as_mut();
                     response.expect("an open response").stop(STOP_CODE);
                 }
                 self.peer_stopped = true;
-                self.peer_stopped_data = after.peer_stopped_data;
+                self.peer_stopped_data = step.state.peer_stopped_data;
             }
             "noticeStop" => {
                 self.channel()
@@ -365,7 +347,21 @@ impl Driver {
         }
     }
 
-    fn observe(&self) -> State<'static> {
+    async fn check(&mut self, model: &State) {
+        assert_eq!(self.observe(), *model);
+    }
+}
+
+impl Driver {
+    fn channel(&self) -> &ControlChannel {
+        ControlChannel::of(&self.connection)
+    }
+
+    fn sender(&self) -> Arc<FetchDataSender> {
+        self.sender.clone().expect("the model has a live sender")
+    }
+
+    fn observe(&self) -> State {
         let held: Vec<_> = self
             .channel()
             .fetch_steps
@@ -380,44 +376,46 @@ impl Driver {
             .get(&WireRequestId::new(self.handler.fetch.request_id))
             .map(|stream| (stream.fetch.progress, stream.fetch.response().is_some()));
         State {
-            entry: match fetch {
+            entry: tag(match fetch {
                 None => "ERemoved",
                 Some((FetchProgress::Open, _)) => "EDelivered",
                 Some((FetchProgress::OkSent, _)) => "EOkSent",
                 Some((FetchProgress::ResponseEnded, _)) => "EResponseEnded",
-            },
+            }),
             attached: fetch.map_or(self.attached, |(_, attached)| attached),
-            half: match ServerStreams::end(&self.streams.accepted_bi, 0).flatten() {
-                None => "HOpen",
-                Some(End::Fin) => "HFin",
-                Some(End::Reset) => "HReset",
-            },
-            resp: match ServerStreams::end(&self.streams.opened_uni, 1) {
+            half: tag(
+                match ServerStreams::end(&self.streams.accepted_bi, 0).flatten() {
+                    None => "HOpen",
+                    Some(End::Fin) => "HFin",
+                    Some(End::Reset) => "HReset",
+                },
+            ),
+            resp: tag(match ServerStreams::end(&self.streams.opened_uni, 1) {
                 None => "RNone",
                 Some(None) => "ROpen",
                 Some(Some(End::Fin)) => "RFin",
                 Some(Some(End::Reset)) => "RReset",
-            },
-            sender: match &self.sender {
+            }),
+            sender: tag(match &self.sender {
                 _ if self.sender_dropped => "DDropped",
                 None => "DNone",
                 Some(sender) if sender.has_ended() => "DEnded",
                 Some(_) => "DLive",
-            },
-            report: if held.contains(&FetchStep::ReportEnded) {
+            }),
+            report: tag(if held.contains(&FetchStep::ReportEnded) {
                 "ReportPending"
             } else if self.reported {
                 "Reported"
             } else {
                 "NoReport"
-            },
-            answer: if held.contains(&FetchStep::OkAdvance) {
+            }),
+            answer: tag(if held.contains(&FetchStep::OkAdvance) {
                 "AOkWritten"
             } else if self.answering.is_some() {
                 "an answer neither written nor finished"
             } else {
                 self.answer
-            },
+            }),
             peer_stopped: self.peer_stopped,
             peer_stopped_data: self.peer_stopped_data,
             noticed: self.peer_stopped && !held.contains(&FetchStep::NoticeStop),
@@ -440,27 +438,9 @@ fn object() -> Object {
     }
 }
 
-async fn replay(trace: &Trace) {
-    let mut driver = Driver::new().await;
-    assert_eq!(driver.observe(), model_state(&trace.states[0]), "init");
-    for (step, state) in trace.states.iter().enumerate().skip(1) {
-        let action = action(state);
-        eprintln!("{} step {step}: {action}", trace.path.display());
-        let after = model_state(state);
-        driver.step(action, &after).await;
-        assert_eq!(driver.observe(), after, "after {action}");
-    }
-    driver.channel().fetch_steps.pass();
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

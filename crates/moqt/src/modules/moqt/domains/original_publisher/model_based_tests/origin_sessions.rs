@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::{Deserialize, Deserializer};
 use tokio::{
     sync::mpsc::{self, UnboundedReceiver},
     task::JoinHandle,
@@ -8,15 +9,11 @@ use tokio::{
 
 use super::{
     NAMESPACE, OriginalPublisher, OutletKind, PublishTrackError, Publishing, SessionPair, TRACK,
-    TrackDemand, ensure_track, settle, track_view,
+    TrackDemand, ensure_track, non_empty, settle, track_view,
 };
 use crate::{
     RequestErrorCode, RequestFailure, SessionEvent, Subscription,
-    modules::test_support::{
-        next_event,
-        quint_replay::{Trace, action, boolean, map, nondet, tag, traces, var},
-        within,
-    },
+    modules::test_support::{next_event, within},
     publish::PublishHandler,
     subscribe::{FilterType, SubscribeOption},
 };
@@ -24,47 +21,57 @@ use crate::{
 /// `SESSIONS` of `origin_sessions_replay`.
 const SESSIONS: [&str; 2] = ["a", "b"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum Outlet {
+    #[serde(rename = "NoOutlet")]
     None,
     Serving(bool),
     Released,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum SubscribeState {
+    #[serde(rename = "SIdle")]
     Idle,
+    #[serde(rename = "SSent")]
     Sent(bool),
+    #[serde(rename = "SReceived")]
     Received(bool),
+    #[serde(rename = "SActive")]
     Active,
+    #[serde(rename = "SUnsubscribing")]
     Unsubscribing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value")]
 enum PublishState {
+    #[serde(rename = "PIdle")]
     Idle,
+    #[serde(rename = "POffered")]
     Offered,
+    #[serde(rename = "PAccepted")]
     Accepted(bool),
+    #[serde(rename = "PActive")]
     Active,
+    #[serde(rename = "PUnsubscribing")]
     Unsubscribing,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Observed {
     ended: bool,
     sub_outlets: BTreeMap<String, Outlet>,
     pub_outlets: BTreeMap<String, Outlet>,
+    #[serde(deserialize_with = "non_empty")]
     publishing: Option<String>,
+    #[serde(deserialize_with = "demand")]
     demand: Option<bool>,
     subscribes: BTreeMap<String, SubscribeState>,
     publishes: BTreeMap<String, PublishState>,
-}
-
-struct ModelState {
-    action: String,
-    session: Option<String>,
-    forward: bool,
-    observed: Observed,
 }
 
 type Subscribing = JoinHandle<Result<Subscription, RequestFailure>>;
@@ -90,8 +97,10 @@ struct Driver {
     told: Option<bool>,
 }
 
-impl Driver {
-    async fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = Observed;
+
+    async fn new(_index: usize, _steps: &[Step<Observed>]) -> Self {
         let origin = OriginalPublisher::default();
         ensure_track(&origin).await;
         let mut sessions = BTreeMap::new();
@@ -119,15 +128,15 @@ impl Driver {
         }
     }
 
-    async fn step(&mut self, model: &ModelState) {
+    async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
         let origin = self.origin.clone();
-        let forward = model.forward;
-        let session = model.session.as_deref().map(|name| {
+        let forward = || step.pick::<bool>("forward");
+        let session = step.try_pick::<String>("x").map(|name| {
             self.sessions
-                .get_mut(name)
+                .get_mut(name.as_str())
                 .unwrap_or_else(|| panic!("no session {name}"))
         });
-        match (model.action.as_str(), session) {
+        match (step.action.as_str(), session) {
             ("ensureTrack", None) => ensure_track(&origin).await,
             ("publishOnDemand", None) => {
                 let (demand_sender, demand_receiver) = mpsc::unbounded_channel();
@@ -138,12 +147,12 @@ impl Driver {
                 self.demand_receiver = Some(demand_receiver);
             }
             ("endTrack", None) => origin.end_track(&NAMESPACE, &TRACK).await.unwrap(),
-            ("sendSubscribe", Some(session)) => session.subscribe = SubscribeState::Sent(forward),
+            ("sendSubscribe", Some(session)) => session.subscribe = SubscribeState::Sent(forward()),
             ("receiveSubscribe", Some(session)) => session.receive_subscribe().await,
             ("handleSubscribe", Some(session)) => session.handle_subscribe(&origin).await,
             ("updateSubscribe", Some(session)) => {
                 let subscription = session.subscribed.as_ref().unwrap();
-                update(&origin, &session.pair, subscription, forward).await;
+                update(&origin, &session.pair, subscription, forward()).await;
             }
             ("sendUnsubscribe", Some(session)) => session.subscribe = SubscribeState::Unsubscribing,
             ("releaseSubscribe", Some(session)) => {
@@ -160,12 +169,12 @@ impl Driver {
             ("peerAcceptsPublish", Some(session)) => {
                 let offer = session.offer.take().unwrap();
                 let subscription = offer
-                    .ok(128, FilterType::LargestObject, forward)
+                    .ok(128, FilterType::LargestObject, forward())
                     .await
                     .unwrap();
                 offer.accept_data_receiver().await;
                 session.published = Some(subscription);
-                session.publish = PublishState::Accepted(forward);
+                session.publish = PublishState::Accepted(forward());
             }
             ("peerRefusesPublish", Some(session)) => {
                 let offer = session.offer.take().unwrap();
@@ -186,7 +195,7 @@ impl Driver {
             }
             ("updatePublish", Some(session)) => {
                 let subscription = session.published.as_ref().unwrap();
-                update(&origin, &session.pair, subscription, forward).await;
+                update(&origin, &session.pair, subscription, forward()).await;
             }
             ("peerUnsubscribesPublish", Some(session)) => {
                 session.publish = PublishState::Unsubscribing;
@@ -198,8 +207,15 @@ impl Driver {
             }
             (other, _) => panic!("unknown action {other}"),
         }
+        self.settle().await;
     }
 
+    async fn check(&mut self, model: &Observed) {
+        assert_eq!(self.observed().await, *model);
+    }
+}
+
+impl Driver {
     async fn settle(&mut self) {
         settle().await;
         for (name, session) in &mut self.sessions {
@@ -390,103 +406,22 @@ async fn update(
     updated.unwrap();
 }
 
-fn name(value: &Value) -> String {
-    value.as_str().unwrap().to_string()
-}
-
-fn outlet(value: &Value) -> Outlet {
-    match tag(value) {
-        "NoOutlet" => Outlet::None,
-        "Serving" => Outlet::Serving(boolean(&value["value"])),
-        "Released" => Outlet::Released,
-        other => panic!("unknown OutletState {other}"),
+fn demand<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(tag = "tag", content = "value")]
+    enum Demand {
+        NoDemand,
+        Reported(bool),
     }
+    Ok(match Demand::deserialize(deserializer)? {
+        Demand::NoDemand => None,
+        Demand::Reported(wanted) => Some(wanted),
+    })
 }
 
-fn subscribe_state(value: &Value) -> SubscribeState {
-    match tag(value) {
-        "SIdle" => SubscribeState::Idle,
-        "SSent" => SubscribeState::Sent(boolean(&value["value"])),
-        "SReceived" => SubscribeState::Received(boolean(&value["value"])),
-        "SActive" => SubscribeState::Active,
-        "SUnsubscribing" => SubscribeState::Unsubscribing,
-        other => panic!("unknown SubscribeState {other}"),
-    }
-}
-
-fn publish_state(value: &Value) -> PublishState {
-    match tag(value) {
-        "PIdle" => PublishState::Idle,
-        "POffered" => PublishState::Offered,
-        "PAccepted" => PublishState::Accepted(boolean(&value["value"])),
-        "PActive" => PublishState::Active,
-        "PUnsubscribing" => PublishState::Unsubscribing,
-        other => panic!("unknown PublishState {other}"),
-    }
-}
-
-fn model_state(state: &Value) -> ModelState {
-    let s = var(state, "s");
-    let publishing = name(&s["publishing"]);
-    let demand = &s["demand"];
-    ModelState {
-        action: action(state).to_string(),
-        session: nondet(state, "x").map(name),
-        forward: nondet(state, "forward").is_some_and(boolean),
-        observed: Observed {
-            ended: boolean(&s["ended"]),
-            sub_outlets: map(&s["subOutlets"])
-                .map(|(key, value)| (name(key), outlet(value)))
-                .collect(),
-            pub_outlets: map(&s["pubOutlets"])
-                .map(|(key, value)| (name(key), outlet(value)))
-                .collect(),
-            publishing: (!publishing.is_empty()).then_some(publishing),
-            demand: match tag(demand) {
-                "NoDemand" => None,
-                "Reported" => Some(boolean(&demand["value"])),
-                other => panic!("unknown Demand {other}"),
-            },
-            subscribes: map(&s["subscribes"])
-                .map(|(key, value)| (name(key), subscribe_state(value)))
-                .collect(),
-            publishes: map(&s["publishes"])
-                .map(|(key, value)| (name(key), publish_state(value)))
-                .collect(),
-        },
-    }
-}
-
-async fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new().await;
-    assert_eq!(
-        driver.observed().await,
-        states[0].observed,
-        "the initial state"
-    );
-    for (index, state) in states.iter().enumerate().skip(1) {
-        eprintln!(
-            "{} step {index}: {} {:?} forward {}",
-            trace.path.display(),
-            state.action,
-            state.session,
-            state.forward
-        );
-        driver.step(state).await;
-        driver.settle().await;
-        assert_eq!(driver.observed().await, state.observed);
-    }
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

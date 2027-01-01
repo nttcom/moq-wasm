@@ -1,6 +1,7 @@
 use std::{collections::HashMap, time::Duration};
 
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use tokio::sync::{mpsc::error::TryRecvError, watch};
 
 use super::*;
@@ -12,10 +13,7 @@ use crate::modules::{
         },
         version::Version,
     },
-    test_support::{
-        datagram_object,
-        quint_replay::{Trace, action, boolean, map, nondet, tag, traces, uint, var},
-    },
+    test_support::datagram_object,
 };
 
 const MODEL_PERIOD: u64 = 2;
@@ -25,18 +23,24 @@ const TIME_UNIT: Duration = UNKNOWN_TRACK_ALIAS_PERIOD
 const MODEL_PER_ALIAS: usize = 2;
 const FILLER_OBJECTS: usize = MAX_PENDING_OBJECTS - MAX_PENDING_OBJECTS_PER_TRACK_ALIAS - 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(tag = "tag", content = "value", rename_all_fields = "camelCase")]
 enum ModelSink {
     Absent,
-    Buffer { created_at: u64, objects: usize },
-    Receiver { reader_open: bool },
+    Buffer {
+        created_at: u64,
+        #[serde(deserialize_with = "length")]
+        objects: usize,
+    },
+    Receiver {
+        reader_open: bool,
+    },
     Cancelled(u64),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Deserialize)]
 struct ModelState {
-    action: String,
-    alias: Option<u64>,
+    #[serde(deserialize_with = "by_alias")]
     sinks: HashMap<u64, ModelSink>,
     now: u64,
     duplicate: bool,
@@ -49,8 +53,10 @@ struct Driver {
     duplicate: bool,
 }
 
-impl Driver {
-    fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         let mut sinks = ObjectSinks::default();
         for index in 0..FILLER_OBJECTS {
             let track_alias = 100 + (index / MAX_PENDING_OBJECTS_PER_TRACK_ALIAS) as u64;
@@ -64,9 +70,10 @@ impl Driver {
         }
     }
 
-    fn step(&mut self, before: &ModelState, after: &ModelState) {
+    async fn step(&mut self, before: &ModelState, step: &Step<ModelState>) {
+        let after = &step.state;
         let now = TIME_UNIT * u32::try_from(after.now).unwrap();
-        if after.action == "endSinks" {
+        if step.action == "endSinks" {
             self.sinks.end();
             for reader in self.readers.values_mut() {
                 assert!(is_ended(reader), "a reader is left open after the end");
@@ -74,10 +81,11 @@ impl Driver {
             self.readers.clear();
             return;
         }
-        let Some(alias) = after.alias else {
+        if step.action == "tick" {
             return;
-        };
-        match after.action.as_str() {
+        }
+        let alias = alias(&step.pick::<String>("a"));
+        match step.action.as_str() {
             "arrive" => self.arrive(alias, before, after, now),
             "install" => self.install(alias, before, after, now),
             "cancelSubscription" => assert_eq!(
@@ -96,6 +104,20 @@ impl Driver {
         }
     }
 
+    async fn check(&mut self, model: &ModelState) {
+        let mut buffered = FILLER_OBJECTS;
+        for (&alias, &sink) in &model.sinks {
+            assert_eq!(self.observed(alias), sink, "the sink of alias {alias}");
+            if let ModelSink::Buffer { objects, .. } = sink {
+                buffered += code_objects(objects);
+            }
+        }
+        assert_eq!(self.sinks.pending_objects, buffered, "pending objects");
+        assert_eq!(self.duplicate, model.duplicate, "duplicate track alias");
+    }
+}
+
+impl Driver {
     fn arrive(&mut self, alias: u64, before: &ModelState, after: &ModelState, now: Duration) {
         let objects = match (before.sinks[&alias], after.sinks[&alias]) {
             (ModelSink::Buffer { objects: 1, .. }, ModelSink::Buffer { objects: 2, .. }) => {
@@ -185,18 +207,6 @@ impl Driver {
             }
         }
     }
-
-    fn check(&self, model: &ModelState) {
-        let mut buffered = FILLER_OBJECTS;
-        for (&alias, &sink) in &model.sinks {
-            assert_eq!(self.observed(alias), sink, "the sink of alias {alias}");
-            if let ModelSink::Buffer { objects, .. } = sink {
-                buffered += code_objects(objects);
-            }
-        }
-        assert_eq!(self.sinks.pending_objects, buffered, "pending objects");
-        assert_eq!(self.duplicate, model.duplicate, "duplicate track alias");
-    }
 }
 
 fn datagram() -> IncomingObject {
@@ -232,67 +242,29 @@ fn model_objects(objects: usize) -> usize {
     }
 }
 
-fn alias(value: &Value) -> u64 {
-    let name = value.as_str().unwrap();
+fn alias(name: &str) -> u64 {
     name.strip_prefix('a')
         .and_then(|number| number.parse().ok())
         .unwrap_or_else(|| panic!("unknown alias {name}"))
 }
 
-fn sink(value: &Value) -> ModelSink {
-    let payload = &value["value"];
-    match tag(value) {
-        "Absent" => ModelSink::Absent,
-        "Buffer" => ModelSink::Buffer {
-            created_at: uint(&payload["createdAt"]),
-            objects: payload["objects"].as_array().unwrap().len(),
-        },
-        "Receiver" => ModelSink::Receiver {
-            reader_open: boolean(&payload["readerOpen"]),
-        },
-        "Cancelled" => ModelSink::Cancelled(uint(payload)),
-        other => panic!("unknown Sink {other}"),
-    }
+fn by_alias<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<HashMap<u64, ModelSink>, D::Error> {
+    let sinks = HashMap::<String, ModelSink>::deserialize(deserializer)?;
+    Ok(sinks
+        .into_iter()
+        .map(|(name, sink)| (alias(&name), sink))
+        .collect())
 }
 
-fn model_state(state: &Value) -> ModelState {
-    ModelState {
-        action: action(state).to_owned(),
-        alias: nondet(state, "a").map(alias),
-        sinks: map(var(state, "sinks"))
-            .map(|(key, value)| (alias(key), sink(value)))
-            .collect(),
-        now: uint(var(state, "now")),
-        duplicate: boolean(var(state, "duplicate")),
-        ended: boolean(var(state, "ended")),
-    }
-}
-
-fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-    let mut driver = Driver::new();
-    driver.check(&states[0]);
-    for (index, pair) in states.windows(2).enumerate() {
-        eprintln!(
-            "{} step {}: {} {:?}",
-            trace.path.display(),
-            index + 1,
-            pair[1].action,
-            pair[1].alias
-        );
-        driver.step(&pair[0], &pair[1]);
-        driver.check(&pair[1]);
-    }
+fn length<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+    Vec::<IgnoredAny>::deserialize(deserializer).map(|items| items.len())
 }
 
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
     // Act / Assert
-    for trace in &traces {
-        replay(trace);
-    }
+    replay_all::<Driver>();
 }

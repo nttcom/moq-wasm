@@ -7,6 +7,7 @@ use std::{
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
 use futures::FutureExt;
+use quint_replay::{Trace, action, boolean, int, nondet, tag, traces, var};
 use serde_json::Value;
 use tokio_util::codec::Decoder;
 use tracing::Span;
@@ -41,10 +42,7 @@ use crate::{
             },
         },
         test_support::{
-            in_memory_transports,
-            quint_replay::{Trace, action, boolean, int, nondet, tag, traces, var},
-            scripted_receive_stream::ScriptedReceiveStream,
-            settle,
+            in_memory_transports, scripted_receive_stream::ScriptedReceiveStream, settle,
         },
         transport::{
             transport_connection::BoxedConnection,
@@ -234,100 +232,59 @@ fn subscribe_update(request_id: u64) -> SubscribeUpdate {
 }
 
 mod inbound_request_id {
+    use std::collections::BTreeSet;
+
+    use quint_replay::{Step, replay_all};
+    use serde::Deserialize;
+
     use super::*;
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+    #[serde(tag = "tag", content = "value")]
     enum Violation {
+        #[serde(rename = "VNone")]
         None,
+        #[serde(rename = "VParity")]
         Parity,
+        #[serde(rename = "VTooMany")]
         TooMany,
+        #[serde(rename = "VNotNext")]
         Next,
     }
 
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+    struct Accepted {
+        id: i64,
+        /// The Maximum Request ID when the request arrived.
+        limit: i64,
+    }
+
+    #[derive(Debug, PartialEq, Eq, Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct Observed {
         next: i64,
         limit: i64,
-        open: Vec<i64>,
+        open: BTreeSet<i64>,
         refused: Vec<i64>,
         closed: bool,
         violation: Violation,
         raised_sent: Vec<i64>,
-        accepted: Vec<(i64, i64)>,
-    }
-
-    struct ModelState {
-        action: String,
-        id: Option<i64>,
-        opens: Option<bool>,
-        ending: Option<i64>,
-        next: i64,
-        limit: i64,
-        open: Vec<i64>,
-        refused: Vec<i64>,
-        closed: bool,
-        violation: Violation,
-        raised_sent: Vec<i64>,
-        accepted: Vec<(i64, i64)>,
-    }
-
-    fn violation_of(value: &Value) -> Violation {
-        match tag(value) {
-            "VNone" => Violation::None,
-            "VParity" => Violation::Parity,
-            "VTooMany" => Violation::TooMany,
-            "VNotNext" => Violation::Next,
-            other => panic!("unknown Violation {other}"),
-        }
-    }
-
-    fn list_of_ints(value: &Value) -> Vec<i64> {
-        value.as_array().unwrap().iter().map(int).collect()
-    }
-
-    fn accepted_of(value: &Value) -> Vec<(i64, i64)> {
-        value
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| (int(&entry["id"]), int(&entry["limit"])))
-            .collect()
-    }
-
-    fn model_state(state: &Value) -> ModelState {
-        let s = var(state, "s");
-        ModelState {
-            action: action(state).to_owned(),
-            id: nondet(state, "id").map(int),
-            opens: nondet(state, "opens").map(boolean),
-            ending: nondet(state, "ending").map(int),
-            next: int(&s["next"]),
-            limit: int(&s["limit"]),
-            open: sorted(list_of_ints(&s["open"]["#set"])),
-            refused: list_of_ints(&s["refused"]),
-            closed: boolean(&s["closed"]),
-            violation: violation_of(&s["violation"]),
-            raised_sent: list_of_ints(&s["raisedSent"]),
-            accepted: accepted_of(&s["accepted"]),
-        }
-    }
-
-    fn sorted(mut ids: Vec<i64>) -> Vec<i64> {
-        ids.sort_unstable();
-        ids
+        accepted: Vec<Accepted>,
     }
 
     struct Replay {
         driver: Driver,
-        accepted: Vec<(i64, i64)>,
+        accepted: Vec<Accepted>,
         refused: Vec<i64>,
         /// Keep the delivered handlers alive, so a request ends only when the
         /// model ends it.
         handlers: Vec<TrackStatusHandler>,
     }
 
-    impl Replay {
-        async fn new() -> Self {
+    impl quint_replay::Driver for Replay {
+        type State = Observed;
+
+        async fn new(_index: usize, _steps: &[Step<Observed>]) -> Self {
             // The server side receives the client's requests, whose first ID is 0.
             let driver = Driver::new(true, 1, Some(PeerRequests::new(0, WINDOW, ALLOWED))).await;
             *driver.channel().max_request_id_sent.lock().await = WINDOW;
@@ -339,6 +296,20 @@ mod inbound_request_id {
             }
         }
 
+        async fn step(&mut self, _before: &Observed, step: &Step<Observed>) {
+            match step.action.as_str() {
+                "receive" => self.receive(step.pick("id"), step.pick("opens")).await,
+                "end" => self.end(step.pick("ending")).await,
+                other => panic!("unknown action {other}"),
+            }
+        }
+
+        async fn check(&mut self, model: &Observed) {
+            assert_eq!(self.observe(), *model);
+        }
+    }
+
+    impl Replay {
         fn observe(&self) -> Observed {
             let channel = self.driver.channel();
             let next = i64::try_from(channel.peer_requests().next).unwrap();
@@ -390,14 +361,12 @@ mod inbound_request_id {
                     }
                 })
                 .collect();
-            let open = sorted(
-                channel
-                    .peer_requests()
-                    .open()
-                    .keys()
-                    .map(|id| i64::try_from(id.get()).unwrap())
-                    .collect(),
-            );
+            let open = channel
+                .peer_requests()
+                .open()
+                .keys()
+                .map(|id| i64::try_from(id.get()).unwrap())
+                .collect();
             Observed {
                 next,
                 limit,
@@ -410,23 +379,21 @@ mod inbound_request_id {
             }
         }
 
-        async fn step(&mut self, after: &ModelState) {
-            let Some(id) = after.id else {
-                let ending = after.ending.expect("a step receives or ends a request");
-                let handler = self
-                    .handlers
-                    .iter()
-                    .find(|handler| handler.request_id() as i64 == ending)
-                    .expect("the model ends an open request");
-                handler
-                    .error(RequestErrorCode::InternalError, "ended".to_string())
-                    .await
-                    .unwrap();
-                settle().await;
-                return;
-            };
-            let limit_before = self.driver.channel().peer_requests().limit() as i64;
-            let opens = after.opens.expect("a receive picks what it opens");
+        async fn end(&mut self, ending: i64) {
+            let handler = self
+                .handlers
+                .iter()
+                .find(|handler| handler.request_id() as i64 == ending)
+                .expect("the model ends an open request");
+            handler
+                .error(RequestErrorCode::InternalError, "ended".to_string())
+                .await
+                .unwrap();
+            settle().await;
+        }
+
+        async fn receive(&mut self, id: i64, opens: bool) {
+            let limit = self.driver.channel().peer_requests().limit() as i64;
             let message = if opens {
                 encode(
                     ControlMessageType::TrackStatus,
@@ -445,11 +412,11 @@ mod inbound_request_id {
                 match event {
                     SessionEvent::TrackStatus(handler) => {
                         self.handlers.push(handler.clone());
-                        self.accepted
-                            .push((handler.request_id() as i64, limit_before));
+                        let id = handler.request_id() as i64;
+                        self.accepted.push(Accepted { id, limit });
                     }
                     SessionEvent::SubscribeUpdate(_) => {
-                        self.accepted.push((id, limit_before));
+                        self.accepted.push(Accepted { id, limit });
                     }
                     SessionEvent::ProtocolViolation() => {}
                     other => panic!("unexpected session event: {other:?}"),
@@ -457,70 +424,17 @@ mod inbound_request_id {
             }
             // A refused request reaches no handler.
             if self.driver.close().is_none() && self.accepted.len() == accepted_before {
-                self.accepted.push((id, limit_before));
+                self.accepted.push(Accepted { id, limit });
                 self.refused.push(id);
             }
         }
     }
 
-    impl ModelState {
-        fn observed(&self) -> Observed {
-            Observed {
-                next: self.next,
-                limit: self.limit,
-                open: self.open.clone(),
-                refused: self.refused.clone(),
-                closed: self.closed,
-                violation: self.violation,
-                raised_sent: self.raised_sent.clone(),
-                accepted: self.accepted.clone(),
-            }
-        }
-    }
-
-    async fn replay(trace: &Trace) {
-        let states: Vec<ModelState> = trace.states.iter().map(model_state).collect();
-        let mut replay = Replay::new().await;
-        assert_eq!(
-            replay.observe(),
-            states[0].observed(),
-            "{}: the initial state",
-            trace.path.display()
-        );
-        for (index, pair) in states.windows(2).enumerate() {
-            let [before, after] = pair else {
-                unreachable!("windows of two states")
-            };
-            let expected = if after.ending.is_some() {
-                "end"
-            } else {
-                "receive"
-            };
-            assert_eq!(after.action, expected);
-            replay.step(after).await;
-            assert_eq!(
-                replay.observe(),
-                after.observed(),
-                "{} step {}: receive {:?} end {:?} (after {:?})",
-                trace.path.display(),
-                index + 1,
-                after.id,
-                after.ending,
-                before.action
-            );
-        }
-    }
-
-    #[tokio::test(start_paused = true)]
+    #[test]
     #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-    async fn the_code_follows_every_trace_of_the_model() {
-        // Arrange
-        let traces = traces();
-
+    fn the_code_follows_every_trace_of_the_model() {
         // Act / Assert
-        for trace in &traces {
-            replay(trace).await;
-        }
+        replay_all::<Replay>();
     }
 }
 

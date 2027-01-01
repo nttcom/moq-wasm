@@ -1,26 +1,24 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use bytes::Bytes;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::sync::mpsc;
 
 use super::SessionState;
-use crate::modules::{
-    test_support::quint_replay::{Trace, action, boolean, int, nondet, set, traces, uint, var},
-    transport::{
-        qmux::{
-            frame::{ConnectionClose, Frame},
-            qmux_receive_stream::ReceiveShared,
-            qmux_send_stream::SendQuota,
-            stream_id::{Role, StreamKind},
-            tasks::{
-                qmux_receive_task::test_support::ReceiverHarness,
-                qmux_send_task::test_support::SenderHarness,
-            },
-            transport_parameters::TransportParameters,
+use crate::modules::transport::{
+    qmux::{
+        frame::{ConnectionClose, Frame},
+        qmux_receive_stream::ReceiveShared,
+        qmux_send_stream::SendQuota,
+        stream_id::{Role, StreamKind},
+        tasks::{
+            qmux_receive_task::test_support::ReceiverHarness,
+            qmux_send_task::test_support::SenderHarness,
         },
-        transport_connection::{BoxedReceiveStream, TransportClose},
+        transport_parameters::TransportParameters,
     },
+    transport_connection::{BoxedReceiveStream, TransportClose},
 };
 
 const LOCAL_MAX_UNI: u64 = 2;
@@ -40,22 +38,9 @@ fn kind_of(name: &str) -> StreamKind {
     }
 }
 
-fn set_of_ints(value: &Value) -> BTreeSet<i64> {
-    set(value).iter().map(int).collect()
-}
-
-fn list_of_ints(value: &Value) -> Vec<i64> {
-    value.as_array().unwrap().iter().map(int).collect()
-}
-
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelState {
-    action: String,
-    max_bidi: Option<u64>,
-    max_uni: Option<u64>,
-    kind: Option<String>,
-    maximum: Option<u64>,
-    index: Option<u64>,
-    code: Option<u64>,
     closed_source: String,
     close_code: i64,
     close_detail: String,
@@ -83,46 +68,6 @@ struct ModelState {
     ended_data_seen: bool,
 }
 
-impl ModelState {
-    fn parse(state: &Value) -> Self {
-        let s = var(state, "s");
-        Self {
-            action: action(state).to_owned(),
-            max_bidi: nondet(state, "maxBidi").map(uint),
-            max_uni: nondet(state, "maxUni").map(uint),
-            kind: nondet(state, "kind").map(|value| value.as_str().unwrap().to_owned()),
-            maximum: nondet(state, "maximum").map(uint),
-            index: nondet(state, "index").map(uint),
-            code: nondet(state, "code").map(uint),
-            closed_source: s["closedSource"].as_str().unwrap().to_owned(),
-            close_code: int(&s["closeCode"]),
-            close_detail: s["closeDetail"].as_str().unwrap().to_owned(),
-            peer_params: boolean(&s["peerParams"]),
-            next_bidi: int(&s["nextBidi"]),
-            next_uni: int(&s["nextUni"]),
-            peer_max_bidi: int(&s["peerMaxBidi"]),
-            peer_max_uni: int(&s["peerMaxUni"]),
-            peer_opened: int(&s["peerOpened"]),
-            live: set_of_ints(&s["live"]),
-            ended: set_of_ints(&s["ended"]),
-            dropped: set_of_ints(&s["dropped"]),
-            released: set_of_ints(&s["released"]),
-            granted: int(&s["granted"]),
-            send_quota_exists: boolean(&s["sendQuotaExists"]),
-            send_quota_checked: boolean(&s["sendQuotaChecked"]),
-            send_quota_lost: boolean(&s["sendQuotaLost"]),
-            recv_stream_exists: boolean(&s["recvStreamExists"]),
-            recv_stream_checked: boolean(&s["recvStreamChecked"]),
-            recv_stream_lost: boolean(&s["recvStreamLost"]),
-            alloc_ids: list_of_ints(&s["allocIds"]),
-            last_alloc_result: s["lastAllocResult"].as_str().unwrap().to_owned(),
-            last_alloc_id: int(&s["lastAllocId"]),
-            max_streams_sent: list_of_ints(&s["maxStreamsSent"]),
-            ended_data_seen: boolean(&s["endedDataSeen"]),
-        }
-    }
-}
-
 struct Driver {
     session: Arc<SessionState>,
     receiver: ReceiverHarness,
@@ -138,8 +83,10 @@ struct Driver {
     ended_data_seen: bool,
 }
 
-impl Driver {
-    fn new() -> Self {
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         let (commands_sender, commands) = mpsc::unbounded_channel();
         let local = TransportParameters {
             initial_max_streams_uni: LOCAL_MAX_UNI,
@@ -164,22 +111,11 @@ impl Driver {
         }
     }
 
-    fn drain_handles(&mut self) {
-        while let Some(handle) = self.receiver.take_unidirectional() {
-            assert!(
-                self.handled < self.handles.len(),
-                "unexpected peer stream handle"
-            );
-            self.handles[self.handled] = Some(handle);
-            self.handled += 1;
-        }
-    }
-
-    fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
+    async fn step(&mut self, _before: &ModelState, step: &Step<ModelState>) {
+        match step.action.as_str() {
             "receiveParameters" => {
-                let max_bidi = after.max_bidi.expect("receiveParameters picks maxBidi");
-                let max_uni = after.max_uni.expect("receiveParameters picks maxUni");
+                let max_bidi = step.pick("maxBidi");
+                let max_uni = step.pick("maxUni");
                 self.receiver
                     .deliver_frame(Frame::TransportParameters(TransportParameters {
                         initial_max_streams_bidi: max_bidi,
@@ -188,16 +124,16 @@ impl Driver {
                     }));
             }
             "receiveMaxStreams" => {
-                let kind = after.kind.as_deref().expect("receiveMaxStreams picks kind");
-                let maximum = after.maximum.expect("receiveMaxStreams picks maximum");
+                let kind: String = step.pick("kind");
+                let maximum = step.pick("maximum");
                 self.receiver.deliver_frame(Frame::MaxStreams {
                     bidirectional: kind == "bidi",
                     maximum,
                 });
             }
             "tryAllocate" => {
-                let kind = after.kind.as_deref().expect("tryAllocate picks kind");
-                let (result, id) = match self.session.try_allocate_stream_id(kind_of(kind)) {
+                let kind: String = step.pick("kind");
+                let (result, id) = match self.session.try_allocate_stream_id(kind_of(&kind)) {
                     None => ("no_credit".to_owned(), -1),
                     Some(Ok(id)) => {
                         let id = i64::try_from(id).unwrap();
@@ -210,7 +146,7 @@ impl Driver {
                 self.last_alloc_id = id;
             }
             "peerStream" => {
-                let index = after.index.expect("peerStream picks index");
+                let index: u64 = step.pick("index");
                 let stream_id = peer_stream_id(index);
                 let live_before = self
                     .session
@@ -231,7 +167,7 @@ impl Driver {
                 self.drain_handles();
             }
             "peerFinish" => {
-                let index = after.index.expect("peerFinish picks index");
+                let index = step.pick("index");
                 self.receiver.deliver_frame(Frame::Stream {
                     stream_id: peer_stream_id(index),
                     offset: 0,
@@ -240,7 +176,7 @@ impl Driver {
                 });
             }
             "peerDrop" => {
-                let index = usize::try_from(after.index.expect("peerDrop picks index")).unwrap();
+                let index: usize = step.pick("index");
                 drop(
                     self.handles[index]
                         .take()
@@ -272,7 +208,7 @@ impl Driver {
                 );
             }
             "peerClose" => {
-                let code = after.code.expect("peerClose picks code");
+                let code = step.pick("code");
                 self.receiver
                     .deliver_frame(Frame::ConnectionClose(ConnectionClose::Application {
                         error_code: code,
@@ -305,7 +241,7 @@ impl Driver {
         }
     }
 
-    fn check(&self, model: &ModelState) {
+    async fn check(&mut self, model: &ModelState) {
         let closed = {
             let closed = self.session.closed();
             closed.borrow().clone()
@@ -469,30 +405,22 @@ impl Driver {
     }
 }
 
-fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(ModelState::parse).collect();
-    let mut driver = Driver::new();
-    driver.check(&states[0]);
-    for (index, pair) in states.windows(2).enumerate() {
-        eprintln!(
-            "{} step {}: {}",
-            trace.path.display(),
-            index + 1,
-            pair[1].action
-        );
-        driver.step(&pair[1]);
-        driver.check(&pair[1]);
+impl Driver {
+    fn drain_handles(&mut self) {
+        while let Some(handle) = self.receiver.take_unidirectional() {
+            assert!(
+                self.handled < self.handles.len(),
+                "unexpected peer stream handle"
+            );
+            self.handles[self.handled] = Some(handle);
+            self.handled += 1;
+        }
     }
 }
 
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
     // Act / Assert
-    for trace in &traces {
-        replay(trace);
-    }
+    replay_all::<Driver>();
 }

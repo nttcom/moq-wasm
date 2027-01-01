@@ -1,7 +1,8 @@
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use futures::FutureExt;
-use serde_json::Value;
+use quint_replay::{Step, negative_as_none, replay_all};
+use serde::Deserialize;
 use tokio::task::{self, JoinHandle};
 use tracing::Span;
 
@@ -20,10 +21,7 @@ use crate::{
             version::Version,
         },
         test_support::{
-            in_memory_connection, location,
-            pending_fetch_steps::PendingFetchStep,
-            quint_replay::{Trace, action, boolean, int, map, nondet, traces, var},
-            settle, within,
+            in_memory_connection, location, pending_fetch_steps::PendingFetchStep, settle, within,
         },
     },
 };
@@ -33,20 +31,27 @@ const WIRE_ID: WireRequestId = WireRequestId::new(0);
 
 /// The model's slot `c` with its owner `receivers[logical(c)]`; `None` is
 /// the model's `empty`, any other value a slot.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
 struct SlotState {
     phase: String,
     closed: bool,
+    #[serde(deserialize_with = "negative_as_none")]
     sender: Option<u64>,
+    /// From the model's `receivers`, not its `slots`.
+    #[serde(skip_deserializing)]
     owner: Option<u64>,
+    #[serde(deserialize_with = "negative_as_none")]
     flight: Option<u64>,
+    #[serde(deserialize_with = "negative_as_none")]
     queued: Option<u64>,
     waiting: bool,
     accepted: u64,
+    #[serde(deserialize_with = "negative_as_none")]
     delivered: Option<u64>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Deserialize)]
+#[serde(from = "Record")]
 struct State {
     slots: Vec<SlotState>,
     forgotten: bool,
@@ -62,33 +67,28 @@ impl State {
     }
 }
 
-fn slot_of(value: &Value) -> Option<u64> {
-    u64::try_from(int(value)).ok()
+#[derive(Deserialize)]
+struct Record {
+    slots: BTreeMap<u64, SlotState>,
+    /// The slot that owns each logical Request ID's receiver, -1 for none.
+    receivers: BTreeMap<u64, i64>,
+    forgotten: bool,
 }
 
-fn model_state(state: &Value) -> State {
-    let owners: Vec<(i64, Option<u64>)> = map(var(state, "receivers"))
-        .map(|(logical, owner)| (int(logical), slot_of(owner)))
-        .collect();
-    let slots = map(var(state, "slots"))
-        .map(|(c, slot)| {
-            let logical = 1 - int(c);
-            SlotState {
-                phase: slot["phase"].as_str().unwrap().to_string(),
-                closed: boolean(&slot["closed"]),
-                sender: slot_of(&slot["sender"]),
-                owner: owners.iter().find(|(id, _)| *id == logical).unwrap().1,
-                flight: slot_of(&slot["flight"]),
-                queued: slot_of(&slot["queued"]),
-                waiting: boolean(&slot["waiting"]),
-                accepted: u64::try_from(int(&slot["accepted"])).unwrap(),
-                delivered: slot_of(&slot["delivered"]),
-            }
-        })
-        .collect();
-    State {
-        slots,
-        forgotten: boolean(var(state, "forgotten")),
+impl From<Record> for State {
+    fn from(record: Record) -> Self {
+        let slots = record
+            .slots
+            .into_iter()
+            .map(|(c, slot)| SlotState {
+                owner: u64::try_from(record.receivers[&(1 - c)]).ok(),
+                ..slot
+            })
+            .collect();
+        Self {
+            slots,
+            forgotten: record.forgotten,
+        }
     }
 }
 
@@ -176,11 +176,13 @@ fn spawn_fetch(session: &Session) -> JoinHandle<Result<FetchHandle, RequestFailu
     })
 }
 
-impl Driver {
+impl quint_replay::Driver for Driver {
+    type State = State;
+
     /// A client session whose first connection reserved Request ID 0 for a
     /// FETCH before the session moved to a second connection, which reserved
     /// Request ID 0 for another.
-    async fn new() -> Self {
+    async fn new(_index: usize, _steps: &[Step<State>]) -> Self {
         let (first_events_sender, first_events) = session_events::channel();
         let (connection, control_receiver, first_server) = in_memory_connection(
             Version::Draft14,
@@ -241,61 +243,10 @@ impl Driver {
         }
     }
 
-    fn context(&self) -> &Arc<SessionContext> {
-        self.session.context()
-    }
-
-    fn held_at(&self, task: task::Id) -> Option<PendingFetchStep> {
-        self.context()
-            .pending_fetch_steps
-            .held()
-            .into_iter()
-            .find(|(held, _)| *held == Some(task))
-            .map(|(_, step)| step)
-    }
-
-    fn requester(&self, c: usize) -> &JoinHandle<Result<FetchHandle, RequestFailure>> {
-        let Requester::Running(requester) = &self.slots[c].requester else {
-            panic!("the requester of slot {c} has returned");
-        };
-        requester
-    }
-
-    fn release_requester(&self, c: usize, step: PendingFetchStep) {
-        let task = self.requester(c).id();
-        assert_eq!(self.held_at(task), Some(step), "slot {c}");
-        self.context().pending_fetch_steps.release(task);
-    }
-
-    fn taker(&self, c: usize) -> &JoinHandle<anyhow::Result<FetchDataReceiver>> {
-        let Taker::Waiting(taker) = &self.slots[c].taker else {
-            panic!("slot {c} has no waiting taker");
-        };
-        taker
-    }
-
-    fn handle(&self, c: usize) -> FetchHandle {
-        let Requester::Kept(handle) = &self.slots[c].requester else {
-            panic!("slot {c} has no FETCH handle");
-        };
-        handle.clone()
-    }
-
-    fn is_closed(&self, c: usize) -> bool {
-        let transport = &self.slots[c].connection.transport;
-        transport.closed().now_or_never().is_some()
-    }
-
-    fn is_live(&self, c: usize) -> bool {
-        let connection = &self.slots[c].connection;
-        self.context()
-            .live_connections()
-            .iter()
-            .any(|live| Arc::ptr_eq(live, connection))
-    }
-
-    async fn step(&mut self, action: &str, c: usize, before: &State, after: &State) {
-        match action {
+    async fn step(&mut self, before: &State, step: &Step<State>) {
+        let after = &step.state;
+        let c: usize = step.pick("c");
+        match step.action.as_str() {
             "registerSender" => self.release_requester(c, PendingFetchStep::Register),
             "registerReceiver" | "finishRemoval" => {}
             "write" => self.release_requester(c, PendingFetchStep::Write),
@@ -365,6 +316,67 @@ impl Driver {
         }
         settle().await;
         self.collect().await;
+    }
+
+    async fn check(&mut self, model: &State) {
+        if !model.midway() {
+            assert_eq!(self.observe(), *model);
+        }
+    }
+}
+
+impl Driver {
+    fn context(&self) -> &Arc<SessionContext> {
+        self.session.context()
+    }
+
+    fn held_at(&self, task: task::Id) -> Option<PendingFetchStep> {
+        self.context()
+            .pending_fetch_steps
+            .held()
+            .into_iter()
+            .find(|(held, _)| *held == Some(task))
+            .map(|(_, step)| step)
+    }
+
+    fn requester(&self, c: usize) -> &JoinHandle<Result<FetchHandle, RequestFailure>> {
+        let Requester::Running(requester) = &self.slots[c].requester else {
+            panic!("the requester of slot {c} has returned");
+        };
+        requester
+    }
+
+    fn release_requester(&self, c: usize, step: PendingFetchStep) {
+        let task = self.requester(c).id();
+        assert_eq!(self.held_at(task), Some(step), "slot {c}");
+        self.context().pending_fetch_steps.release(task);
+    }
+
+    fn taker(&self, c: usize) -> &JoinHandle<anyhow::Result<FetchDataReceiver>> {
+        let Taker::Waiting(taker) = &self.slots[c].taker else {
+            panic!("slot {c} has no waiting taker");
+        };
+        taker
+    }
+
+    fn handle(&self, c: usize) -> FetchHandle {
+        let Requester::Kept(handle) = &self.slots[c].requester else {
+            panic!("slot {c} has no FETCH handle");
+        };
+        handle.clone()
+    }
+
+    fn is_closed(&self, c: usize) -> bool {
+        let transport = &self.slots[c].connection.transport;
+        transport.closed().now_or_never().is_some()
+    }
+
+    fn is_live(&self, c: usize) -> bool {
+        let connection = &self.slots[c].connection;
+        self.context()
+            .live_connections()
+            .iter()
+            .any(|live| Arc::ptr_eq(live, connection))
     }
 
     /// Takes the results of the tasks that ended and what the peers received.
@@ -461,47 +473,11 @@ impl Driver {
             forgotten: !self.is_live(0),
         }
     }
-
-    /// Ends the tasks the test started, which may wait at a step.
-    async fn finish(self) {
-        for slot in &self.slots {
-            if let Requester::Running(requester) = &slot.requester {
-                requester.abort();
-            }
-            if let Taker::Waiting(taker) = &slot.taker {
-                taker.abort();
-            }
-        }
-        settle().await;
-    }
 }
 
-async fn replay(trace: &Trace) {
-    let mut driver = Driver::new().await;
-    assert_eq!(driver.observe(), model_state(&trace.states[0]), "init");
-    let mut before = model_state(&trace.states[0]);
-    for (step, state) in trace.states.iter().enumerate().skip(1) {
-        let action = action(state);
-        let c = usize::try_from(int(nondet(state, "c").expect("every step picks a slot"))).unwrap();
-        eprintln!("{} step {step}: {action}({c})", trace.path.display());
-        let after = model_state(state);
-        driver.step(action, c, &before, &after).await;
-        if !after.midway() {
-            assert_eq!(driver.observe(), after, "after {action}({c})");
-        }
-        before = after;
-    }
-    driver.finish().await;
-}
-
-#[tokio::test(start_paused = true)]
+#[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
-async fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
+fn the_code_follows_every_trace_of_the_model() {
     // Act / Assert
-    for trace in &traces {
-        replay(trace).await;
-    }
+    replay_all::<Driver>();
 }

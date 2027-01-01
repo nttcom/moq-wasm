@@ -4,37 +4,30 @@ use std::{
 };
 
 use bytes::Bytes;
-use serde_json::Value;
+use quint_replay::{Step, replay_all};
+use serde::Deserialize;
 use tokio::{io::ReadBuf, sync::mpsc};
 
 use super::*;
-use crate::modules::{
-    test_support::quint_replay::{Trace, action, boolean, int, nondet, traces, uint, var},
-    transport::{
-        qmux::{
-            frame::Frame,
-            session_state::{Command, SessionState},
-            stream_id::{Role, StreamKind},
-            tasks::qmux_receive_task::test_support::ReceiverHarness,
-            transport_parameters::TransportParameters,
-        },
-        read_error::ReadError,
-        transport_connection::{BoxedReceiveStream, TransportClose},
+use crate::modules::transport::{
+    qmux::{
+        frame::Frame,
+        session_state::{Command, SessionState},
+        stream_id::{Role, StreamKind},
+        tasks::qmux_receive_task::test_support::ReceiverHarness,
+        transport_parameters::TransportParameters,
     },
+    read_error::ReadError,
+    transport_connection::{BoxedReceiveStream, TransportClose},
 };
 
 const STREAM_WINDOW: u64 = 2;
 const CONN_WINDOW: u64 = 1;
 const STREAM_ID: u64 = 3;
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ModelState {
-    action: String,
-    offset: Option<u64>,
-    length: Option<u64>,
-    fin: Option<bool>,
-    reset_final_size: Option<u64>,
-    error_code: Option<u64>,
-    k: Option<u64>,
     session_closed: bool,
     failed: bool,
     in_map: bool,
@@ -55,43 +48,6 @@ struct ModelState {
     conn_received: i64,
     conn_consumed: i64,
     conn_advertised: i64,
-    prev_conn_advertised: i64,
-}
-
-impl ModelState {
-    fn parse(state: &Value) -> Self {
-        let s = var(state, "s");
-        Self {
-            action: action(state).to_owned(),
-            offset: nondet(state, "offset").map(uint),
-            length: nondet(state, "len").map(uint),
-            fin: nondet(state, "fin").map(boolean),
-            reset_final_size: nondet(state, "finalSize").map(uint),
-            error_code: nondet(state, "errorCode").map(uint),
-            k: nondet(state, "k").map(uint),
-            session_closed: boolean(&s["sessionClosed"]),
-            failed: boolean(&s["failed"]),
-            in_map: boolean(&s["inMap"]),
-            received: int(&s["received"]),
-            consumed: int(&s["consumed"]),
-            advertised: int(&s["advertised"]),
-            final_size: int(&s["finalSize"]),
-            reset_code: int(&s["resetCode"]),
-            chunks: int(&s["chunks"]),
-            dropped: boolean(&s["dropped"]),
-            connection_lost: boolean(&s["connectionLost"]),
-            stop_sent: boolean(&s["stopSent"]),
-            stop_code: int(&s["stopCode"]),
-            last_read: s["lastRead"].as_str().unwrap().to_owned(),
-            last_read_code: int(&s["lastReadCode"]),
-            last_read_bytes: int(&s["lastReadBytes"]),
-            peer_released: int(&s["peerReleased"]),
-            conn_received: int(&s["connReceived"]),
-            conn_consumed: int(&s["connConsumed"]),
-            conn_advertised: int(&s["connAdvertised"]),
-            prev_conn_advertised: int(&s["prevConnAdvertised"]),
-        }
-    }
 }
 
 struct Driver {
@@ -107,7 +63,25 @@ struct Driver {
 }
 
 impl Driver {
-    fn new() -> Self {
+    fn drain_commands(&mut self) {
+        while let Ok(command) = self.commands.try_recv() {
+            if let Command::Frame(Frame::StopSending {
+                stream_id,
+                error_code,
+            }) = command
+            {
+                assert_eq!(stream_id, STREAM_ID, "STOP_SENDING stream");
+                assert!(self.emitted_stop_code.is_none(), "STOP_SENDING sent twice");
+                self.emitted_stop_code = Some(error_code);
+            }
+        }
+    }
+}
+
+impl quint_replay::Driver for Driver {
+    type State = ModelState;
+
+    async fn new(_index: usize, _steps: &[Step<ModelState>]) -> Self {
         let local = TransportParameters {
             initial_max_data: CONN_WINDOW,
             initial_max_stream_data_uni: STREAM_WINDOW,
@@ -151,52 +125,32 @@ impl Driver {
         driver
     }
 
-    fn drain_commands(&mut self) {
-        while let Ok(command) = self.commands.try_recv() {
-            if let Command::Frame(Frame::StopSending {
-                stream_id,
-                error_code,
-            }) = command
-            {
-                assert_eq!(stream_id, STREAM_ID, "STOP_SENDING stream");
-                assert!(self.emitted_stop_code.is_none(), "STOP_SENDING sent twice");
-                self.emitted_stop_code = Some(error_code);
-            }
-        }
-    }
-
-    fn step(&mut self, after: &ModelState) {
-        match after.action.as_str() {
+    async fn step(&mut self, _: &ModelState, step: &Step<ModelState>) {
+        match step.action.as_str() {
             "push" => {
-                let offset = after.offset.expect("push picks an offset");
-                let length = after.length.expect("push picks a length");
-                let fin = after.fin.expect("push picks fin");
-                let data = Bytes::from(vec![0; usize::try_from(length).unwrap()]);
+                let data = Bytes::from(vec![0; step.pick("len")]);
                 self.receiver.deliver_frame(Frame::Stream {
                     stream_id: STREAM_ID,
-                    offset,
+                    offset: step.pick("offset"),
                     data,
-                    fin,
+                    fin: step.pick("fin"),
                 });
             }
             "reset" => {
-                let final_size = after.reset_final_size.expect("reset picks a final size");
-                let error_code = after.error_code.expect("reset picks an error code");
                 self.receiver.deliver_frame(Frame::ResetStream {
                     stream_id: STREAM_ID,
-                    error_code,
-                    final_size,
+                    error_code: step.pick("errorCode"),
+                    final_size: step.pick("finalSize"),
                 });
             }
             "read" => {
-                let k = usize::try_from(after.k.expect("read picks k")).unwrap();
                 let stream = self
                     .stream
                     .as_mut()
                     .expect("read while the handle is alive");
                 let waker = Waker::noop().clone();
                 let mut cx = Context::from_waker(&waker);
-                let mut remaining = k;
+                let mut remaining: usize = step.pick("k");
                 let mut bytes_read = 0;
                 let mut reset_code = None;
                 let mut no_data = "pending";
@@ -243,11 +197,10 @@ impl Driver {
                 }
             }
             "stop" => {
-                let error_code = after.error_code.expect("stop picks an error code");
                 self.stream
                     .as_mut()
                     .expect("stop while the handle is alive")
-                    .stop(error_code);
+                    .stop(step.pick("errorCode"));
             }
             "dropHandle" => {
                 drop(self.stream.take().expect("dropHandle drops the handle"));
@@ -264,7 +217,7 @@ impl Driver {
         self.drain_commands();
     }
 
-    fn check(&self, model: &ModelState) {
+    async fn check(&mut self, model: &ModelState) {
         let state = self.shared.state.lock().expect("receive stream lock");
         let unread = i64::try_from(state.unread.len()).unwrap();
         let received = i64::try_from(state.received).unwrap();
@@ -343,34 +296,12 @@ impl Driver {
         assert_eq!(model.last_read, self.last_read, "lastRead");
         assert_eq!(model.last_read_code, self.last_read_code, "lastReadCode");
         assert_eq!(model.last_read_bytes, self.last_read_bytes, "lastReadBytes");
-        let _ = model.prev_conn_advertised;
-    }
-}
-
-fn replay(trace: &Trace) {
-    let states: Vec<ModelState> = trace.states.iter().map(ModelState::parse).collect();
-    let mut driver = Driver::new();
-    driver.check(&states[0]);
-    for (index, pair) in states.windows(2).enumerate() {
-        eprintln!(
-            "{} step {}: {}",
-            trace.path.display(),
-            index + 1,
-            pair[1].action
-        );
-        driver.step(&pair[1]);
-        driver.check(&pair[1]);
     }
 }
 
 #[test]
 #[ignore = "replays the traces docs/architecture/moqt/models/mbt.sh generates"]
 fn the_code_follows_every_trace_of_the_model() {
-    // Arrange
-    let traces = traces();
-
     // Act / Assert
-    for trace in &traces {
-        replay(trace);
-    }
+    replay_all::<Driver>();
 }
