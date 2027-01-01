@@ -12,6 +12,8 @@ pub(crate) struct PartialObject {
     pub(crate) received_at: Instant,
     /// See `CachedObject::starts_subgroup`.
     pub(crate) starts_subgroup: bool,
+    /// As `CachedObject::follows`, of the stream it arrives on.
+    pub(crate) follows: Option<u64>,
     progress_sender: watch::Sender<Progress>,
 }
 
@@ -32,12 +34,14 @@ impl PartialObject {
         object: moqt::object::Object,
         payload_len: usize,
         starts_subgroup: bool,
+        follows: Option<u64>,
     ) -> Self {
         Self {
             object,
             payload_len,
             received_at: Instant::now(),
             starts_subgroup,
+            follows,
             progress_sender: watch::Sender::new(Progress::default()),
         }
     }
@@ -85,7 +89,7 @@ mod tests {
     fn partial() -> PartialObject {
         let mut object = stream_object(0, 0).object.clone();
         object.payload = bytes::Bytes::new();
-        PartialObject::new(object, 8, false)
+        PartialObject::new(object, 8, false, None)
     }
 
     #[test]

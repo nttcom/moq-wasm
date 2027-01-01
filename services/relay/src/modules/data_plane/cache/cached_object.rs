@@ -68,6 +68,10 @@ pub(crate) struct CachedObject {
     /// A publisher's stream said the object is the first one published in its
     /// subgroup (draft-18 §2.2).
     pub(crate) starts_subgroup: bool,
+    /// The lowest Object ID that some upstream stream sent just before this
+    /// object: that stream has no object of the subgroup between the two
+    /// (draft-14 §10.4.3). `None` when none did.
+    pub(crate) follows: Option<u64>,
 }
 
 impl CachedObject {
@@ -84,6 +88,7 @@ impl CachedObject {
             arrival: 0,
             arrived_live: false,
             starts_subgroup: false,
+            follows: None,
         }
     }
 

@@ -891,8 +891,14 @@ async fn a_subgroup_finished_by_a_stream_joining_it_midway_ends_with_fin_for_rea
         first_stream.wait_reader_end().await;
 
         // Assert: only a reader that missed no object ends with FIN
-        let (rest, end) = receive_objects_until_end(&mut egress).await;
+        let (rest, mut end) = receive_objects_until_end(&mut egress).await;
         received.extend(downstream_object_ids(&rest));
+        // An object past an ID nothing accounts for goes on a new stream.
+        while received.len() < expected.len() && matches!(end, Sent::Reset(_)) {
+            let (rest, next_end) = receive_objects_until_end(&mut egress).await;
+            received.extend(downstream_object_ids(&rest));
+            end = next_end;
+        }
         assert_eq!(received, expected, "{largest:?} {first:?} {joining:?}");
         assert_eq!(
             matches!(end, Sent::Closed),
