@@ -12,65 +12,42 @@ import subprocess
 import sys
 from pathlib import Path
 
-from shell_words import PREFIX_WORDS, command_words, commands_and_operators
+from shell_words import command_words, commands_and_operators
+
+BRANCH_WORDS = {"if", "while", "until", "for", "case"}
 
 
 def resolve(directory, path):
     return os.path.normpath(os.path.join(directory, os.path.expanduser(path)))
 
 
-def union(*directory_lists):
-    return list(dict.fromkeys(directory for directories in directory_lists for directory in directories))
-
-
 def push_directories(command, cwd):
     """The directories a `git push` of the command may run in.
 
-    A heuristic: for a relative `b`, it misses the `b` of `cd a || cd b`.
+    Once a branch, loop, subshell, `||`, or finished `&& cd` is seen, the shell may be in any directory it visited.
     """
     directories = []
-    current = [cwd]  # Where the shell may be here.
-    # Open compound commands: (state to return to, ends of earlier branches). A subshell has no branches.
-    frames = []
-    list_entry, list_conditional, previous = current, False, ";"
+    visited = [cwd]  # The last one is where the shell is while `branching` is false.
+    branching, conditional_cd, previous = False, False, ";"
     for words, operator in commands_and_operators(command):
-        for word in words:
-            if word in ("if", "while", "until", "for", "case"):
-                frames.append((current, []))
-            elif word in ("elif", "else") and frames and frames[-1][1] is not None:
-                entry, ends = frames[-1]
-                ends.append(current)
-                current = entry
-            elif word in ("fi", "done", "esac") and frames and frames[-1][1] is not None:
-                entry, ends = frames.pop()
-                current = union(entry, *ends, current)
-            if word not in PREFIX_WORDS:
-                break
         simple = command_words(words)
+        head = words[: len(words) - len(simple) + 1]  # The leading reserved words and the command name.
+        branching = branching or not BRANCH_WORDS.isdisjoint(head)
+        candidates = visited if branching else visited[-1:]
         if simple[:1] == ["cd"] and len(simple) > 1:
-            moved = [resolve(directory, simple[1]) for directory in current]
-            current = union(current, moved) if previous == "||" else moved
-            list_conditional = list_conditional or previous == "&&"
+            moved = dict.fromkeys(resolve(directory, simple[1]) for directory in candidates)
+            if branching:  # Else every relative `cd` would double the list; `main` skips a missing directory anyway.
+                moved = dict.fromkeys(filter(os.path.isdir, moved))
+            visited = [directory for directory in visited if directory not in moved] + list(moved)
+            conditional_cd = conditional_cd or previous == "&&"
         elif simple:
-            for checkout in pushed_checkouts(simple, current):
-                if checkout not in directories:
-                    directories.append(checkout)
-        if operator == "(":
-            frames.append(((current, list_entry, list_conditional), None))
-        elif operator == ")" and frames and frames[-1][1] is None:  # Not the `)` of a `case` pattern.
-            (current, list_entry, list_conditional), _ = frames.pop()
-        elif operator == ";;" and frames and frames[-1][1] is not None:
-            entry, ends = frames[-1]
-            ends.append(current)
-            current = entry
+            directories += pushed_checkouts(simple, candidates)
         # A list goes on to the next line after `&&`, `||`, or `|`.
         if words or operator != "\n" or previous not in ("&&", "||", "|"):
-            if operator in (";", ";;", "&", "\n"):
-                if list_conditional:  # A `cd` after `&&` did not run when an earlier command of the list failed.
-                    current = union(list_entry, current)
-                list_entry, list_conditional = current, False
             previous = operator
-    return directories
+            list_ended = operator in (";", ";;", "&", "\n")
+            branching = branching or operator in ("(", "||") or (conditional_cd and list_ended)
+    return list(dict.fromkeys(directories))
 
 
 def pushed_checkouts(words, directories):
@@ -109,6 +86,12 @@ def run(directory, *arguments):
         return subprocess.CompletedProcess(arguments, 1, "", str(error))
 
 
+def workspace_root(directory):
+    """The root of the directory's workspace, or the directory when cargo cannot tell."""
+    located = run(directory, "cargo", "locate-project", "--workspace", "--message-format", "plain")
+    return os.path.dirname(located.stdout.strip()) if located.returncode == 0 else directory
+
+
 def check(directory):
     reasons = []
     metadata = run(directory, "cargo", "metadata", "--locked", "--format-version", "1")
@@ -128,12 +111,11 @@ def main():
         return
     cwd = call.get("cwd") or os.getcwd()
     reasons = []
-    for directory in push_directories(command, cwd):
-        if not os.path.isdir(directory) or not has_cargo(directory):
-            continue
-        reason = check(directory)
+    checkouts = [path for path in push_directories(command, cwd) if os.path.isdir(path) and has_cargo(path)]
+    for root in dict.fromkeys(map(workspace_root, checkouts)):
+        reason = check(root)
         if reason:
-            reasons.append(f"{directory}: {reason}")
+            reasons.append(f"{root}: {reason}")
     if not reasons:
         return
     reason = "Push blocked: " + "; ".join(reasons)
