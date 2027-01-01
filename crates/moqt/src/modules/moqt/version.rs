@@ -1422,10 +1422,15 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_is_parsed_from_its_name() {
+    fn a_draft_is_parsed_from_its_name_and_printed_as_it() {
         // Act / Assert
-        assert_eq!("draft-14".parse::<Version>().unwrap(), Version::Draft14);
-        assert_eq!("draft-18".parse::<Version>().unwrap(), Version::Draft18);
+        for (name, version) in [
+            ("draft-14", Version::Draft14),
+            ("draft-18", Version::Draft18),
+        ] {
+            assert_eq!(name.parse::<Version>().unwrap(), version);
+            assert_eq!(version.to_string(), name);
+        }
         assert!("draft-99".parse::<Version>().is_err());
     }
 

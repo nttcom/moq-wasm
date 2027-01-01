@@ -156,7 +156,7 @@ impl Session {
     /// `"draft-14"` or `"draft-18"`, the draft the session negotiated.
     #[wasm_bindgen(getter)]
     pub fn version(&self) -> String {
-        e2ee::version_name(self.session.version()).to_string()
+        self.session.version().to_string()
     }
 
     /// The byte counts span every connection; RTT is the current connection's.
