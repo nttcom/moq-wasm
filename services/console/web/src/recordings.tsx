@@ -626,6 +626,9 @@ function RecordingDetail({
                 onSeek={isMoq || hasComposite ? onSeek : undefined}
               />
             )}
+            {transcript && transcript.segments.length === 0 && (
+              <p className="mt-2 text-xs text-muted">文字起こしはありません。</p>
+            )}
             {transcriptDone && !transcript && !failure && <p className="mt-2 text-xs text-muted">読み込み中…</p>}
           </section>
         )}
