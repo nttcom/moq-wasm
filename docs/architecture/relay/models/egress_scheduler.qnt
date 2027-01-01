@@ -47,6 +47,7 @@
 // the source of the wake (`SchedulerSteps`); a scan sends every task before
 // the scheduler stops again, and `send` takes the task of its run from the
 // channel.
+// expect: ok
 // mbt: modules::data_plane::egress::scheduler::model_based_tests::the_code_follows_every_trace_of_the_model --max-steps 30
 module relay_egress_scheduler {
   pure val groups = Set(0, 1)

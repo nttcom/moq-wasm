@@ -248,6 +248,7 @@ module namespace {
   }
 }
 
+// expect: ok
 // mbt: modules::cascading::namespace_routes::model_based_tests::the_code_follows_every_trace_of_the_model --max-steps 40
 module relay_namespace {
   import namespace(CLIENTS = Set("a", "b", "c")).*
