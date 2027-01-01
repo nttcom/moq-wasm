@@ -125,19 +125,14 @@ async def test_a_read_that_ends_before_the_session_learns_it_was_lost_raises_con
     assert not ended_early
 
 
-async def test_a_track_s_publisher_priority_reaches_the_native_session():
-    # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-
+async def test_a_track_s_publisher_priority_reaches_the_native_session(session, native):
     # Act
     await within(session.publish_track(NAMESPACE, "control", priority=0))
     await within(session.publish_track(NAMESPACE, "video"))
 
     # Assert
-    options = relay.sessions[0].publish_options
+    options = native.publish_options
     assert (options["control"]["priority"], options["video"]["priority"]) == (0, 128)
-    await session.close()
 
 
 async def test_a_refreshed_token_is_handed_to_the_relay(virtual_clock):
@@ -708,10 +703,8 @@ async def test_every_close_waits_until_the_native_session_closed_even_after_one_
     assert native._closed.done()
 
 
-async def test_a_second_read_of_a_watch_while_one_waits_is_refused_and_the_first_gets_the_event():
+async def test_a_second_read_of_a_watch_while_one_waits_is_refused_and_the_first_gets_the_event(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     watch = await session.watch_namespaces(NAMESPACE[:-1])
     first = asyncio.ensure_future(anext(watch))
     await asyncio.sleep(0)
@@ -719,11 +712,10 @@ async def test_a_second_read_of_a_watch_while_one_waits_is_refused_and_the_first
     # Act
     with pytest.raises(RuntimeError, match="already"):
         await within(anext(watch))
-    relay.sessions[0].publish(NAMESPACE)
+    native.publish(NAMESPACE)
 
     # Assert
     assert (await within(first)).namespace == NAMESPACE
-    await session.close()
 
 
 async def test_a_watch_acquired_as_the_session_ended_ends_at_once():
@@ -752,12 +744,12 @@ async def test_a_watch_acquired_as_the_session_ended_ends_at_once():
     assert await within(anext(watch, None)) is None
 
 
-async def test_a_second_read_of_a_subscription_while_one_waits_is_refused_and_the_first_gets_the_object():
+async def test_a_second_read_of_a_subscription_while_one_waits_is_refused_and_the_first_gets_the_object(
+    session, native,
+):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     gate = asyncio.Event()
-    relay.sessions[0].tracks["chat"] = [[gate, b"hello"]]
+    native.tracks["chat"] = [[gate, b"hello"]]
     subscription = await session.subscribe(NAMESPACE, "chat")
     first = asyncio.ensure_future(anext(subscription))
     await asyncio.sleep(0)
@@ -769,14 +761,11 @@ async def test_a_second_read_of_a_subscription_while_one_waits_is_refused_and_th
 
     # Assert
     assert (await within(first)).payload == b"hello"
-    await session.close()
 
 
-async def test_a_subscription_dropped_after_a_timed_out_read_cancels_the_read_it_left():
+async def test_a_subscription_dropped_after_a_timed_out_read_cancels_the_read_it_left(session, native):
     # Arrange: a read timed out, leaving its native read waiting
-    relay = FakeRelay()
-    session = await open_session(relay)
-    relay.sessions[0].tracks["chat"] = [[asyncio.Event()]]
+    native.tracks["chat"] = [[asyncio.Event()]]
     subscription = await session.subscribe(NAMESPACE, "chat")
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(anext(subscription), 0.05)
@@ -790,14 +779,12 @@ async def test_a_subscription_dropped_after_a_timed_out_read_cancels_the_read_it
     # Assert
     await until(left.done)
     assert left.cancelled()
-    await session.close()
 
 
-async def test_closing_a_subscription_sends_the_unsubscribe_at_once_and_a_cancelled_close_leaves_it_going():
+async def test_closing_a_subscription_sends_the_unsubscribe_at_once_and_a_cancelled_close_leaves_it_going(
+    session, native,
+):
     # Arrange: the relay holds the UNSUBSCRIBE back until the gate opens
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["chat"] = [[b"hello"]]
     gate = native.unsubscribe_gates["chat"] = asyncio.Event()
     subscription = await session.subscribe(NAMESPACE, "chat")
@@ -818,13 +805,10 @@ async def test_closing_a_subscription_sends_the_unsubscribe_at_once_and_a_cancel
     assert sent_at_once
     assert native.subscriptions[0].closed
     assert notified == [closing]
-    await session.close()
 
 
-async def test_every_close_of_a_watch_waits_for_the_unsubscribe_even_after_one_was_cancelled():
+async def test_every_close_of_a_watch_waits_for_the_unsubscribe_even_after_one_was_cancelled(session):
     # Arrange: the UNSUBSCRIBE_NAMESPACE waits on a gate
-    relay = FakeRelay()
-    session = await open_session(relay)
     watch = await session.watch_namespaces(NAMESPACE[:-1])
     gate, unsubscribed = asyncio.Event(), asyncio.Event()
 
@@ -848,14 +832,10 @@ async def test_every_close_of_a_watch_waits_for_the_unsubscribe_even_after_one_w
     # Assert
     assert waited
     assert unsubscribed.is_set()
-    await session.close()
 
 
-async def test_changing_the_list_a_namespace_was_given_in_does_not_change_what_close_withdraws():
+async def test_changing_the_list_a_namespace_was_given_in_does_not_change_what_close_withdraws(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     namespace = list(NAMESPACE)
     writer = await session.publish_track(namespace, "status")
     announcement = await session.announce(namespace)
@@ -868,13 +848,10 @@ async def test_changing_the_list_a_namespace_was_given_in_does_not_change_what_c
     # Assert
     assert native.ended == [(NAMESPACE, "status")]
     assert native.calls[-1] == ("unannounce", NAMESPACE)
-    await session.close()
 
 
-async def test_announcing_a_namespace_the_session_publishes_raises_until_it_was_withdrawn():
+async def test_announcing_a_namespace_the_session_publishes_raises_until_it_was_withdrawn(session):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     announcement = await session.announce(NAMESPACE)
 
     # Act / Assert
@@ -882,7 +859,6 @@ async def test_announcing_a_namespace_the_session_publishes_raises_until_it_was_
         await session.announce(NAMESPACE)
     await announcement.close()
     await within(session.announce(NAMESPACE))
-    await session.close()
 
 
 async def test_the_first_connection_failure_raises():
@@ -895,11 +871,8 @@ async def test_the_first_connection_failure_raises():
         await open_session(relay)
 
 
-async def test_every_close_of_a_track_writer_waits_for_its_end_even_after_one_was_cancelled():
+async def test_every_close_of_a_track_writer_waits_for_its_end_even_after_one_was_cancelled(session, native):
     # Arrange: ending the track waits for the relay
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     gate = asyncio.Event()
     ending_started = asyncio.Event()
     ending = native.end_track
@@ -927,14 +900,10 @@ async def test_every_close_of_a_track_writer_waits_for_its_end_even_after_one_wa
     assert native.ended == [(NAMESPACE, "status")]
     with pytest.raises(RuntimeError, match="closed"):
         await writer.write(b"late")
-    await session.close()
 
 
-async def test_a_track_has_one_writer_until_it_was_closed():
+async def test_a_track_has_one_writer_until_it_was_closed(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     first = await session.publish_track(NAMESPACE, "status")
 
     # Act / Assert: closing the old writer again leaves its replacement's subscriptions alone
@@ -945,13 +914,10 @@ async def test_a_track_has_one_writer_until_it_was_closed():
     await first.close()
     assert native.ended == [(NAMESPACE, "status")]
     assert await second.write(b"v1") is None
-    await session.close()
 
 
-async def test_a_refused_publish_track_leaves_nothing_waiting_for_the_session_to_end():
+async def test_a_refused_publish_track_leaves_nothing_waiting_for_the_session_to_end(session):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     await session.publish_track(NAMESPACE, "status")
     observers = len(session._enders)
 
@@ -962,7 +928,6 @@ async def test_a_refused_publish_track_leaves_nothing_waiting_for_the_session_to
 
     # Assert
     assert len(session._enders) == observers
-    await session.close()
 
 
 async def test_publishing_a_track_once_the_session_was_closed_raises_session_closed():
@@ -1016,13 +981,11 @@ async def test_each_write_to_an_ended_writer_raises_an_error_of_its_own_caused_b
     assert len(traceback.extract_tb(lost.__traceback__)) == frames
 
 
-async def test_a_write_after_close_began_raises_at_once_instead_of_waiting_behind_a_stalled_send():
+async def test_a_write_after_close_began_raises_at_once_instead_of_waiting_behind_a_stalled_send(session, native):
     # Arrange: a send stalls, and the writer's close waits for it
-    relay = FakeRelay()
-    session = await open_session(relay)
     writer = await session.publish_track(NAMESPACE, "status")
-    native = relay.sessions[0].writers["status"]
-    native.send_gate = asyncio.Event()
+    native_writer = native.writers["status"]
+    native_writer.send_gate = asyncio.Event()
     stalled = asyncio.create_task(writer.write(b"stalled"))
     await asyncio.sleep(0)
     closing = asyncio.create_task(writer.close())
@@ -1031,24 +994,21 @@ async def test_a_write_after_close_began_raises_at_once_instead_of_waiting_behin
     # Act / Assert
     with pytest.raises(RuntimeError, match="closed"):
         await asyncio.wait_for(writer.write(b"late"), 0.5)
-    native.send_gate.set()
+    native_writer.send_gate.set()
     await within(asyncio.gather(stalled, closing))
-    assert native.objects == [(b"stalled", False)]
-    await session.close()
+    assert native_writer.objects == [(b"stalled", False)]
 
 
 @pytest.mark.parametrize(
     ("ended_by", "raised"), [("close", RuntimeError), ("connection lost", ConnectionLost)]
 )
-async def test_writes_queued_behind_a_stalled_send_raise_once_the_writer_ended(ended_by, raised):
+async def test_writes_queued_behind_a_stalled_send_raise_once_the_writer_ended(ended_by, raised, session, native):
     # Arrange: a send stalls with writes queued behind it
-    relay = FakeRelay()
-    session = await open_session(relay)
     writer = await session.publish_track(NAMESPACE, "status")
-    native = relay.sessions[0].writers["status"]
-    native.send_gate = asyncio.Event()
+    native_writer = native.writers["status"]
+    native_writer.send_gate = asyncio.Event()
     stalled = asyncio.create_task(writer.write(b"stalled"))
-    await until(lambda: native.objects != [])
+    await until(lambda: native_writer.objects != [])
     queued = [asyncio.create_task(writer.write(payload)) for payload in (b"queued", b"queued group")]
     await asyncio.sleep(0)
 
@@ -1056,24 +1016,20 @@ async def test_writes_queued_behind_a_stalled_send_raise_once_the_writer_ended(e
     if ended_by == "close":
         closing = asyncio.create_task(writer.close())
     else:
-        relay.sessions[0].drop()
+        native.drop()
         closing = asyncio.create_task(session.closed())
 
     # Assert: the queued writes raise while the send under way may still finish
     for write in queued:
         with pytest.raises(raised):
             await asyncio.wait_for(write, 0.5)
-    native.send_gate.set()
+    native_writer.send_gate.set()
     await within(asyncio.gather(stalled, closing, return_exceptions=True))
-    assert native.objects == [(b"stalled", False)]
-    await session.close()
+    assert native_writer.objects == [(b"stalled", False)]
 
 
-async def test_the_name_of_a_track_writer_cannot_be_changed_to_redirect_its_close():
+async def test_the_name_of_a_track_writer_cannot_be_changed_to_redirect_its_close(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     writer = await session.publish_track(NAMESPACE, "status")
 
     # Act
@@ -1083,14 +1039,12 @@ async def test_the_name_of_a_track_writer_cannot_be_changed_to_redirect_its_clos
 
     # Assert
     assert native.ended == [(NAMESPACE, "status")]
-    await session.close()
 
 
-async def test_a_track_publish_cancelled_as_the_relay_accepted_it_ends_before_the_next_writer_registers():
+async def test_a_track_publish_cancelled_as_the_relay_accepted_it_ends_before_the_next_writer_registers(
+    session, native,
+):
     # Arrange: the registration is a native request the caller awaits
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     registering = native.publish_track
     native.publish_track = lambda namespace, name, **options: native_future(registering(namespace, name, **options))
     publishing = CancellableTask(session.publish_track(NAMESPACE, "status", publish=True))
@@ -1103,15 +1057,12 @@ async def test_a_track_publish_cancelled_as_the_relay_accepted_it_ends_before_th
 
     # Assert
     assert native.calls == [("publish_track", "status"), ("end_track", "status"), ("publish_track", "status")]
-    await session.close()
 
 
-async def test_a_subscriber_that_came_as_its_waiter_was_cancelled_goes_to_the_next_waiter():
+async def test_a_subscriber_that_came_as_its_waiter_was_cancelled_goes_to_the_next_waiter(session, native):
     # Arrange: a waiter awaits the native notification
-    relay = FakeRelay()
-    session = await open_session(relay)
     writer = await session.publish_track(NAMESPACE, "status")
-    native_writer = relay.sessions[0].writers["status"]
+    native_writer = native.writers["status"]
     waiting = CancellableTask(writer.next_subscriber())
     await until(lambda: native_writer.subscriber_waits > 0)
     cancelled = waiting.cancel_as_it_resumes()
@@ -1124,4 +1075,3 @@ async def test_a_subscriber_that_came_as_its_waiter_was_cancelled_goes_to_the_ne
     with pytest.raises(asyncio.CancelledError):
         await waiting.task
     assert await within(writer.next_subscriber()) is True
-    await session.close()

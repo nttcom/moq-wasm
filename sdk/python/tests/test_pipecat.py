@@ -663,11 +663,8 @@ def test_dropping_an_av1_decoder_mid_group_does_not_deadlock():
     assert finished.returncode == 0, finished.stderr
 
 
-async def test_a_participants_audio_reaches_the_sink_with_its_participant_id():
+async def test_a_participants_audio_reaches_the_sink_with_its_participant_id(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [OpusEncoder().encode(tone(0.04), SAMPLE_RATE)]
     sink = RecordingSink()
@@ -687,7 +684,6 @@ async def test_a_participants_audio_reaches_the_sink_with_its_participant_id():
         ("on_track_subscribed", MoqWasmTrack("alice", "audio", "audio")),
     ]
     await room.stop("input")
-    await session.close()
 
 
 @pytest.mark.parametrize(
@@ -701,7 +697,9 @@ async def test_a_participants_audio_reaches_the_sink_with_its_participant_id():
     ],
     ids=["older objects dropped", "next group", "missing group", "missing object", "subscribed again"],
 )
-async def test_a_participants_audio_is_decoded_in_order_with_a_fresh_decoder_after_a_gap(monkeypatch, subscriptions, decoded):
+async def test_a_participants_audio_is_decoded_in_order_with_a_fresh_decoder_after_a_gap(
+    monkeypatch, subscriptions, decoded, session, native,
+):
     # Arrange: each decoder records the packets it decodes
     decoders: list[list[bytes]] = []
 
@@ -715,9 +713,6 @@ async def test_a_participants_audio_is_decoded_in_order_with_a_fresh_decoder_aft
             return bytes(2)
 
     monkeypatch.setattr(_participant, "OpusDecoder", RecordingDecoder)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [*subscriptions[:-1], [*subscriptions[-1], STAY_OPEN]]
     sink = RecordingSink()
@@ -731,7 +726,6 @@ async def test_a_participants_audio_is_decoded_in_order_with_a_fresh_decoder_aft
     assert [packets for packets in decoders if packets] == decoded
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
 OPUS_SILENCE = b"\x48"
@@ -849,11 +843,8 @@ async def test_audio_after_a_longer_break_is_not_preceded_by_all_of_it(monkeypat
     assert passed[-1][1] == SPEECH[:2] * 320
 
 
-async def test_a_track_the_catalog_puts_in_another_namespace_is_subscribed_there():
+async def test_a_track_the_catalog_puts_in_another_namespace_is_subscribed_there(session, native):
     # Arrange: alice's catalog names her audio in a namespace of its own
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     audio = {"name": "audio", "namespace": "anon/room/alice-mic", "role": "audio", "packaging": "loc", "codec": "opus", "bitrate": 64000, "samplerate": 48000, "channelConfig": "mono", "isLive": True}
     native.tracks["catalog"] = [[catalog_payload(audio), STAY_OPEN]]
     native.tracks["audio"] = [OpusEncoder().encode(tone(0.04), SAMPLE_RATE)]
@@ -868,19 +859,15 @@ async def test_a_track_the_catalog_puts_in_another_namespace_is_subscribed_there
     assert native.subscribed[0] == (["anon", "room", "alice-mic"], "audio")
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
 def renamed_audio_catalog(name: str) -> bytes:
     return catalog_payload({"name": name, "role": "audio", "packaging": "loc", "codec": "opus", "bitrate": 64000, "samplerate": 48000, "channelConfig": "mono", "isLive": True})
 
 
-async def test_a_track_a_new_catalog_replaces_is_subscribed_to_once_the_old_one_is_unsubscribed():
+async def test_a_track_a_new_catalog_replaces_is_subscribed_to_once_the_old_one_is_unsubscribed(session, native):
     # Arrange: alice's second catalog renames her audio track; the relay holds the answer to its
     # UNSUBSCRIBE back
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     renaming = asyncio.Event()
     native.tracks["catalog"] = [[AUDIO_CATALOG, renaming, renamed_audio_catalog("mic"), STAY_OPEN]]
     native.tracks["audio"] = [[STAY_OPEN]]
@@ -905,16 +892,14 @@ async def test_a_track_a_new_catalog_replaces_is_subscribed_to_once_the_old_one_
     assert [name for _, name in native.subscribed] == ["audio", "mic"]
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
 @pytest.mark.parametrize("kind", ["audio", "video"])
-async def test_a_track_replaced_while_its_media_is_being_pushed_is_unsubscribed_before_its_replacement(kind):
+async def test_a_track_replaced_while_its_media_is_being_pushed_is_unsubscribed_before_its_replacement(
+    kind, session, native,
+):
     # Arrange: the sink holds alice's first audio or picture back; her second catalog renames the
     # track; the relay holds the answer to its UNSUBSCRIBE back
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     renaming = asyncio.Event()
     if kind == "audio":
         catalogs = [AUDIO_CATALOG, renaming, renamed_audio_catalog("renamed")]
@@ -955,15 +940,11 @@ async def test_a_track_replaced_while_its_media_is_being_pushed_is_unsubscribed_
     assert [name for _, name in native.subscribed] == [kind, "renamed"]
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
-async def test_a_participant_ends_only_once_the_tracks_a_new_catalog_replaced_are_unsubscribed():
+async def test_a_participant_ends_only_once_the_tracks_a_new_catalog_replaced_are_unsubscribed(session, native):
     # Arrange: alice's second catalog renames her audio track; the relay holds the answer to its
     # UNSUBSCRIBE back
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     renaming = asyncio.Event()
     native.tracks["catalog"] = [[AUDIO_CATALOG, renaming, renamed_audio_catalog("mic"), STAY_OPEN]]
     native.tracks["audio"] = [[STAY_OPEN]]
@@ -986,14 +967,10 @@ async def test_a_participant_ends_only_once_the_tracks_a_new_catalog_replaced_ar
     # Assert
     assert not ended_while_unsubscribing
     assert all(subscription.closed for subscription in native.subscriptions)
-    await session.close()
 
 
-async def test_a_participant_ends_only_once_a_released_track_is_unsubscribed():
+async def test_a_participant_ends_only_once_a_released_track_is_unsubscribed(session, native):
     # Arrange: alice's camera is received; the relay holds the answer to its UNSUBSCRIBE back
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN]]
     unsubscribing = native.unsubscribe_gates["video"] = asyncio.Event()
@@ -1014,15 +991,11 @@ async def test_a_participant_ends_only_once_a_released_track_is_unsubscribed():
     # Assert
     assert not ended_while_unsubscribing
     assert all(subscription.closed for subscription in native.subscriptions)
-    await session.close()
 
 
-async def test_a_release_retried_after_a_cancelled_one_returns_once_the_track_is_unsubscribed():
+async def test_a_release_retried_after_a_cancelled_one_returns_once_the_track_is_unsubscribed(session, native):
     # Arrange: alice's camera is received; the relay holds the answer to its UNSUBSCRIBE back
     # while a release of it is cancelled
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN]]
     unsubscribing = native.unsubscribe_gates["video"] = asyncio.Event()
@@ -1047,7 +1020,6 @@ async def test_a_release_retried_after_a_cancelled_one_returns_once_the_track_is
     assert native.subscriptions[1].closed
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
 class HeldAnswerSink(RecordingSink):
@@ -1062,12 +1034,11 @@ class HeldAnswerSink(RecordingSink):
         await super().answer_image_requests(requests, error)
 
 
-async def test_a_release_whose_answer_is_being_delivered_keeps_no_picture_of_the_released_track(kept_media):
+async def test_a_release_whose_answer_is_being_delivered_keeps_no_picture_of_the_released_track(
+    kept_media, session, native,
+):
     # Arrange: alice's camera is passing a picture on, which the sink holds, and a request waits
     # for the next one
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*video_frames(2), STAY_OPEN]]
     sink = HeldAnswerSink()
@@ -1095,14 +1066,11 @@ async def test_a_release_whose_answer_is_being_delivered_keeps_no_picture_of_the
     await within(releasing)
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_released_video_sources_leave_no_sampler_behind_once_their_requests_expired(monkeypatch):
+async def test_released_video_sources_leave_no_sampler_behind_once_their_requests_expired(monkeypatch, session):
     # Arrange: each of alice's ONVIF profiles is captured, asked for a picture and released
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 0.1)
-    relay = FakeRelay()
-    session = await open_session(relay)
     sink = RecordingSink()
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(), sink)
     running = asyncio.create_task(receiver.run())
@@ -1121,16 +1089,14 @@ async def test_released_video_sources_leave_no_sampler_behind_once_their_request
     assert receiver._samplers == {}
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_an_image_request_made_while_another_source_is_released_returns_at_once_and_expires_on_time(monkeypatch):
+async def test_an_image_request_made_while_another_source_is_released_returns_at_once_and_expires_on_time(
+    monkeypatch, session, native,
+):
     # Arrange: alice's camera is received; the relay holds the answer to its UNSUBSCRIBE back as the
     # camera is released
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 0.1)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN]]
     unsubscribing = native.unsubscribe_gates["video"] = asyncio.Event()
@@ -1153,15 +1119,13 @@ async def test_an_image_request_made_while_another_source_is_released_returns_at
     await within(releasing)
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_an_image_request_made_while_its_source_is_released_is_answered_by_the_subscription_it_starts():
+async def test_an_image_request_made_while_its_source_is_released_is_answered_by_the_subscription_it_starts(
+    session, native,
+):
     # Arrange: alice's camera is received, and its next subscription sends pictures; the relay
     # holds the answer to the first one's UNSUBSCRIBE back as the camera is released
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN], [*video_frames(3), STAY_OPEN]]
     unsubscribing = native.unsubscribe_gates["video"] = asyncio.Event()
@@ -1185,16 +1149,14 @@ async def test_an_image_request_made_while_its_source_is_released_is_answered_by
     assert [picture.request for picture in sink.pictures] == [request]
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_a_request_a_cancelled_release_answers_is_not_answered_by_the_subscription_a_later_request_starts():
+async def test_a_request_a_cancelled_release_answers_is_not_answered_by_the_subscription_a_later_request_starts(
+    session, native,
+):
     # Arrange: alice's camera is received, and its next subscription sends pictures; a request
     # waits as the camera is released, the relay holds the answer to its UNSUBSCRIBE back, and a
     # request made meanwhile starts the camera again
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN], [*video_frames(3), STAY_OPEN]]
     unsubscribing = native.unsubscribe_gates["video"] = asyncio.Event()
@@ -1220,16 +1182,14 @@ async def test_a_request_a_cancelled_release_answers_is_not_answered_by_the_subs
     assert [picture.request for picture in sink.pictures] == [later]
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_an_image_request_made_after_a_queued_release_was_called_is_answered_by_the_subscription_it_starts():
+async def test_an_image_request_made_after_a_queued_release_was_called_is_answered_by_the_subscription_it_starts(
+    session, native,
+):
     # Arrange: alice's camera is received, and its next subscriptions, which each release ends
     # and the request starts again, send pictures; the relay holds the answer to the first one's
     # UNSUBSCRIBE back as the camera is released, and a second release of it waits for the first
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN], *[[*video_frames(3), STAY_OPEN]] * 2]
     unsubscribing = native.unsubscribe_gates["video"] = asyncio.Event()
@@ -1254,19 +1214,15 @@ async def test_an_image_request_made_after_a_queued_release_was_called_is_answer
     assert [picture.request for picture in sink.pictures] == [request]
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
 async def test_an_image_request_made_after_a_queued_release_was_called_is_answered_once_the_release_was_cancelled(
-    monkeypatch,
+    monkeypatch, session, native,
 ):
     # Arrange: alice's camera and screen are received, and her camera's next subscription sends
     # pictures; a release of the screen, whose UNSUBSCRIBE the relay holds back, holds a release
     # of the camera queued as a request on the camera is made
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 1.0)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     screen = {"name": "screen", "role": "video", "packaging": "loc", "codec": "avc1.42e01f", "bitrate": 2000000, "framerate": 30, "isLive": True}
     native.tracks["catalog"] = [[catalog_payload(json.loads(VIDEO_CATALOG)["tracks"][0], screen), STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN], [*video_frames(3), STAY_OPEN]]
@@ -1300,20 +1256,16 @@ async def test_an_image_request_made_after_a_queued_release_was_called_is_answer
     assert [picture.request for picture in sink.pictures] == [request]
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
 async def test_an_image_request_made_after_an_earlier_release_dropped_its_sampler_is_answered_once_a_queued_release_ran(
-    monkeypatch,
+    monkeypatch, session, native,
 ):
     # Arrange: alice's camera and screen are received, and her camera's next subscription sends
     # pictures; a release of the camera, then one of the screen, whose UNSUBSCRIBE the relay holds
     # back, and another one of the camera are queued; the first release dropped the camera's
     # sampler as a request on the camera is made
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 1.0)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     screen = {"name": "screen", "role": "video", "packaging": "loc", "codec": "avc1.42e01f", "bitrate": 2000000, "framerate": 30, "isLive": True}
     native.tracks["catalog"] = [[catalog_payload(json.loads(VIDEO_CATALOG)["tracks"][0], screen), STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN], [*video_frames(3), STAY_OPEN]]
@@ -1343,15 +1295,11 @@ async def test_an_image_request_made_after_an_earlier_release_dropped_its_sample
     assert [picture.request for picture in sink.pictures] == [request]
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_a_source_captured_while_the_participant_leaves_is_not_subscribed_to():
+async def test_a_source_captured_while_the_participant_leaves_is_not_subscribed_to(session, native):
     # Arrange: alice's catalog has audio and a camera; the relay holds the answer to her audio's
     # UNSUBSCRIBE back
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     tracks = json.loads(AUDIO_CATALOG)["tracks"] + json.loads(VIDEO_CATALOG)["tracks"]
     native.tracks["catalog"] = [[catalog_payload(*tracks), STAY_OPEN]]
     native.tracks["audio"] = [[STAY_OPEN]]
@@ -1373,15 +1321,13 @@ async def test_a_source_captured_while_the_participant_leaves_is_not_subscribed_
     # Assert
     assert [name for _, name in native.subscribed] == ["audio"]
     assert all(subscription.closed for subscription in native.subscriptions)
-    await session.close()
 
 
 @pytest.mark.parametrize("failure", [KeyError("video"), RuntimeError("no camera")])
-async def test_a_video_in_track_selector_that_fails_on_a_later_catalog_is_reported_and_keeps_the_tracks(failure):
+async def test_a_video_in_track_selector_that_fails_on_a_later_catalog_is_reported_and_keeps_the_tracks(
+    failure, session, native,
+):
     # Arrange: a participant's audio and camera, then a later catalog the selector fails on
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     tracks = json.loads(AUDIO_CATALOG)["tracks"] + json.loads(VIDEO_CATALOG)["tracks"]
     later = asyncio.Event()
     native.tracks["catalog"] = [[catalog_payload(*tracks), later, catalog_payload(*tracks), STAY_OPEN]]
@@ -1411,15 +1357,13 @@ async def test_a_video_in_track_selector_that_fails_on_a_later_catalog_is_report
     assert not any(subscription.unsubscribing for subscription in native.subscriptions)
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_an_on_error_handler_capturing_a_fallback_source_after_the_selector_raised_is_called_once():
+async def test_an_on_error_handler_capturing_a_fallback_source_after_the_selector_raised_is_called_once(
+    session, native,
+):
     # Arrange: the selector of alice's camera raises, and the on_error handler captures another of
     # her sources on each error, at most three times
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
 
     def select(catalog):
@@ -1451,14 +1395,10 @@ async def test_an_on_error_handler_capturing_a_fallback_source_after_the_selecto
     assert [event[0] for event in sink.events] == ["on_error"]
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_a_refused_subscribe_reports_no_subscribed_track():
+async def test_a_refused_subscribe_reports_no_subscribed_track(session, native):
     # Arrange: alice's catalog names an audio track the relay does not have
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     sink = RecordingSink()
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(audio_in=True), sink)
@@ -1471,15 +1411,11 @@ async def test_a_refused_subscribe_reports_no_subscribed_track():
     assert [event for event in sink.events if event[0] == "on_track_subscribed"] == []
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
-async def test_a_track_that_failed_to_decode_is_received_again_with_a_fresh_decoder(monkeypatch):
+async def test_a_track_that_failed_to_decode_is_received_again_with_a_fresh_decoder(monkeypatch, session, native):
     # Arrange: alice's first audio object is no Opus packet, which leaves an Opus decoder unusable
     monkeypatch.setattr(_participant, "RETRY_DELAY_SECONDS", 0.01)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[b"\xff\xff\xff", STAY_OPEN], [*OpusEncoder().encode(tone(0.04), SAMPLE_RATE), STAY_OPEN]]
     sink = RecordingSink()
@@ -1494,17 +1430,15 @@ async def test_a_track_that_failed_to_decode_is_received_again_with_a_fresh_deco
     assert sink.audio[0][2] == "alice"
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
-async def test_a_video_track_received_again_after_a_decoder_error_decodes_with_the_video_config_it_learned(monkeypatch):
+async def test_a_video_track_received_again_after_a_decoder_error_decodes_with_the_video_config_it_learned(
+    monkeypatch, session, native,
+):
     # Arrange: only the first object of alice's avcC H.264 track carries the Video Config, which her
     # catalog does not; the group after it does not decode, and the next subscription joins at a
     # group without one
     monkeypatch.setattr(_participant, "RETRY_DELAY_SECONDS", 0.01)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     encoder = VideoEncoder("H264", *SIZE, 30)
     config, group_0 = length_prefixed_group(encoder, 1)
     _, group_2 = length_prefixed_group(encoder, 2)
@@ -1526,15 +1460,11 @@ async def test_a_video_track_received_again_after_a_decoder_error_decodes_with_t
     assert [(picture.location.group_id, picture.location.object_id) for picture in sink.pictures][:2] == [(0, 0), (2, 0)]
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
-async def test_a_track_that_keeps_failing_is_received_again_less_and_less_often(monkeypatch):
+async def test_a_track_that_keeps_failing_is_received_again_less_and_less_often(monkeypatch, session, native):
     # Arrange: a video track no decoder takes
     monkeypatch.setattr(_participant, "RETRY_DELAY_SECONDS", 0.05)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     catalog = catalog_payload({"name": "video", "role": "video", "packaging": "loc", "codec": "xyz1", "bitrate": 1000000, "framerate": 30, "isLive": True})
     native.tracks["catalog"] = [[catalog, STAY_OPEN]]
     sink = RecordingSink()
@@ -1549,14 +1479,10 @@ async def test_a_track_that_keeps_failing_is_received_again_less_and_less_often(
     assert [event[0] for event in sink.events].count("on_error") == 3
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
-async def test_a_participants_video_reaches_the_sink_as_pictures():
+async def test_a_participants_video_reaches_the_sink_as_pictures(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     encoder = VideoEncoder("H264", *SIZE, 30)
     frames = [packet for value in (0, 10, 20) for packet in encoder.encode(picture(value), SIZE, "RGB")]
     native.tracks["catalog"] = [[catalog_payload({"name": "video", "role": "video", "packaging": "loc", "codec": "avc1.42e01f", "bitrate": 1000000, "framerate": 30, "isLive": True}), STAY_OPEN]]
@@ -1574,14 +1500,10 @@ async def test_a_participants_video_reaches_the_sink_as_pictures():
     assert (received.size, received.participant_id, received.video_source) == (SIZE, "alice", "camera")
     assert (received.location.group_id, received.location.object_id) == (0, 0)
     await room.stop("input")
-    await session.close()
 
 
-async def test_a_participants_length_prefixed_video_decodes_with_the_video_config_of_its_catalog():
+async def test_a_participants_length_prefixed_video_decodes_with_the_video_config_of_its_catalog(session, native):
     # Arrange: no object of the avcC H.264 track carries the Video Config, which the catalog does
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     encoder = VideoEncoder("H264", *SIZE, 30)
     config, group = length_prefixed_group(encoder, 2)
     track = {"name": "video", "role": "video", "packaging": "loc", "codec": "avc1.42e01f", "bitrate": 1000000, "framerate": 30, "isLive": True, "initRef": "video"}
@@ -1600,16 +1522,12 @@ async def test_a_participants_length_prefixed_video_decodes_with_the_video_confi
     assert [(picture.location.group_id, picture.location.object_id) for picture in sink.pictures[:2]] == [(3, 0), (3, 1)]
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
-async def test_a_catalog_changing_only_a_tracks_inline_video_config_receives_the_track_again_with_it():
+async def test_a_catalog_changing_only_a_tracks_inline_video_config_receives_the_track_again_with_it(session, native):
     # Arrange: alice's length-prefixed track carries no Video Config of its own; her second catalog
     # keeps its name, codec and initRef but gives it the Video Config of 32x24 pictures instead of
     # 64x48, and the publisher's objects change with it
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     large_config, large = length_prefixed_group(VideoEncoder("H264", *SIZE, 30), 2)
     small_config, small = length_prefixed_group(VideoEncoder("H264", 32, 24, 30), 2)
     track = {"name": "video", "role": "video", "packaging": "loc", "codec": "avc1.42e01f", "bitrate": 1000000, "framerate": 30, "isLive": True, "initRef": "video"}
@@ -1638,15 +1556,11 @@ async def test_a_catalog_changing_only_a_tracks_inline_video_config_receives_the
     assert sink.pictures[0].size == SIZE
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
-async def test_each_subscription_to_a_video_track_is_decoded_afresh():
+async def test_each_subscription_to_a_video_track_is_decoded_afresh(session, native):
     # Arrange: the first subscription brings five groups with B-frames and ends, as when alice's
     # page leaves; the page taking over restarts its groups at 0
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     groups = b_frame_groups(5, 6)
     first = [(group_id, object_id, payload) for group_id, group in enumerate(groups) for object_id, (payload, _) in enumerate(group)]
     second = [(0, object_id, payload) for object_id, (payload, _) in enumerate(groups[0])]
@@ -1674,15 +1588,11 @@ async def test_each_subscription_to_a_video_track_is_decoded_afresh():
     assert {picture.location.group_id for picture in by_subscription[2]} == {0}
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
-async def test_following_pictures_decodes_each_subscription_afresh():
+async def test_following_pictures_decodes_each_subscription_afresh(session, native):
     # Arrange: the first subscription brings five groups with B-frames and ends, as when alice's
     # page leaves; the page taking over restarts its groups at 0
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     groups = b_frame_groups(5, 6)
     first = [(group_id, object_id, payload) for group_id, group in enumerate(groups) for object_id, (payload, _) in enumerate(group)]
     second = [(0, object_id, payload) for object_id, (payload, _) in enumerate(groups[0])]
@@ -1705,17 +1615,14 @@ async def test_following_pictures_decodes_each_subscription_afresh():
     # second's group 0 was not taken as the first's
     assert len(by_subscription[1]) == 30
     assert {decoded.location.group_id for decoded in by_subscription[2]} == {0}
-    await session.close()
 
 
-async def test_the_bots_audio_and_video_go_into_its_media_source_and_a_keyframe_request_is_answered():
+async def test_the_bots_audio_and_video_go_into_its_media_source_and_a_keyframe_request_is_answered(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     sink = RecordingSink()
     room = Room(session, room_options(audio_out=True, video_out=True), sink)
     await room.start("input")
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
 
     # Act
     await room.write_audio(tone(0.04), SAMPLE_RATE)
@@ -1732,16 +1639,15 @@ async def test_the_bots_audio_and_video_go_into_its_media_source_and_a_keyframe_
     assert "push_audio" in kinds
     assert keyframes == [True, False, True]
     await room.stop("input")
-    await session.close()
 
 
-async def test_the_bots_media_write_that_finds_its_media_source_failed_raises_and_later_ones_are_dropped():
+async def test_the_bots_media_write_that_finds_its_media_source_failed_raises_and_later_ones_are_dropped(
+    session, native,
+):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     room = Room(session, room_options(audio_out=True, video_out=True), RecordingSink())
     await room.start("input")
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     source.failure = RuntimeError("media publishing stopped")
 
     # Act / Assert
@@ -1752,13 +1658,10 @@ async def test_the_bots_media_write_that_finds_its_media_source_failed_raises_an
     assert await room.write_picture(picture(10), SIZE, "RGB") is False
     assert [call[0] for call in source.calls if call[0].startswith("push")] == []
     await room.stop("input")
-    await session.close()
 
 
-async def test_the_transport_encodes_and_lists_its_media_at_the_bitrates_and_framerate_of_its_params():
+async def test_the_transport_encodes_and_lists_its_media_at_the_bitrates_and_framerate_of_its_params(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = MoqWasmParams(
         room=ROOM,
         audio_out_enabled=True,
@@ -1776,22 +1679,19 @@ async def test_the_transport_encodes_and_lists_its_media_at_the_bitrates_and_fra
     room.interrupt_audio()
 
     # Assert
-    options = relay.sessions[0].media_broadcasts[0].sources[0].options
+    options = native.media_broadcasts[0].sources[0].options
     assert (options["video_bitrate"], options["video_framerate"]) == (500_000, 15)
     opened = room._opened
     assert opened is not None and opened.opus is not None and opened.opus._encoder.bit_rate == 64_000
     assert opened.video is not None and opened.video._encoder.bit_rate == 500_000
     await room.stop("output")
-    await session.close()
 
 
-async def test_a_picture_whose_write_was_cancelled_is_encoded_alone_and_the_next_one_is_a_keyframe():
+async def test_a_picture_whose_write_was_cancelled_is_encoded_alone_and_the_next_one_is_a_keyframe(session, native):
     # Arrange: the second picture's encode holds its thread until the gate opens
-    relay = FakeRelay()
-    session = await open_session(relay)
     room = Room(session, room_options(video_out=True), RecordingSink())
     await room.start("input")
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     await room.write_picture(picture(0), SIZE, "RGB")
     assert room._opened is not None
     video = room._opened.video
@@ -1830,16 +1730,13 @@ async def test_a_picture_whose_write_was_cancelled_is_encoded_alone_and_the_next
     assert most == 1
     assert keyframes == [True, True]
     await room.stop("input")
-    await session.close()
 
 
-async def test_a_picture_whose_write_was_cancelled_as_its_encode_finished_is_sent_before_the_next():
+async def test_a_picture_whose_write_was_cancelled_as_its_encode_finished_is_sent_before_the_next(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     room = Room(session, room_options(video_out=True), RecordingSink())
     await room.start("input")
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     await room.write_picture(picture(0), SIZE, "RGB")
     writing = CancellableTask(room.write_picture(picture(10), SIZE, "RGB"))
 
@@ -1852,13 +1749,10 @@ async def test_a_picture_whose_write_was_cancelled_as_its_encode_finished_is_sen
     keyframes = [call[1].startswith(b"\x00\x00\x00\x01\x67") for call in source.calls if call[0] == "push_video"]
     assert keyframes == [True, False, False]
     await room.stop("input")
-    await session.close()
 
 
-async def test_the_room_ends_once_both_processors_stopped_it_however_often_each_did():
+async def test_the_room_ends_once_both_processors_stopped_it_however_often_each_did(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True, audio_out=True), sink)
     await room.start("input")
@@ -1867,20 +1761,17 @@ async def test_the_room_ends_once_both_processors_stopped_it_however_often_each_
     # Act: pipecat stops and then cancels the input processor
     await room.stop("input")
     await room.stop("input")
-    first_stop = list(relay.sessions[0].calls)
+    first_stop = list(native.calls)
     await room.stop("output")
 
     # Assert
     assert ("media_close", [*ROOM, "bot"]) not in first_stop
-    assert ("media_close", [*ROOM, "bot"]) in relay.sessions[0].calls
+    assert ("media_close", [*ROOM, "bot"]) in native.calls
     assert sink.events[-1] == ("on_disconnected",)
-    await session.close()
 
 
-async def test_the_bot_publishes_under_the_broadcast_it_names():
+async def test_the_bot_publishes_under_the_broadcast_it_names(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     voice = [*ROOM, "bots", "voice-agent"]
     room = Room(session, room_options(audio_out=True, broadcast=voice), RecordingSink())
 
@@ -1889,15 +1780,11 @@ async def test_the_bot_publishes_under_the_broadcast_it_names():
     await room.stop("input")
 
     # Assert
-    assert ("media_announce", voice) in relay.sessions[0].calls
-    await session.close()
+    assert ("media_announce", voice) in native.calls
 
 
-async def test_the_second_processor_starting_the_room_waits_until_it_is_published():
+async def test_the_second_processor_starting_the_room_waits_until_it_is_published(session, native):
     # Arrange: the relay holds the PUBLISH_NAMESPACE back
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.announce_gate = asyncio.Event()
     room = Room(session, room_options(data_out_tracks={"chat": 1.0}), RecordingSink())
     first = asyncio.create_task(room.start("input"))
@@ -1914,14 +1801,10 @@ async def test_the_second_processor_starting_the_room_waits_until_it_is_publishe
     assert waited
     await room.stop("input")
     await room.stop("output")
-    await session.close()
 
 
-async def test_a_room_whose_only_starter_was_cancelled_does_not_open_after_it_stopped():
+async def test_a_room_whose_only_starter_was_cancelled_does_not_open_after_it_stopped(session, native):
     # Arrange: the relay holds the PUBLISH_NAMESPACE back
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.announce_gate = asyncio.Event()
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True), sink)
@@ -1940,14 +1823,10 @@ async def test_a_room_whose_only_starter_was_cancelled_does_not_open_after_it_st
     assert ("on_connected",) not in sink.events
     assert ("watch_namespaces", ROOM) not in native.calls
     assert [call[0] for call in native.calls if call[0] in ("announce", "unannounce")] == ["announce", "unannounce"]
-    await session.close()
 
 
-async def test_a_room_whose_only_starter_was_cancelled_as_it_opened_closes():
+async def test_a_room_whose_only_starter_was_cancelled_as_it_opened_closes(session, native):
     # Arrange: the relay holds the PUBLISH_NAMESPACE back
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.announce_gate = asyncio.Event()
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True), sink)
@@ -1964,14 +1843,10 @@ async def test_a_room_whose_only_starter_was_cancelled_as_it_opened_closes():
     assert ("unannounce", [*ROOM, "bot"]) in native.calls
     assert ("unsubscribe_namespace", ROOM) in native.calls
     assert sink.events[-1] == ("on_disconnected",)
-    await session.close()
 
 
-async def test_a_room_started_again_while_its_stop_tears_it_down_opens_once_the_teardown_finished():
+async def test_a_room_started_again_while_its_stop_tears_it_down_opens_once_the_teardown_finished(session, native):
     # Arrange: the relay holds the answer to the room watch's UNSUBSCRIBE_NAMESPACE back
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     room = Room(session, room_options(data_out_tracks={"chat": 1.0}), RecordingSink())
     await within(room.start("output"))
     native.watch_close_gate = asyncio.Event()
@@ -1990,14 +1865,12 @@ async def test_a_room_started_again_while_its_stop_tears_it_down_opens_once_the_
     assert native.calls.count(("unannounce", [*ROOM, "bot"])) == 1
     assert await room.write_message(MoqWasmTrackObject("chat", b"hello"))
     await room.stop("output")
-    await session.close()
 
 
-async def test_a_room_whose_teardowns_fail_again_and_again_keeps_only_the_last_openings_encoders(monkeypatch):
+async def test_a_room_whose_teardowns_fail_again_and_again_keeps_only_the_last_openings_encoders(
+    monkeypatch, session, native,
+):
     # Arrange: the room's media broadcast, whose speech has an encoder, fails to close
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.media_close_refusal = "withdrawal refused"
     encoders: list[weakref.ref] = []
 
@@ -2019,17 +1892,13 @@ async def test_a_room_whose_teardowns_fail_again_and_again_keeps_only_the_last_o
     # Assert: only the encoder of the opening whose teardown failed last, which a stop raises
     assert len(encoders) == 3
     assert sum(encoder() is not None for encoder in encoders) == 1
-    await session.close()
 
 
 async def test_a_room_whose_openings_and_rollbacks_fail_again_and_again_keeps_only_the_last_openings_encoders(
-    monkeypatch,
+    monkeypatch, session, native,
 ):
     # Arrange: the relay refuses the room watch, failing each opening, and the media broadcast
     # fails to close, failing each opening's rollback
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.refuse_watch = True
     native.media_close_refusal = "withdrawal refused"
     encoders: list[weakref.ref] = []
@@ -2054,15 +1923,11 @@ async def test_a_room_whose_openings_and_rollbacks_fail_again_and_again_keeps_on
     # Assert: only the encoder of the opening whose rollback failed last, which the room keeps
     assert len(encoders) == 3
     assert sum(encoder() is not None for encoder in encoders) == 1
-    await session.close()
 
 
-async def test_stopping_a_restart_that_waits_for_the_teardown_leaves_the_teardown_running():
+async def test_stopping_a_restart_that_waits_for_the_teardown_leaves_the_teardown_running(session, native):
     # Arrange: the relay holds the answer to the room watch's UNSUBSCRIBE_NAMESPACE back while the
     # room is started again
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     room = Room(session, room_options(data_out_tracks={"chat": 1.0}), RecordingSink())
     await within(room.start("output"))
     native.watch_close_gate = asyncio.Event()
@@ -2086,26 +1951,20 @@ async def test_stopping_a_restart_that_waits_for_the_teardown_leaves_the_teardow
     assert native.calls.count(("unannounce", [*ROOM, "bot"])) == 1
     assert await room.write_message(MoqWasmTrackObject("chat", b"hello"))
     await room.stop("output")
-    await session.close()
 
 
-async def test_a_room_with_an_unsupported_video_codec_fails_its_start_with_the_configuration_error():
+async def test_a_room_with_an_unsupported_video_codec_fails_its_start_with_the_configuration_error(session):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     room = Room(session, room_options(video_out=True, video_out_codec="H266"), RecordingSink())
 
     # Act / Assert
     with pytest.raises(ValueError):
         await within(room.start("output"))
-    await session.close()
 
 
-async def test_a_refused_room_watch_fails_both_processors_starts():
+async def test_a_refused_room_watch_fails_both_processors_starts(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    relay.sessions[0].refuse_watch = True
+    native.refuse_watch = True
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True), sink)
 
@@ -2115,8 +1974,7 @@ async def test_a_refused_room_watch_fails_both_processors_starts():
     # Assert: the room is withdrawn and reported
     assert [type(result) for result in results] == [RuntimeError, RuntimeError]
     assert [event[0] for event in sink.events] == ["on_error"]
-    assert ("unannounce", [*ROOM, "bot"]) in relay.sessions[0].calls
-    await session.close()
+    assert ("unannounce", [*ROOM, "bot"]) in native.calls
 
 
 async def test_stopping_a_room_whose_start_failed_waits_until_it_withdrew_its_broadcast(relay_url):
@@ -2151,11 +2009,9 @@ async def test_stopping_a_room_whose_start_failed_waits_until_it_withdrew_its_br
     await session.close()
 
 
-async def test_a_room_that_cannot_open_leaves_both_processors_unusable_and_ends_the_pipeline():
+async def test_a_room_that_cannot_open_leaves_both_processors_unusable_and_ends_the_pipeline(session, native):
     # Arrange: the relay refuses the room's SUBSCRIBE_NAMESPACE
-    relay = FakeRelay()
-    session = await open_session(relay)
-    relay.sessions[0].refuse_watch = True
+    native.refuse_watch = True
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_in_enabled=True, audio_out_enabled=True))
     processors = (transport.input(), transport.output())
     worker = PipelineWorker(
@@ -2171,15 +2027,12 @@ async def test_a_room_that_cannot_open_leaves_both_processors_unusable_and_ends_
 
     # Assert
     assert not any(processor.is_usable for processor in processors)
-    await session.close()
 
 
-async def test_an_output_whose_room_never_opened_passes_on_the_frames_it_has_no_media_sender_for():
+async def test_an_output_whose_room_never_opened_passes_on_the_frames_it_has_no_media_sender_for(session, native):
     # Arrange: the relay refuses the room's SUBSCRIBE_NAMESPACE, and the output keeps running, as
     # pipecat's default ProcessorUnusablePolicy.CONTINUE keeps it
-    relay = FakeRelay()
-    session = await open_session(relay)
-    relay.sessions[0].refuse_watch = True
+    native.refuse_watch = True
     output = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_out_enabled=True)).output()
     _, downstream = link_recorders(output)
     await within(start_alone(output))
@@ -2195,14 +2048,10 @@ async def test_an_output_whose_room_never_opened_passes_on_the_frames_it_has_no_
     assert not output.is_usable
     assert [type(frame) for frame in downstream.frames] == [UserStartedSpeakingFrame, TTSStoppedFrame, StopFrame]
     await within(output.cleanup())
-    await session.close()
 
 
-async def test_cleaning_up_the_transports_processors_withdraws_the_room_that_no_end_frame_stopped():
+async def test_cleaning_up_the_transports_processors_withdraws_the_room_that_no_end_frame_stopped(session, native):
     # Arrange: both processors started, and neither an EndFrame nor a CancelFrame reaches them
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_in_enabled=True, audio_out_enabled=True))
     for processor in (transport.input(), transport.output()):
         await within(start_alone(processor))
@@ -2215,15 +2064,11 @@ async def test_cleaning_up_the_transports_processors_withdraws_the_room_that_no_
     # Assert
     assert native.calls.count(("media_close", [*ROOM, "bot"])) == 1
     assert ("unsubscribe_namespace", ROOM) in native.calls
-    await session.close()
 
 
-async def test_cleaning_up_an_input_whose_stop_was_cancelled_returns_once_the_room_is_withdrawn():
+async def test_cleaning_up_an_input_whose_stop_was_cancelled_returns_once_the_room_is_withdrawn(session, native):
     # Arrange: the transport's input alone uses the room, and the relay holds the answer to the
     # room watch's UNSUBSCRIBE_NAMESPACE back as the EndFrame stops the input
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_in_enabled=True))
     room_input = transport.input()
     await within(start_alone(room_input))
@@ -2242,7 +2087,6 @@ async def test_cleaning_up_an_input_whose_stop_was_cancelled_returns_once_the_ro
     # Assert
     assert not cleaned_while_withdrawing
     assert native.calls.count(("unannounce", [*ROOM, "bot"])) == 1
-    await session.close()
 
 
 class FailingFilter(BaseAudioFilter):
@@ -2259,11 +2103,8 @@ class FailingFilter(BaseAudioFilter):
         return audio
 
 
-async def test_cleaning_up_an_output_whose_audio_filter_fails_to_stop_withdraws_the_room():
+async def test_cleaning_up_an_output_whose_audio_filter_fails_to_stop_withdraws_the_room(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     params = MoqWasmParams(room=ROOM, audio_out_enabled=True, audio_out_filter=FailingFilter())
     started = MoqWasmTransport(session, params).output()
     await within(start_alone(started))
@@ -2274,14 +2115,12 @@ async def test_cleaning_up_an_output_whose_audio_filter_fails_to_stop_withdraws_
 
     # Assert
     assert ("media_close", [*ROOM, "bot"]) in native.calls
-    await session.close()
 
 
-async def test_cleaning_up_a_participant_input_whose_audio_filter_fails_to_stop_unsubscribes_its_tracks():
+async def test_cleaning_up_a_participant_input_whose_audio_filter_fails_to_stop_unsubscribes_its_tracks(
+    session, native,
+):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -2298,14 +2137,10 @@ async def test_cleaning_up_a_participant_input_whose_audio_filter_fails_to_stop_
 
     # Assert: the catalog and the audio track
     assert [subscription.closed for subscription in native.subscriptions] == [True, True]
-    await session.close()
 
 
-async def test_cleaning_up_a_participant_input_that_no_end_frame_stopped_unsubscribes_its_tracks():
+async def test_cleaning_up_a_participant_input_that_no_end_frame_stopped_unsubscribes_its_tracks(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -2321,14 +2156,10 @@ async def test_cleaning_up_a_participant_input_that_no_end_frame_stopped_unsubsc
 
     # Assert: the catalog and the audio track
     assert [subscription.closed for subscription in native.subscriptions] == [True, True]
-    await session.close()
 
 
-async def test_a_cleaned_up_participant_input_keeps_no_decoder_or_picture(kept_media):
+async def test_a_cleaned_up_participant_input_keeps_no_decoder_or_picture(kept_media, session, native):
     # Arrange: alice's audio and camera are received
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     tracks = json.loads(AUDIO_CATALOG)["tracks"] + json.loads(VIDEO_CATALOG)["tracks"]
     native.tracks["catalog"] = [[catalog_payload(*tracks), STAY_OPEN]]
     native.tracks["audio"] = [[*OpusEncoder().encode(tone(0.04), SAMPLE_RATE), STAY_OPEN]]
@@ -2350,14 +2181,10 @@ async def test_a_cleaned_up_participant_input_keeps_no_decoder_or_picture(kept_m
 
     # Assert: the application still holds the input
     assert kept_media.alive() == (0, 0)
-    await session.close()
 
 
-async def test_a_cleaned_up_participant_input_keeps_no_catalog_subscription(monkeypatch):
+async def test_a_cleaned_up_participant_input_keeps_no_catalog_subscription(monkeypatch, session, native):
     # Arrange: alice's audio is received; each read of her catalogs is followed by a weak reference
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[STAY_OPEN]]
     catalogs: list[weakref.ref] = []
@@ -2384,15 +2211,11 @@ async def test_a_cleaned_up_participant_input_keeps_no_catalog_subscription(monk
     # Assert: the application still holds the input
     assert len(catalogs) == 1
     assert catalogs[0]() is None
-    await session.close()
 
 
-async def test_a_cleaned_up_participant_input_keeps_neither_the_broadcast_nor_its_catalog(monkeypatch):
+async def test_a_cleaned_up_participant_input_keeps_neither_the_broadcast_nor_its_catalog(monkeypatch, session, native):
     # Arrange: alice's audio is received; her broadcast and each catalog read are followed by a weak
     # reference
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[STAY_OPEN]]
     catalogs: list[weakref.ref] = []
@@ -2429,16 +2252,14 @@ async def test_a_cleaned_up_participant_input_keeps_neither_the_broadcast_nor_it
     assert len(catalogs) == 1
     assert catalogs[0]() is None
     assert answers == [{"error": "alice left"}]
-    await session.close()
 
 
-async def test_a_participant_input_whose_stop_was_cancelled_answers_its_image_requests_before_its_cleanup_returns():
+async def test_a_participant_input_whose_stop_was_cancelled_answers_its_image_requests_before_its_cleanup_returns(
+    session, native,
+):
     # Arrange: alice's audio is received, a request waits for a camera her catalog has no track
     # for, and the relay holds the answer to her audio's UNSUBSCRIBE back as the EndFrame stops the
     # input
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[STAY_OPEN]]
     unsubscribing = native.unsubscribe_gates["audio"] = asyncio.Event()
@@ -2469,7 +2290,6 @@ async def test_a_participant_input_whose_stop_was_cancelled_answers_its_image_re
     assert not cleaned_while_unsubscribing
     assert answers == [{"error": "alice left"}]
     assert [subscription.closed for subscription in native.subscriptions] == [True, True]
-    await session.close()
 
 
 async def test_a_participant_input_whose_session_closed_answers_its_image_request_before_its_worker_returns(relay_url):
@@ -2529,13 +2349,12 @@ class HeldCallback:
         self.outcomes.append(result)
 
 
-async def test_an_end_frame_lets_the_timeout_answer_being_delivered_finish_before_the_stop_returns(monkeypatch):
+async def test_an_end_frame_lets_the_timeout_answer_being_delivered_finish_before_the_stop_returns(
+    monkeypatch, session, native,
+):
     # Arrange: a request for a camera alice's catalog has no track for timed out, and its callback
     # holds the error it is given
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 0.05)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
         RemoteBroadcast(session, [*ROOM, "alice"]), MoqWasmInputParams(video_in_enabled=True)
@@ -2557,15 +2376,13 @@ async def test_an_end_frame_lets_the_timeout_answer_being_delivered_finish_befor
     assert not stopped_while_delivering
     assert outcomes == [{"error": "alice has no camera track"}]
     await within(participant_input.cleanup())
-    await session.close()
 
 
-async def test_a_release_retried_after_one_cancelled_while_answering_returns_once_every_request_was_answered():
+async def test_a_release_retried_after_one_cancelled_while_answering_returns_once_every_request_was_answered(
+    session, native,
+):
     # Arrange: two requests wait on alice's camera, which sends no picture; the first one's
     # callback holds the release's error, and the release is cancelled meanwhile
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -2598,15 +2415,11 @@ async def test_a_release_retried_after_one_cancelled_while_answering_returns_onc
     assert not returned_while_answering
     assert outcomes == [{"error": "camera of alice released"}] * 2
     await within(participant_input.cleanup())
-    await session.close()
 
 
-async def test_an_image_requests_error_callback_releasing_its_own_source_returns():
+async def test_an_image_requests_error_callback_releasing_its_own_source_returns(session, native):
     # Arrange: a request waits on alice's camera, which sends no picture; its callback releases
     # the camera once it gets the error
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -2633,17 +2446,15 @@ async def test_an_image_requests_error_callback_releasing_its_own_source_returns
     assert released.is_set()
     assert outcomes == [{"error": "camera of alice released"}]
     await within(participant_input.cleanup())
-    await session.close()
 
 
-async def test_two_timed_out_image_requests_whose_error_callbacks_release_their_source_both_return(monkeypatch):
+async def test_two_timed_out_image_requests_whose_error_callbacks_release_their_source_both_return(
+    monkeypatch, session, native,
+):
     # Arrange: two requests wait on alice's camera, which sends no picture; each one's callback
     # releases the camera once both got their timeout error, so neither release answers the other
     # request first
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 0.05)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -2674,14 +2485,9 @@ async def test_two_timed_out_image_requests_whose_error_callbacks_release_their_
     assert released == [{"error": "no picture of camera of alice came in time"}] * 2
     await within(participant_input.stop(EndFrame()))
     await within(participant_input.cleanup())
-    await session.close()
 
 
-async def test_the_transport_registers_the_events_of_moq_transport():
-    # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-
+async def test_the_transport_registers_the_events_of_moq_transport(session):
     # Act
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_in_enabled=True))
 
@@ -2689,13 +2495,10 @@ async def test_the_transport_registers_the_events_of_moq_transport():
     for event in ("on_connected", "on_disconnected", "on_client_connected", "on_client_disconnected", "on_track_subscribed", "on_error"):
         transport.event_handler(event)(lambda *args: None)
     assert transport.input() is transport.input()
-    await session.close()
 
 
-async def test_the_transport_gives_the_id_of_a_client_its_on_client_connected_passed():
+async def test_the_transport_gives_the_id_of_a_client_its_on_client_connected_passed(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_out_enabled=True))
     connected = asyncio.Event()
     client_ids = []
@@ -2708,20 +2511,16 @@ async def test_the_transport_gives_the_id_of_a_client_its_on_client_connected_pa
     await within(start_alone(transport.output()))
 
     # Act
-    relay.sessions[0].publish([*ROOM, "alice"])
+    native.publish([*ROOM, "alice"])
     await within(connected.wait())
 
     # Assert
     assert client_ids == ["alice"]
     await transport.output().cleanup()
-    await session.close()
 
 
-async def test_a_participant_input_pushes_only_its_participants_audio_and_publishes_nothing():
+async def test_a_participant_input_pushes_only_its_participants_audio_and_publishes_nothing(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [OpusEncoder().encode(tone(0.04), SAMPLE_RATE)]
     participant_input = MoqWasmParticipantInput(
@@ -2740,19 +2539,17 @@ async def test_a_participant_input_pushes_only_its_participants_audio_and_publis
     assert subscribed == [MoqWasmTrack("alice", "audio", "audio")]
     assert not native.media_broadcasts
     assert not [call for call in native.calls if call[0] in ("announce", "watch_namespaces", "publish_track")]
-    await session.close()
 
 
 @pytest.mark.parametrize("input_kind", ["transport", "participant"])
 @pytest.mark.parametrize(
     "source_channels, frequencies", [(2, (440, 1000)), (1, (440, 440))], ids=["stereo", "mono upmixed"]
 )
-async def test_a_stereo_input_pushes_stereo_audio_of_a_participant(input_kind, source_channels, frequencies):
+async def test_a_stereo_input_pushes_stereo_audio_of_a_participant(
+    input_kind, source_channels, frequencies, session, native,
+):
     # Arrange: alice publishes a 440 Hz tone on the left and a 1 kHz tone on the right, or a 440 Hz
     # tone in mono, to an input taking stereo
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     if source_channels == 2:
         pcm = stereo_tone(0.2, 48_000)
@@ -2778,15 +2575,11 @@ async def test_a_stereo_input_pushes_stereo_audio_of_a_participant(input_kind, s
     assert len(left) >= 0.15 * 48_000
     assert abs(dominant_frequency(left, 48_000) - frequencies[0]) < 20
     assert abs(dominant_frequency(right, 48_000) - frequencies[1]) < 20
-    await session.close()
 
 
 @pytest.mark.parametrize("input_kind", ["transport", "participant"])
-async def test_an_input_keeps_the_params_it_was_built_with(input_kind):
+async def test_an_input_keeps_the_params_it_was_built_with(input_kind, session, native):
     # Arrange: a mono input whose params the caller turns to stereo once it is built
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     packets = OpusEncoder().encode(sine(0.2, 48_000, frequency=440.0).tobytes(), 48_000)
     native.tracks["audio"] = [[*packets, STAY_OPEN]]
@@ -2805,15 +2598,13 @@ async def test_an_input_keeps_the_params_it_was_built_with(input_kind):
     # Assert: the audio is decoded and labelled mono, as when the input was built
     audio = [frame for frame in down if isinstance(frame, UserAudioRawFrame)]
     assert audio and {frame.num_channels for frame in audio} == {1}
-    await session.close()
 
 
 @pytest.mark.parametrize("terminal", [EndFrame, CancelFrame])
-async def test_a_participant_input_set_up_in_a_second_pipeline_fails_its_setup_and_receives_nothing(terminal):
+async def test_a_participant_input_set_up_in_a_second_pipeline_fails_its_setup_and_receives_nothing(
+    terminal, session, native,
+):
     # Arrange: the input ran in a pipeline that an EndFrame or a CancelFrame ended
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN] for _ in range(2)]
     native.tracks["audio"] = [[*OpusEncoder().encode(tone(0.04), SAMPLE_RATE), STAY_OPEN] for _ in range(2)]
     participant_input = MoqWasmParticipantInput(
@@ -2839,14 +2630,10 @@ async def test_a_participant_input_set_up_in_a_second_pipeline_fails_its_setup_a
     assert len(errors) == 1 and "ran in a pipeline already" in errors[0].error
     assert not participant_input.is_usable
     assert [name for _, name in native.subscribed] == ["audio"]
-    await session.close()
 
 
-async def test_a_pipeline_built_again_from_the_transport_after_a_cancel_frame_opens_the_room_again():
+async def test_a_pipeline_built_again_from_the_transport_after_a_cancel_frame_opens_the_room_again(session, native):
     # Arrange: the transport's processors ran in a pipeline that a CancelFrame ended
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_in_enabled=True, data_out_tracks={"status": 60}))
     first = (transport.input(), transport.output())
     await within(run_test(Pipeline(list(first)), frames_to_send=[SleepFrame(0.1), CancelFrame()], send_end_frame=False))
@@ -2861,16 +2648,11 @@ async def test_a_pipeline_built_again_from_the_transport_after_a_cancel_frame_op
     assert native.writers["status"].objects == [(b"again", True)]
     assert native.calls.count(("watch_namespaces", ROOM)) == 2
     assert native.calls.count(("unannounce", [*ROOM, "bot"])) == 2
-    await session.close()
 
 
-async def test_an_output_run_again_after_a_stop_frame_ends_the_media_senders_of_its_first_run():
+async def test_an_output_run_again_after_a_stop_frame_ends_the_media_senders_of_its_first_run(session, native):
     # Arrange: a StopFrame stopped the output's first pipeline, which keeps it running
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     output = transport.output()
     await within(run_test(output, frames_to_send=[SleepFrame(0.1), StopFrame()], send_end_frame=False))
@@ -2882,18 +2664,14 @@ async def test_an_output_run_again_after_a_stop_frame_ends_the_media_senders_of_
     await within(run_test(again, frames_to_send=[speech, SleepFrame(0.3)]))
 
     # Assert: the first run's audio task ended, and the second run wrote the speech
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert again is output
     assert first_audio_task is not None and first_audio_task.done()
     assert len(source.audio_timestamps) * OPUS_FRAME_MICROS >= 80_000
-    await session.close()
 
 
-async def test_a_participant_input_run_again_after_a_stop_frame_keeps_one_subscription_to_each_track():
+async def test_a_participant_input_run_again_after_a_stop_frame_keeps_one_subscription_to_each_track(session, native):
     # Arrange: a StopFrame stopped the input's first pipeline, which keeps it running
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["prompt"] = [[b"first", STAY_OPEN] for _ in range(2)]
     participant_input = MoqWasmParticipantInput(
         RemoteBroadcast(session, [*ROOM, "alice"]), MoqWasmInputParams(data_in_tracks=["prompt"])
@@ -2906,14 +2684,10 @@ async def test_a_participant_input_run_again_after_a_stop_frame_keeps_one_subscr
     # Assert: the track was subscribed to once, and that subscription ended with the input
     assert [name for _, name in native.subscribed] == ["prompt"]
     assert all(subscription.closed for subscription in native.subscriptions)
-    await session.close()
 
 
-async def test_a_pipeline_built_again_from_the_transport_after_its_room_was_refused_is_usable():
+async def test_a_pipeline_built_again_from_the_transport_after_its_room_was_refused_is_usable(session, native):
     # Arrange: the relay refused the room's SUBSCRIBE_NAMESPACE, which cancelled the first pipeline
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.refuse_watch = True
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, audio_in_enabled=True, data_out_tracks={"status": 60}))
     runner = WorkerRunner(handle_sigint=False)
@@ -2936,15 +2710,11 @@ async def test_a_pipeline_built_again_from_the_transport_after_its_room_was_refu
     assert not [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert all(processor.is_usable for processor in processors)
     assert native.writers["status"].objects == [(b"accepted", True)]
-    await session.close()
 
 
 @pytest.mark.parametrize("asked_for", [False, True])
-async def test_a_participant_input_not_streaming_on_start_pushes_audio_only_once_asked(asked_for):
+async def test_a_participant_input_not_streaming_on_start_pushes_audio_only_once_asked(asked_for, session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     speaking = asyncio.Event()
     native.tracks["audio"] = [[speaking, *OpusEncoder().encode(tone(0.4), SAMPLE_RATE), STAY_OPEN]]
@@ -2960,14 +2730,12 @@ async def test_a_participant_input_not_streaming_on_start_pushes_audio_only_once
 
     # Assert
     assert any(isinstance(frame, UserAudioRawFrame) for frame in down) == asked_for
-    await session.close()
 
 
-async def test_the_rooms_audio_is_subscribed_to_only_once_streaming_starts_for_present_and_later_participants():
+async def test_the_rooms_audio_is_subscribed_to_only_once_streaming_starts_for_present_and_later_participants(
+    session, native,
+):
     # Arrange: alice is in the room
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN], [AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[*OpusEncoder().encode(tone(0.04), SAMPLE_RATE), STAY_OPEN] for _ in range(2)]
     sink = RecordingSink()
@@ -2986,16 +2754,12 @@ async def test_the_rooms_audio_is_subscribed_to_only_once_streaming_starts_for_p
     assert subscribed_before == []
     assert {participant for _, _, participant in sink.audio} == {"alice", "bob"}
     await room.stop("input")
-    await session.close()
 
 
 @pytest.mark.parametrize("asked_for", [False, True])
-async def test_a_transport_not_streaming_on_start_subscribes_to_audio_only_once_asked(asked_for):
+async def test_a_transport_not_streaming_on_start_subscribes_to_audio_only_once_asked(asked_for, session, native):
     # Arrange: the pipeline turns streaming on start off after making the transport; alice is in
     # the room
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[*OpusEncoder().encode(tone(0.04), SAMPLE_RATE), STAY_OPEN]]
     native.publish([*ROOM, "alice"])
@@ -3009,14 +2773,10 @@ async def test_a_transport_not_streaming_on_start_subscribes_to_audio_only_once_
     # Assert
     assert any(isinstance(frame, UserAudioRawFrame) for frame in down) == asked_for
     assert bool(native.subscribed) == asked_for
-    await session.close()
 
 
-async def test_a_participant_input_reads_whether_to_stream_audio_on_start_when_it_starts():
+async def test_a_participant_input_reads_whether_to_stream_audio_on_start_when_it_starts(session, native):
     # Arrange: the pipeline turns streaming on start off after making the input
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[*OpusEncoder().encode(tone(0.04), SAMPLE_RATE), STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -3031,7 +2791,6 @@ async def test_a_participant_input_reads_whether_to_stream_audio_on_start_when_i
     # Assert
     assert not any(isinstance(frame, UserAudioRawFrame) for frame in down)
     assert native.subscribed == []
-    await session.close()
 
 
 async def test_a_participant_inputs_failed_track_goes_upstream_as_a_non_fatal_error_frame():
@@ -3068,11 +2827,8 @@ def video_frames(count: int) -> list[bytes]:
     return [b"".join(encoder.encode(picture(value * 10), SIZE, "RGB")) for value in range(count)]
 
 
-async def test_an_image_request_is_answered_by_the_next_picture_of_a_source_received_for_requests_only():
+async def test_an_image_request_is_answered_by_the_next_picture_of_a_source_received_for_requests_only(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [video_frames(3)]
     sink = RecordingSink()
@@ -3089,15 +2845,13 @@ async def test_an_image_request_is_answered_by_the_next_picture_of_a_source_rece
     assert [(p.request, p.location.object_id) for p in sink.pictures] == [(request, 0)]
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_an_image_request_is_answered_by_the_newest_picture_and_not_by_the_older_ones_replayed_before_it():
+async def test_an_image_request_is_answered_by_the_newest_picture_and_not_by_the_older_ones_replayed_before_it(
+    session, native,
+):
     # Arrange: the relay holds objects 0 to 2 of the current group, which the subscription replays
     # for the decoder before the live object 3
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     frames = video_frames(4)
     native.current_groups["video"] = [video_object(0, index, frames[index]) for index in range(3)]
@@ -3116,15 +2870,13 @@ async def test_an_image_request_is_answered_by_the_newest_picture_and_not_by_the
     assert [(p.request, p.location.object_id) for p in sink.pictures] == [(request, 2)]
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_an_image_request_is_not_answered_by_a_delayed_group_older_than_the_pictures_seen_before_it():
+async def test_an_image_request_is_not_answered_by_a_delayed_group_older_than_the_pictures_seen_before_it(
+    session, native,
+):
     # Arrange: a source passed on at every picture, whose group 3 arrives before group 2, delayed,
     # and group 4
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     encoder = VideoEncoder("H264", *SIZE, 30)
 
@@ -3153,15 +2905,13 @@ async def test_an_image_request_is_not_answered_by_a_delayed_group_older_than_th
     assert answering.location.group_id == 4
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_an_image_request_made_before_a_new_subscription_is_answered_by_its_pictures_from_group_0():
+async def test_an_image_request_made_before_a_new_subscription_is_answered_by_its_pictures_from_group_0(
+    session, native,
+):
     # Arrange: a source passed on at every picture, whose first subscription brings group 5 and
     # ends, as when alice's page leaves; the page taking over starts its groups at 0 again
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     first, second = (b"".join(VideoEncoder("H264", *SIZE, 30).encode(picture(value), SIZE, "RGB")) for value in (50, 0))
     leaving = asyncio.Event()
@@ -3183,14 +2933,10 @@ async def test_an_image_request_made_before_a_new_subscription_is_answered_by_it
     assert answering.location.group_id == 0
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_a_request_whose_picture_is_being_delivered_when_the_participant_leaves_gets_an_error():
+async def test_a_request_whose_picture_is_being_delivered_when_the_participant_leaves_gets_an_error(session, native):
     # Arrange: the sink holds the picture answering the request
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*video_frames(3), STAY_OPEN]]
     sink = RecordingSink()
@@ -3214,15 +2960,11 @@ async def test_a_request_whose_picture_is_being_delivered_when_the_participant_l
 
     # Assert
     assert sink.unanswered == [(request, "alice left")]
-    await session.close()
 
 
-async def test_a_request_whose_picture_a_paused_input_dropped_gets_an_error_after_a_while(monkeypatch):
+async def test_a_request_whose_picture_a_paused_input_dropped_gets_an_error_after_a_while(monkeypatch, session, native):
     # Arrange: a StopFrame paused the input before alice's camera sends its pictures
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 0.1)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     sending = asyncio.Event()
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[sending, *video_frames(3), STAY_OPEN]]
@@ -3245,10 +2987,11 @@ async def test_a_request_whose_picture_a_paused_input_dropped_gets_an_error_afte
     # Assert
     assert results == [{"error": "no picture of camera of alice came in time"}]
     await within(participant_input.cleanup())
-    await session.close()
 
 
-async def test_a_request_whose_delivery_outlived_its_wait_and_whose_track_was_replaced_gets_an_error(monkeypatch):
+async def test_a_request_whose_delivery_outlived_its_wait_and_whose_track_was_replaced_gets_an_error(
+    monkeypatch, session, native,
+):
     # Arrange: the sink holds the picture answering the request past its wait; alice's second
     # catalog renames her camera track, which sends no picture
     timed_out = asyncio.Event()
@@ -3265,9 +3008,6 @@ async def test_a_request_whose_delivery_outlived_its_wait_and_whose_track_was_re
 
     monkeypatch.setattr(asyncio, "sleep", sleep)
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 0.05)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     renaming = asyncio.Event()
     renamed = catalog_payload({"name": "camera2", "role": "video", "packaging": "loc", "codec": "avc1.42e01f", "bitrate": 1000000, "framerate": 30, "isLive": True})
     native.tracks["catalog"] = [[VIDEO_CATALOG, renaming, renamed, STAY_OPEN]]
@@ -3298,14 +3038,10 @@ async def test_a_request_whose_delivery_outlived_its_wait_and_whose_track_was_re
     assert sink.unanswered == [(request, "no picture of camera of alice came in time")]
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
-async def test_an_image_request_for_a_source_not_received_starts_receiving_that_track():
+async def test_an_image_request_for_a_source_not_received_starts_receiving_that_track(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*video_frames(2), STAY_OPEN]]
     sink = RecordingSink()
@@ -3322,14 +3058,12 @@ async def test_an_image_request_for_a_source_not_received_starts_receiving_that_
     assert ("on_track_subscribed", MoqWasmTrack("alice", "video", "video")) in sink.events
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_a_request_for_someone_not_in_the_room_and_one_waiting_when_the_participant_leaves_get_an_error():
+async def test_a_request_for_someone_not_in_the_room_and_one_waiting_when_the_participant_leaves_get_an_error(
+    session, native,
+):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[catalog_payload(), STAY_OPEN]]
     sink = RecordingSink()
     room = Room(session, room_options(video_in=True), sink)
@@ -3349,15 +3083,13 @@ async def test_a_request_for_someone_not_in_the_room_and_one_waiting_when_the_pa
     assert [error for _, error in sink.unanswered] == ["no participant carol", "bob left"]
     assert sink.unanswered[1][0] is waiting
     await room.stop("input")
-    await session.close()
 
 
-async def test_a_request_for_a_source_the_catalog_has_no_track_for_gets_an_error_after_a_while(monkeypatch):
+async def test_a_request_for_a_source_the_catalog_has_no_track_for_gets_an_error_after_a_while(
+    monkeypatch, session, native,
+):
     # Arrange: alice's catalog has no video track
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 0.05)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     sink = RecordingSink()
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_in=True), sink)
@@ -3376,18 +3108,16 @@ async def test_a_request_for_a_source_the_catalog_has_no_track_for_gets_an_error
     assert sink.unanswered == [(request, "alice has no screen track")]
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
 @pytest.mark.parametrize(
     ("packaging", "codec"), [("cmaf", "avc1.42e01f"), ("loc", "xyz1")], ids=["not loc", "not decodable"]
 )
-async def test_a_named_video_track_the_transport_cannot_decode_is_not_subscribed_to(monkeypatch, packaging, codec):
+async def test_a_named_video_track_the_transport_cannot_decode_is_not_subscribed_to(
+    monkeypatch, packaging, codec, session, native,
+):
     # Arrange: alice's screen track is CMAF, or in a codec PyAV does not decode
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 0.05)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     screen = {"name": "screen", "role": "video", "packaging": packaging, "codec": codec, "bitrate": 1000000, "framerate": 30, "isLive": True}
     native.tracks["catalog"] = [[catalog_payload(screen), STAY_OPEN]]
     native.tracks["screen"] = [[STAY_OPEN]]
@@ -3406,7 +3136,6 @@ async def test_a_named_video_track_the_transport_cannot_decode_is_not_subscribed
     assert sink.unanswered == [(request, "alice has no screen track")]
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
 @pytest.mark.parametrize(
@@ -3417,12 +3146,9 @@ async def test_a_named_video_track_the_transport_cannot_decode_is_not_subscribed
     ],
     ids=["no catalog", "refused subscribe"],
 )
-async def test_a_request_no_picture_answers_gets_an_error_after_a_while(monkeypatch, catalogs, error):
+async def test_a_request_no_picture_answers_gets_an_error_after_a_while(monkeypatch, catalogs, error, session, native):
     # Arrange: alice publishes no catalog, or the relay refuses the SUBSCRIBE to her camera
     monkeypatch.setattr(_participant, "IMAGE_REQUEST_TIMEOUT_SECONDS", 0.1)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = catalogs
     sink = RecordingSink()
     receiver = ParticipantReceiver(RemoteBroadcast(session, [*ROOM, "alice"]), receive_options(video_in=True), sink)
@@ -3440,14 +3166,10 @@ async def test_a_request_no_picture_answers_gets_an_error_after_a_while(monkeypa
     assert sink.unanswered == [(request, error)]
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
-async def test_requests_waiting_on_a_failed_track_or_made_after_the_participant_left_get_an_error():
+async def test_requests_waiting_on_a_failed_track_or_made_after_the_participant_left_get_an_error(session, native):
     # Arrange: a video track no decoder takes
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[catalog_payload({"name": "video", "role": "video", "packaging": "loc", "codec": "xyz1", "bitrate": 1000000, "framerate": 30, "isLive": True}), STAY_OPEN]]
     native.tracks["video"] = [[b"frame"]]
     sink = RecordingSink()
@@ -3466,14 +3188,10 @@ async def test_requests_waiting_on_a_failed_track_or_made_after_the_participant_
     # Assert
     assert [error for _, error in sink.unanswered] == ["receiving video of alice failed", "alice left"]
     assert sink.unanswered[0][0] is waiting
-    await session.close()
 
 
-async def test_a_captured_source_passes_pictures_until_it_is_released():
+async def test_a_captured_source_passes_pictures_until_it_is_released(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*video_frames(2), STAY_OPEN]]
     sink = RecordingSink()
@@ -3495,7 +3213,6 @@ async def test_a_captured_source_passes_pictures_until_it_is_released():
     assert native.subscriptions[-1].closed
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
 @pytest.mark.parametrize(
@@ -3503,11 +3220,9 @@ async def test_a_captured_source_passes_pictures_until_it_is_released():
     [(15, False, 15), (None, False, EVERY_PICTURE), (30, True, ON_REQUEST_ONLY), (0, False, ON_REQUEST_ONLY)],
 )
 async def test_capturing_a_participants_video_receives_it_at_the_framerate_pipecat_means(
-    monkeypatch, framerate, on_request_only, rate
+    monkeypatch, framerate, on_request_only, rate, session,
 ):
     # Arrange: a framerate of 0 is pipecat's deprecated way to ask for request-only pictures
-    relay = FakeRelay()
-    session = await open_session(relay)
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, video_in_enabled=True))
     captured = []
 
@@ -3526,7 +3241,6 @@ async def test_capturing_a_participants_video_receives_it_at_the_framerate_pipec
     assert captured == [("alice", "camera", rate)]
     deprecated = [warning for warning in warned if issubclass(warning.category, DeprecationWarning)]
     assert [warning.filename for warning in deprecated] == ([__file__] if framerate == 0 else [])
-    await session.close()
 
 
 def test_a_camera_captured_at_its_own_framerate_passes_on_as_many_jittery_pictures_as_pipecats_sampler(monkeypatch):
@@ -3552,10 +3266,10 @@ def test_a_camera_captured_at_its_own_framerate_passes_on_as_many_jittery_pictur
     assert passed >= pipecat_passed
 
 
-async def test_an_input_without_video_passes_image_requests_on_and_an_output_passes_on_messages_it_does_not_write():
+async def test_an_input_without_video_passes_image_requests_on_and_an_output_passes_on_messages_it_does_not_write(
+    session,
+):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, data_out_tracks={"status": 60}))
     request = UserImageRequestFrame(user_id="camera")
     message = OutputTransportMessageFrame(message=MoqWasmTrackObject("command", b"stop"))
@@ -3568,14 +3282,10 @@ async def test_an_input_without_video_passes_image_requests_on_and_an_output_pas
     # Assert
     assert request in up
     assert down.count(message) == 1 and down.count(urgent) == 1
-    await session.close()
 
 
-async def test_an_urgent_message_going_upstream_reaches_the_output_upstream_that_writes_it():
+async def test_an_urgent_message_going_upstream_reaches_the_output_upstream_that_writes_it(session, native):
     # Arrange: two transports' outputs in one pipeline, the first writing the transcript track
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     first = MoqWasmTransport(session, MoqWasmParams(room=ROOM, participant_id="a", data_out_tracks={"transcript": 60}))
     second = MoqWasmTransport(session, MoqWasmParams(room=ROOM, participant_id="b", data_out_tracks={"status": 60}))
     urgent = OutputTransportMessageUrgentFrame(message=MoqWasmTrackObject("transcript", b"hello"))
@@ -3592,14 +3302,10 @@ async def test_an_urgent_message_going_upstream_reaches_the_output_upstream_that
     # Assert: the second output passed it on upstream, not back downstream
     assert native.writers["transcript"].objects == [(b"hello", True)]
     assert urgent not in down
-    await session.close()
 
 
-async def test_a_data_track_reaches_the_sink_as_messages_with_their_location():
+async def test_a_data_track_reaches_the_sink_as_messages_with_their_location(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["prompt"] = [[b"first", b"second", STAY_OPEN]]
     sink = RecordingSink()
@@ -3618,14 +3324,10 @@ async def test_a_data_track_reaches_the_sink_as_messages_with_their_location():
     ]
     running.cancel()
     await within(asyncio.gather(running, return_exceptions=True))
-    await session.close()
 
 
-async def test_transport_messages_write_the_bots_tracks_and_event_timelines():
+async def test_transport_messages_write_the_bots_tracks_and_event_timelines(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     room = Room(session, room_options(data_out_tracks={"status": 60}, event_timelines_out={"events": 60}), RecordingSink())
     await room.start("output")
 
@@ -3642,14 +3344,10 @@ async def test_transport_messages_write_the_bots_tracks_and_event_timelines():
     assert native.writers["status"].objects == [(b"ready", True)]
     assert [json.loads(payload) for payload, _ in native.writers["events"].objects] == [[], [{"L": [1, 2], "data": {"answer": "yes"}}]]
     await room.stop("output")
-    await session.close()
 
 
-async def test_a_transport_with_video_but_no_listed_source_follows_the_room_for_requests():
+async def test_a_transport_with_video_but_no_listed_source_follows_the_room_for_requests(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*video_frames(2), STAY_OPEN]]
     sink = RecordingSink()
@@ -3665,13 +3363,10 @@ async def test_a_transport_with_video_but_no_listed_source_follows_the_room_for_
     # Assert
     assert sink.pictures[0].request.user_id == "alice"
     await room.stop("input")
-    await session.close()
 
 
-async def test_the_room_reports_when_no_participant_came_for_the_empty_timeout():
+async def test_the_room_reports_when_no_participant_came_for_the_empty_timeout(session):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True, empty_timeout=0.05), sink)
 
@@ -3682,14 +3377,12 @@ async def test_the_room_reports_when_no_participant_came_for_the_empty_timeout()
     # Assert
     assert ("on_room_empty",) in sink.events
     await room.stop("input")
-    await session.close()
 
 
-async def test_a_room_receiving_nothing_reports_its_participants_and_when_it_is_empty_without_subscribing():
+async def test_a_room_receiving_nothing_reports_its_participants_and_when_it_is_empty_without_subscribing(
+    session, native,
+):
     # Arrange: the bot only speaks
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     sink = RecordingSink()
     room = Room(session, room_options(audio_out=True, empty_timeout=0.1), sink)
     await room.start("output")
@@ -3708,32 +3401,25 @@ async def test_a_room_receiving_nothing_reports_its_participants_and_when_it_is_
     ]
     assert not [call for call in native.calls if call[0] in ("subscribe", "subscribe_current_group")]
     await room.stop("output")
-    await session.close()
 
 
-async def test_the_room_does_not_report_empty_when_the_connection_is_lost():
+async def test_the_room_does_not_report_empty_when_the_connection_is_lost(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     sink = RecordingSink()
     room = Room(session, room_options(audio_in=True, empty_timeout=0.2), sink)
     await room.start("input")
 
     # Act
-    relay.sessions[0].drop()
+    native.drop()
     await asyncio.sleep(0.4)
 
     # Assert
     assert ("on_room_empty",) not in sink.events
     await room.stop("input")
-    await session.close()
 
 
-async def test_a_participant_inputs_pictures_carry_their_location_and_video_source():
+async def test_a_participant_inputs_pictures_carry_their_location_and_video_source(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*video_frames(2), STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -3748,7 +3434,6 @@ async def test_a_participant_inputs_pictures_carry_their_location_and_video_sour
     pictures = [frame for frame in down if isinstance(frame, UserImageRawFrame)]
     assert pictures and pictures[0].transport_source == "camera"
     assert pictures[0].metadata["location"].object_id == 0
-    await session.close()
 
 
 async def test_the_bots_speech_reaches_another_room_through_a_relay(relay_url):
@@ -3783,10 +3468,8 @@ async def test_the_bots_speech_reaches_another_room_through_a_relay(relay_url):
         await session.close()
 
 
-async def test_every_audio_object_the_output_publishes_carries_its_audio_level():
+async def test_every_audio_object_the_output_publishes_carries_its_audio_level(session, native):
     # Arrange: 60 ms of silence then 60 ms of a 440 Hz tone, written by the transport's output
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = MoqWasmParams(
         room=ROOM, audio_out_enabled=True, audio_out_sample_rate=48_000, audio_out_end_silence_secs=0
     )
@@ -3801,12 +3484,11 @@ async def test_every_audio_object_the_output_publishes_carries_its_audio_level()
 
     # Assert: every object carries a level; silence is 127 without voice activity, and the tone
     # has louder levels with voice activity
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(source.audio_levels) == len(source.audio_timestamps) >= 6
     assert all(level is not None for level, _ in source.audio_levels)
     assert source.audio_levels[0] == (127, False)
     assert any(level <= 50 and voice_activity for level, voice_activity in source.audio_levels)
-    await session.close()
 
 
 async def test_the_outputs_published_audio_carries_loc_audio_levels_through_a_relay(relay_url):
@@ -3931,21 +3613,19 @@ async def test_a_participant_switching_its_tracks_again_and_again_keeps_only_the
         await session.close()
 
 
-async def test_each_packet_of_speech_is_written_at_most_100_ms_ahead_of_the_clock():
+async def test_each_packet_of_speech_is_written_at_most_100_ms_ahead_of_the_clock(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     room = Room(session, room_options(audio_out=True), RecordingSink())
     await room.start("output")
-    native = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     ahead_when_written: list[int] = []
-    push_audio = native.push_audio
+    push_audio = source.push_audio
 
     def record_ahead(data: bytes, timestamp_micros: int, **level) -> None:
         ahead_when_written.append(timestamp_micros - _now_micros())
         push_audio(data, timestamp_micros, **level)
 
-    native.push_audio = record_ahead
+    source.push_audio = record_ahead
 
     # Act: half a second of speech in one chunk
     await room.write_audio(tone(0.5), SAMPLE_RATE)
@@ -3954,23 +3634,20 @@ async def test_each_packet_of_speech_is_written_at_most_100_ms_ahead_of_the_cloc
     assert len(ahead_when_written) >= 24
     assert max(ahead_when_written) <= MAX_AUDIO_AHEAD_MICROS + OPUS_FRAME_MICROS + 15_000
     await room.stop("output")
-    await session.close()
 
 
-async def test_an_interruption_stops_the_speech_being_written_but_not_uninterruptible_speech():
+async def test_an_interruption_stops_the_speech_being_written_but_not_uninterruptible_speech(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     room = Room(session, room_options(audio_out=True), RecordingSink())
     await room.start("output")
-    native = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
 
     # Act
     speaking = asyncio.create_task(room.write_audio(tone(1.0), SAMPLE_RATE))
     await asyncio.sleep(0.15)
     room.interrupt_audio()
     await within(speaking)
-    interrupted = len(native.audio_timestamps)
+    interrupted = len(source.audio_timestamps)
     announcing = asyncio.create_task(room.write_audio(tone(0.3), SAMPLE_RATE, interruptible=False))
     await asyncio.sleep(0.05)
     room.interrupt_audio()
@@ -3978,18 +3655,15 @@ async def test_an_interruption_stops_the_speech_being_written_but_not_uninterrup
 
     # Assert: about 250 ms of the second of speech was written, and all of the uninterruptible one
     assert interrupted * OPUS_FRAME_MICROS <= 400_000
-    assert len(native.audio_timestamps) - interrupted >= 14
+    assert len(source.audio_timestamps) - interrupted >= 14
     await room.stop("output")
-    await session.close()
 
 
-async def test_speech_an_interruption_cut_short_is_reported_as_not_written():
+async def test_speech_an_interruption_cut_short_is_reported_as_not_written(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     room = Room(session, room_options(audio_out=True), RecordingSink())
     await room.start("output")
-    native = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
 
     # Act: the interruption comes while the speech waits for the clock
     speaking = asyncio.create_task(room.write_audio(tone(1.0), SAMPLE_RATE))
@@ -3999,9 +3673,8 @@ async def test_speech_an_interruption_cut_short_is_reported_as_not_written():
 
     # Assert
     assert written is False
-    assert 0 < len(native.audio_timestamps) * OPUS_FRAME_MICROS < 1_000_000
+    assert 0 < len(source.audio_timestamps) * OPUS_FRAME_MICROS < 1_000_000
     await room.stop("output")
-    await session.close()
 
 
 async def test_media_the_media_source_dropped_once_the_session_ended_is_reported_as_not_written():
@@ -4064,10 +3737,10 @@ def frames_switching_rates() -> list[OutputAudioRawFrame]:
 @pytest.mark.parametrize(
     "frames, output_rate", [(frames_switching_channels, SAMPLE_RATE), (frames_switching_rates, 48_000)]
 )
-async def test_speech_whose_channel_count_or_rate_changes_is_published_at_its_pitch(frames, output_rate):
+async def test_speech_whose_channel_count_or_rate_changes_is_published_at_its_pitch(
+    frames, output_rate, session, native,
+):
     # Arrange: 200 ms of a 1 kHz tone, in frames whose channel count or rate changes
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = MoqWasmParams(
         room=ROOM, audio_out_enabled=True, audio_out_sample_rate=output_rate, audio_out_end_silence_secs=0
     )
@@ -4077,7 +3750,7 @@ async def test_speech_whose_channel_count_or_rate_changes_is_published_at_its_pi
     _, up = await within(run_test(transport.output(), frames_to_send=[*frames(), TTSStoppedFrame(), SleepFrame(0.3)]))
 
     # Assert: all of it was written, and nearly all its energy is at 1 kHz
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     decoder = OpusDecoder(SAMPLE_RATE)
     decoded = np.frombuffer(b"".join(decoder.decode(call[1]) for call in source.calls if call[0] == "push_audio"), np.int16)
     spectrum = np.abs(np.fft.rfft(decoded.astype(np.float64))) ** 2
@@ -4085,7 +3758,6 @@ async def test_speech_whose_channel_count_or_rate_changes_is_published_at_its_pi
     assert not [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert len(source.audio_timestamps) * OPUS_FRAME_MICROS >= 200_000
     assert spectrum[np.abs(frequencies - 1000) < 100].sum() > 0.9 * spectrum.sum()
-    await session.close()
 
 
 def stereo_tone(seconds: float, sample_rate: int) -> bytes:
@@ -4097,11 +3769,9 @@ def dominant_frequency(samples: np.ndarray, sample_rate: int) -> float:
     return float(np.fft.rfftfreq(len(samples), 1 / sample_rate)[spectrum.argmax()])
 
 
-async def test_a_stereo_output_publishes_stereo_opus_also_after_the_speech_ended():
+async def test_a_stereo_output_publishes_stereo_opus_also_after_the_speech_ended(session, native):
     # Arrange: two utterances of a 440 Hz tone on the left and a 1 kHz tone on the right, the
     # second written by the encoder that replaced the first one's at its end
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = MoqWasmParams(
         room=ROOM,
         audio_out_enabled=True,
@@ -4118,7 +3788,7 @@ async def test_a_stereo_output_publishes_stereo_opus_also_after_the_speech_ended
 
     # Assert: the catalog says stereo, every packet is stereo (the TOC byte's s flag, RFC 6716
     # §3.1), and each channel kept its own tone
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     packets = [call[1] for call in source.calls if call[0] == "push_audio"]
     decoder = av.CodecContext.create("opus", "r")
     left, right = np.concatenate(
@@ -4129,16 +3799,11 @@ async def test_a_stereo_output_publishes_stereo_opus_also_after_the_speech_ended
     assert all(packet[0] & 0x04 for packet in packets)
     assert abs(dominant_frequency(left, 48_000) - 440) < 20
     assert abs(dominant_frequency(right, 48_000) - 1000) < 20
-    await session.close()
 
 
-async def test_resampled_speech_keeps_its_frame_class_and_interruptible_flag():
+async def test_resampled_speech_keeps_its_frame_class_and_interruptible_flag(session):
     # Arrange: uninterruptible TTS speech at 24 kHz through a 16 kHz output
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     speech = TTSAudioRawFrame(audio=sine(0.1, 24_000).tobytes(), sample_rate=24_000, num_channels=1, context_id="reply")
     speech.interruptible = False
@@ -4152,16 +3817,13 @@ async def test_resampled_speech_keeps_its_frame_class_and_interruptible_flag():
     assert sum(chunk.num_frames for chunk in chunks) >= 0.1 * SAMPLE_RATE
     assert all(isinstance(chunk, TTSAudioRawFrame) and not chunk.interruptible for chunk in chunks)
     assert {chunk.sample_rate for chunk in chunks} == {SAMPLE_RATE}
-    await session.close()
 
 
-async def test_audio_that_is_no_pcm_of_one_or_two_channels_is_reported_and_the_audio_after_it_is_written():
+async def test_audio_that_is_no_pcm_of_one_or_two_channels_is_reported_and_the_audio_after_it_is_written(
+    session, native,
+):
     # Arrange: three channels, then a tone
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     three_channels = OutputAudioRawFrame(audio=bytes(6 * 160), sample_rate=SAMPLE_RATE, num_channels=3)
     speech = OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1)
@@ -4171,20 +3833,15 @@ async def test_audio_that_is_no_pcm_of_one_or_two_channels_is_reported_and_the_a
 
     # Assert
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(errors) == 1 and "cannot write audio" in errors[0].error and not errors[0].fatal
     assert len(source.audio_timestamps) * OPUS_FRAME_MICROS >= 80_000
-    await session.close()
 
 
-async def test_an_output_ending_gracefully_writes_the_last_partial_chunk_of_its_speech():
+async def test_an_output_ending_gracefully_writes_the_last_partial_chunk_of_its_speech(session, native):
     # Arrange: 40 ms of silence, pipecat's chunk, then 10 ms of tone, less than a chunk, and no
     # silence after it
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     silence = bytes(int(0.04 * SAMPLE_RATE) * 2)
     speech = OutputAudioRawFrame(audio=silence + tone(0.01), sample_rate=SAMPLE_RATE, num_channels=1)
@@ -4193,12 +3850,11 @@ async def test_an_output_ending_gracefully_writes_the_last_partial_chunk_of_its_
     await within(run_test(transport.output(), frames_to_send=[speech]))
 
     # Assert: the tone was written
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     decoder = OpusDecoder(SAMPLE_RATE)
     decoded = b"".join(decoder.decode(call[1]) for call in source.calls if call[0] == "push_audio")
     assert len(source.audio_timestamps) * OPUS_FRAME_MICROS >= 50_000
     assert np.abs(np.frombuffer(decoded, np.int16)).max() > 2000
-    await session.close()
 
 
 def fail_media_publishing_soon(relay: FakeRelay) -> None:
@@ -4208,13 +3864,10 @@ def fail_media_publishing_soon(relay: FakeRelay) -> None:
     asyncio.get_running_loop().call_later(0.1, fail_publishing)
 
 
-async def test_an_output_whose_last_packet_cannot_be_written_reports_it_and_still_ends_the_pipeline(virtual_room_clock):
+@pytest.mark.usefixtures("virtual_room_clock")
+async def test_an_output_whose_last_packet_cannot_be_written_reports_it_and_still_ends_the_pipeline(relay, session):
     # Arrange: publishing the bot's audio fails while 10 ms of speech waits for the EndFrame
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     speech = OutputAudioRawFrame(audio=tone(0.01), sample_rate=SAMPLE_RATE, num_channels=1)
 
@@ -4226,16 +3879,14 @@ async def test_an_output_whose_last_packet_cannot_be_written_reports_it_and_stil
     # Assert: the failure went upstream as an ErrorFrame, and the room was left
     assert any(isinstance(frame, ErrorFrame) and "media publishing stopped" in frame.error for frame in up)
     assert ("media_close", [*ROOM, "bot"]) in relay.sessions[0].calls
-    await session.close()
 
 
 @pytest.mark.parametrize("processor", ["input", "output"])
 @pytest.mark.parametrize("terminal", [EndFrame, CancelFrame])
-async def test_a_room_that_fails_to_be_withdrawn_is_reported_and_the_terminal_frame_still_goes_on(processor, terminal):
+async def test_a_room_that_fails_to_be_withdrawn_is_reported_and_the_terminal_frame_still_goes_on(
+    processor, terminal, session, native,
+):
     # Arrange: the relay refuses to withdraw the transport's broadcast
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
 
     async def refuse_unannounce(namespace: list[str]) -> None:
         raise RuntimeError("withdrawal refused")
@@ -4255,15 +3906,11 @@ async def test_a_room_that_fails_to_be_withdrawn_is_reported_and_the_terminal_fr
     assert frame in downstream.frames
     assert len(errors) == 1 and "cannot leave the room" in errors[0].error and "withdrawal refused" in errors[0].error
     assert started.is_usable
-    await session.close()
 
 
-async def test_an_input_only_worker_reports_the_room_it_fails_to_withdraw_at_an_end_frame():
+async def test_an_input_only_worker_reports_the_room_it_fails_to_withdraw_at_an_end_frame(session, native):
     # Arrange: the relay refuses to withdraw the broadcast of a transport whose only processor is
     # its input
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
 
     async def refuse_unannounce(namespace: list[str]) -> None:
         raise RuntimeError("withdrawal refused")
@@ -4289,13 +3936,10 @@ async def test_an_input_only_worker_reports_the_room_it_fails_to_withdraw_at_an_
 
     # Assert
     assert [error.error for error in errors] == ["cannot leave the room: withdrawal refused"]
-    await session.close()
 
 
-async def test_a_message_that_cannot_be_written_is_reported_and_the_messages_after_it_are_written():
+async def test_a_message_that_cannot_be_written_is_reported_and_the_messages_after_it_are_written(session, native):
     # Arrange: a record JSON cannot carry, then an object of a data track
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = MoqWasmParams(room=ROOM, data_out_tracks={"status": 60}, event_timelines_out={"events": 60})
     transport = MoqWasmTransport(session, params)
     unserializable = OutputTransportMessageFrame(message=MoqWasmEventRecord("events", {"data": object()}))
@@ -4307,21 +3951,14 @@ async def test_a_message_that_cannot_be_written_is_reported_and_the_messages_aft
     # Assert
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert len(errors) == 1 and "cannot write the message" in errors[0].error
-    assert relay.sessions[0].writers["status"].objects == [(b"ready", True)]
-    await session.close()
+    assert native.writers["status"].objects == [(b"ready", True)]
 
 
 async def test_a_picture_that_cannot_be_encoded_is_reported_and_the_pictures_after_it_are_written():
     # Arrange: a grayscale picture, which the encoder does not take, then an RGB one
     relay = FakeRelay()
     session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params(audio_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     grayscale = OutputImageRawFrame(image=bytes(SIZE[0] * SIZE[1]), size=SIZE, format="L")
     rgb = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
@@ -4353,19 +3990,11 @@ BGR_PICTURE = bytes(320 * 240 * 3)
     ],
 )
 async def test_a_picture_pipecat_cannot_resize_is_dropped_before_its_video_sender_and_the_pictures_after_it_are_written(
-    malformed, live
+    malformed, live, session, native,
 ):
     # Arrange: a picture pipecat's video sender would fail to resize to the output's size, then a
     # valid one
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        video_out_enabled=True,
-        video_out_is_live=live,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_is_live=live)
     transport = MoqWasmTransport(session, params)
     rgb = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
 
@@ -4374,25 +4003,16 @@ async def test_a_picture_pipecat_cannot_resize_is_dropped_before_its_video_sende
 
     # Assert
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(errors) == 1 and "cannot write a picture" in errors[0].error and not errors[0].fatal
     assert "push_video" in [call[0] for call in source.calls]
-    await session.close()
 
 
 @pytest.mark.parametrize("color_format", [None, ""])
 @pytest.mark.parametrize("live", [True, False])
-async def test_a_picture_without_a_color_format_is_resized_and_written_as_rgb(color_format, live):
+async def test_a_picture_without_a_color_format_is_resized_and_written_as_rgb(color_format, live, session, native):
     # Arrange: an RGB picture half the output's size, without its color format
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        video_out_enabled=True,
-        video_out_is_live=live,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_is_live=live)
     transport = MoqWasmTransport(session, params)
     half = (SIZE[0] // 2, SIZE[1] // 2)
     unlabelled = OutputImageRawFrame(image=bytes(half[0] * half[1] * 3), size=half, format=color_format)
@@ -4401,28 +4021,16 @@ async def test_a_picture_without_a_color_format_is_resized_and_written_as_rgb(co
     _, up = await within(run_test(transport.output(), frames_to_send=[unlabelled, SleepFrame(0.2)]))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert not [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert "push_video" in [call[0] for call in source.calls]
-    await session.close()
 
 
-async def test_media_whose_publishing_failed_is_reported_once_and_dropped_after_it(virtual_room_clock):
+@pytest.mark.usefixtures("virtual_room_clock")
+async def test_media_whose_publishing_failed_is_reported_once_and_dropped_after_it(relay, session):
     # Arrange: publishing the bot's media fails before it speaks and shows pictures; the output
     # writes a data track too
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        audio_out_enabled=True,
-        audio_out_sample_rate=SAMPLE_RATE,
-        audio_out_end_silence_secs=0,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-        data_out_tracks={"status": 60},
-    )
+    params = speaking_params(data_out_tracks={"status": 60})
     transport = MoqWasmTransport(session, params)
     output = transport.output()
 
@@ -4438,18 +4046,12 @@ async def test_media_whose_publishing_failed_is_reported_once_and_dropped_after_
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert len(errors) == 1 and "media publishing stopped" in errors[0].error
     assert output.is_usable
-    await session.close()
 
 
-async def test_an_output_whose_media_publishing_failed_with_nothing_else_to_write_ends_the_pipeline():
+async def test_an_output_whose_media_publishing_failed_with_nothing_else_to_write_ends_the_pipeline(session, native):
     # Arrange: an output that publishes speech alone, in a worker that cancels its pipeline once a
     # processor is unusable
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     output = MoqWasmTransport(session, params).output()
     worker = PipelineWorker(
         Pipeline([output]),
@@ -4476,16 +4078,12 @@ async def test_an_output_whose_media_publishing_failed_with_nothing_else_to_writ
         await asyncio.gather(running, return_exceptions=True)
     assert len(errors) == 1 and "media publishing stopped" in errors[0].error
     assert not output.is_usable
-    await session.close()
 
 
-async def test_speech_dropped_after_its_media_source_failed_is_not_passed_on_as_sent(virtual_room_clock):
+@pytest.mark.usefixtures("virtual_room_clock")
+async def test_speech_dropped_after_its_media_source_failed_is_not_passed_on_as_sent(relay, session):
     # Arrange: publishing the bot's audio fails before it speaks
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
 
     fail_media_publishing_soon(relay)
@@ -4498,17 +4096,12 @@ async def test_speech_dropped_after_its_media_source_failed_is_not_passed_on_as_
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert len(errors) == 1 and "media publishing stopped" in errors[0].error
     assert not [frame for frame in down if isinstance(frame, OutputAudioRawFrame)]
-    await session.close()
 
 
-async def test_a_finished_utterance_writes_its_ending_before_a_later_interruption():
+async def test_a_finished_utterance_writes_its_ending_before_a_later_interruption(session, native):
     # Arrange: one chunk of speech, 20 ms of silence then 20 ms of tone, ends with a
     # TTSStoppedFrame; an interruption comes once the output wrote it
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     silence = bytes(int(0.02 * SAMPLE_RATE) * 2)
     speech = OutputAudioRawFrame(audio=silence + tone(0.02), sample_rate=SAMPLE_RATE, num_channels=1)
@@ -4522,20 +4115,17 @@ async def test_a_finished_utterance_writes_its_ending_before_a_later_interruptio
     await within(running)
 
     # Assert: the tone was written
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     decoder = OpusDecoder(SAMPLE_RATE)
     decoded = b"".join(decoder.decode(call[1]) for call in source.calls if call[0] == "push_audio")
     assert np.abs(np.frombuffer(decoded, np.int16)).max() > 2000
-    await session.close()
 
 
-async def test_an_interruption_between_uninterruptible_chunks_keeps_what_the_encoder_holds_of_them():
+async def test_an_interruption_between_uninterruptible_chunks_keeps_what_the_encoder_holds_of_them(session, native):
     # Arrange: two 15 ms chunks of uninterruptible speech make one packet together
-    relay = FakeRelay()
-    session = await open_session(relay)
     room = Room(session, room_options(audio_out=True), RecordingSink())
     await room.start("output")
-    native = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     reference = OpusEncoder()
     expected = [*reference.encode(tone(0.015), SAMPLE_RATE), *reference.encode(tone(0.015), SAMPLE_RATE)]
 
@@ -4546,19 +4136,16 @@ async def test_an_interruption_between_uninterruptible_chunks_keeps_what_the_enc
 
     # Assert
     assert len(expected) == 1
-    assert len(native.audio_timestamps) == len(expected)
+    assert len(source.audio_timestamps) == len(expected)
     await room.stop("output")
-    await session.close()
 
 
-async def test_an_interruption_after_interruptible_speech_keeps_the_uninterruptible_speech_before_it():
+async def test_an_interruption_after_interruptible_speech_keeps_the_uninterruptible_speech_before_it(session, native):
     # Arrange: 30 ms of uninterruptible speech, a packet and a half, then 5 ms of
     # interruptible speech
-    relay = FakeRelay()
-    session = await open_session(relay)
     room = Room(session, room_options(audio_out=True), RecordingSink())
     await room.start("output")
-    native = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     await room.write_audio(tone(0.03), SAMPLE_RATE, interruptible=False)
     await room.write_audio(tone(0.005), SAMPLE_RATE)
 
@@ -4566,9 +4153,8 @@ async def test_an_interruption_after_interruptible_speech_keeps_the_uninterrupti
     room.interrupt_audio()
 
     # Assert: all of the uninterruptible speech was written
-    assert len(native.audio_timestamps) * OPUS_FRAME_MICROS >= 30_000
+    assert len(source.audio_timestamps) * OPUS_FRAME_MICROS >= 30_000
     await room.stop("output")
-    await session.close()
 
 
 async def test_a_decode_read_that_timed_out_leaves_the_decoding_to_the_next_read():
@@ -4950,11 +4536,8 @@ async def test_length_prefixed_h264_without_a_video_config_decodes_with_the_one_
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(1, 0), (1, 1), (1, 2)]
 
 
-async def test_following_pictures_decodes_length_prefixed_h264_with_the_video_config_given():
+async def test_following_pictures_decodes_length_prefixed_h264_with_the_video_config_given(session, native):
     # Arrange: no object of the avcC H.264 track carries the Video Config
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     encoder = VideoEncoder("H264", *SIZE, 30)
     config, group = length_prefixed_group(encoder, 2)
     native.tracks["camera"] = [[video_object(4, object_id, payload) for object_id, payload in enumerate(group)] + [STAY_OPEN]]
@@ -4966,15 +4549,13 @@ async def test_following_pictures_decodes_length_prefixed_h264_with_the_video_co
 
     # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(4, 0), (4, 1)]
-    await session.close()
 
 
-async def test_following_pictures_decodes_a_later_subscription_with_the_video_config_an_earlier_one_brought():
+async def test_following_pictures_decodes_a_later_subscription_with_the_video_config_an_earlier_one_brought(
+    session, native,
+):
     # Arrange: only the first object of the avcC H.264 track carries the Video Config; the first
     # subscription brings it and ends, and the next one joins at a group without one
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     encoder = VideoEncoder("H264", *SIZE, 30)
     config, group_0 = length_prefixed_group(encoder, 1)
     _, group_1 = length_prefixed_group(encoder, 2)
@@ -4989,15 +4570,11 @@ async def test_following_pictures_decodes_a_later_subscription_with_the_video_co
 
     # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(0, 0), (1, 0), (1, 1)]
-    await session.close()
 
 
-async def test_following_pictures_starts_at_the_group_whose_first_object_carries_the_only_video_config():
+async def test_following_pictures_starts_at_the_group_whose_first_object_carries_the_only_video_config(session, native):
     # Arrange: the relay holds the first object of the group, which alone carries the Video Config of
     # the avcC H.264 track; live objects come from the group's second on
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     encoder = VideoEncoder("H264", *SIZE, 30)
     units = [length_prefixed(b"".join(encoder.encode(picture(value), SIZE, "RGB"))) for value in (0, 10, 20)]
     sps, pps, _ = units[0]
@@ -5012,14 +4589,10 @@ async def test_following_pictures_starts_at_the_group_whose_first_object_carries
 
     # Assert
     assert [(d.location.group_id, d.location.object_id) for d in decoded] == [(7, 0), (7, 1)]
-    await session.close()
 
 
-async def test_followed_pictures_a_group_holds_back_come_at_its_end_of_group():
+async def test_followed_pictures_a_group_holds_back_come_at_its_end_of_group(session, native):
     # Arrange: the track stays open after the group, so only its End of Group flushes its decoder
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     (group,) = b_frame_groups(1, 6)
     objects = [video_object(0, object_id, payload) for object_id, (payload, _) in enumerate(group)]
     native.tracks["camera"] = [[*objects, video_object(0, len(group), b"", status=END_OF_GROUP), STAY_OPEN]]
@@ -5032,14 +4605,12 @@ async def test_followed_pictures_a_group_holds_back_come_at_its_end_of_group():
     # Assert
     values = [round(d.picture.to_ndarray(format="rgb24").mean() / 10) * 10 for d in decoded]
     assert values == [index * 10 for index in range(6)]
-    await session.close()
 
 
-async def test_closed_followed_pictures_keep_no_decoder_but_the_video_config_they_learned(video_decoders):
+async def test_closed_followed_pictures_keep_no_decoder_but_the_video_config_they_learned(
+    video_decoders, session, native,
+):
     # Arrange: the group stays open, so its decoder lives until the pictures are closed
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     config, group = length_prefixed_group(VideoEncoder("H264", *SIZE, 30), 2)
     native.tracks["camera"] = [
         [video_object(0, 0, group[0], extension_headers=[(VIDEO_CONFIG_ID, config)]), video_object(0, 1, group[1]), STAY_OPEN]
@@ -5055,11 +4626,10 @@ async def test_closed_followed_pictures_keep_no_decoder_but_the_video_config_the
     # Assert
     assert [decoder for decoder in video_decoders if decoder() is not None] == []
     assert pictures.config == config
-    await session.close()
 
 
 async def test_closed_followed_pictures_return_once_the_decode_in_flight_finished_keeping_no_picture(
-    monkeypatch, kept_media
+    monkeypatch, kept_media, session, native,
 ):
     # Arrange: the worker decodes the second object until the gate opens, as the pictures are closed
     gate = threading.Event()
@@ -5073,9 +4643,6 @@ async def test_closed_followed_pictures_return_once_the_decode_in_flight_finishe
         return take(self, video_object)
 
     monkeypatch.setattr(codecs._PictureDecoder, "take", gated)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["camera"] = [[*video_frames(2), STAY_OPEN]]
     pictures = follow_pictures(RemoteBroadcast(session, [*ROOM, "alice"]), "camera", "avc1.42e01f")
     await within(anext(pictures))
@@ -5096,7 +4663,6 @@ async def test_closed_followed_pictures_return_once_the_decode_in_flight_finishe
     assert not closed_before_the_decode
     assert len(kept_media.pictures) == 3
     assert kept_media.alive() == (0, 0)
-    await session.close()
 
 
 HALF_SIZE = (SIZE[0] // 2, SIZE[1] // 2)
@@ -5490,11 +5056,8 @@ async def test_a_group_joined_midway_that_does_not_decode_is_skipped():
     assert decoded == []
 
 
-async def test_a_request_waiting_on_a_track_that_does_not_decode_gets_its_failure():
+async def test_a_request_waiting_on_a_track_that_does_not_decode_gets_its_failure(session, native):
     # Arrange: alice's camera sends H.264 without its parameter sets
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*undecodable_group(5), STAY_OPEN]]
     sink = RecordingSink()
@@ -5511,7 +5074,6 @@ async def test_a_request_waiting_on_a_track_that_does_not_decode_gets_its_failur
     assert [event[0] for event in sink.events].count("on_error") == 1
     running.cancel()
     await asyncio.gather(running, return_exceptions=True)
-    await session.close()
 
 
 async def raise_connection_error(result: dict) -> None:
@@ -5526,14 +5088,11 @@ async def await_a_cancelled_future(result: dict) -> None:
 
 @pytest.mark.parametrize("raising", [raise_connection_error, await_a_cancelled_future])
 async def test_a_raising_result_callback_leaves_the_other_requests_answered_and_the_failed_track_reported_and_retried(
-    monkeypatch, raising
+    monkeypatch, raising, session, native,
 ):
     # Arrange: two requests wait on alice's camera, which sends H.264 without its parameter sets;
     # the first one's callback raises
     monkeypatch.setattr(_participant, "RETRY_DELAY_SECONDS", 0.05)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[VIDEO_CATALOG, STAY_OPEN]]
     native.tracks["video"] = [[*undecodable_group(5), STAY_OPEN], [STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -5562,13 +5121,10 @@ async def test_a_raising_result_callback_leaves_the_other_requests_answered_and_
     assert errors == ["receiving video of alice failed"]
     await within(participant_input.stop(EndFrame()))
     await within(participant_input.cleanup())
-    await session.close()
 
 
-async def test_cancelling_the_answers_to_image_requests_stops_them_at_the_callback_being_awaited():
+async def test_cancelling_the_answers_to_image_requests_stops_them_at_the_callback_being_awaited(session):
     # Arrange: the first of two requests' callbacks waits
-    relay = FakeRelay()
-    session = await open_session(relay)
     participant_input = MoqWasmParticipantInput(RemoteBroadcast(session, [*ROOM, "alice"]), MoqWasmInputParams())
     called = asyncio.Event()
     answers: list[dict] = []
@@ -5591,7 +5147,6 @@ async def test_cancelling_the_answers_to_image_requests_stops_them_at_the_callba
     # Assert
     assert answering.cancelled()
     assert answers == []
-    await session.close()
 
 
 async def test_pictures_of_groups_whose_objects_interleave_are_all_decoded():
@@ -5763,11 +5318,9 @@ class RecordingMixer(BaseAudioMixer):
         return audio
 
 
-async def test_the_transport_keeps_the_audio_mixers_by_destination_it_was_built_with():
+async def test_the_transport_keeps_the_audio_mixers_by_destination_it_was_built_with(session):
     # Arrange: a stereo output whose mixer mapping the caller changes once it is built, as to a
     # SoundfileMixer the transport would have refused
-    relay = FakeRelay()
-    session = await open_session(relay)
     kept, replaced = RecordingMixer(), RecordingMixer()
     params = MoqWasmParams(room=ROOM, audio_out_enabled=True, audio_out_channels=2, audio_out_mixer={None: kept})
     transport = MoqWasmTransport(session, params)
@@ -5780,13 +5333,10 @@ async def test_the_transport_keeps_the_audio_mixers_by_destination_it_was_built_
 
     # Assert: the output mixed with the mixer it was built with
     assert kept.mixed and not replaced.mixed
-    await session.close()
 
 
-async def test_the_transport_keeps_the_room_it_was_built_with():
+async def test_the_transport_keeps_the_room_it_was_built_with(session, native):
     # Arrange: a caller that changes the room's list once the transport is built
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = MoqWasmParams(room=list(ROOM))
     transport = MoqWasmTransport(session, params)
     params.room[-1] = "elsewhere"
@@ -5795,10 +5345,8 @@ async def test_the_transport_keeps_the_room_it_was_built_with():
     await within(run_test(transport.input(), frames_to_send=[SleepFrame(0.2)]))
 
     # Assert: the transport published and followed the room it was built with
-    native = relay.sessions[0]
     assert ("watch_namespaces", ROOM) in native.calls
     assert ("announce", [*ROOM, "bot"]) in native.calls
-    await session.close()
 
 
 @pytest.mark.parametrize("input_kind", ["transport", "participant"])
@@ -5819,10 +5367,8 @@ def test_the_transport_refuses_audio_chunks_of_no_10_ms(chunks):
         MoqWasmTransport(SimpleNamespace(), MoqWasmParams(room=ROOM, audio_out_10ms_chunks=chunks))
 
 
-async def test_an_output_whose_audio_chunks_hold_no_sample_starts_no_sender_and_is_unusable():
+async def test_an_output_whose_audio_chunks_hold_no_sample_starts_no_sender_and_is_unusable(session):
     # Arrange: at 50 Hz, 10 ms of audio holds no sample, so pipecat's chunks would be empty
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = MoqWasmParams(room=ROOM, audio_out_enabled=True, audio_out_sample_rate=50)
     output = MoqWasmTransport(session, params).output()
 
@@ -5834,19 +5380,17 @@ async def test_an_output_whose_audio_chunks_hold_no_sample_starts_no_sender_and_
     assert output._media_senders == {}
     assert len(errors) == 1 and "no sample in 10 ms" in errors[0].error
     assert not output.is_usable
-    await session.close()
 
 
 def message_payloads(frames) -> list[bytes]:
     return [frame.message.payload for frame in frames if isinstance(frame, InputTransportMessageFrame)]
 
 
-async def test_a_participant_input_a_stop_frame_paused_pushes_no_message_until_the_next_pipeline_resumes_it():
+async def test_a_participant_input_a_stop_frame_paused_pushes_no_message_until_the_next_pipeline_resumes_it(
+    session, native,
+):
     # Arrange: alice's prompt track sends a message in the first run, one while a StopFrame paused
     # the input, and one once the next pipeline resumed it
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     paused, resumed = asyncio.Event(), asyncio.Event()
     native.tracks["prompt"] = [[b"first", paused, b"paused", resumed, b"resumed", STAY_OPEN]]
     participant_input = MoqWasmParticipantInput(
@@ -5867,17 +5411,12 @@ async def test_a_participant_input_a_stop_frame_paused_pushes_no_message_until_t
     assert message_payloads(first_run) == [b"first"]
     assert message_payloads(while_paused.frames) == []
     assert message_payloads(second_run) == [b"resumed"]
-    await session.close()
 
 
-async def test_audio_at_no_sample_rate_is_reported_and_the_speech_after_it_is_written_to_its_end():
+async def test_audio_at_no_sample_rate_is_reported_and_the_speech_after_it_is_written_to_its_end(session, native):
     # Arrange: 10 ms at a sample rate of 0, then 50 ms of speech, the last 10 ms of it short of
     # pipecat's chunk
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     no_rate = OutputAudioRawFrame(audio=tone(0.01), sample_rate=0, num_channels=1)
     speech = OutputAudioRawFrame(audio=tone(0.05), sample_rate=SAMPLE_RATE, num_channels=1)
@@ -5887,20 +5426,15 @@ async def test_audio_at_no_sample_rate_is_reported_and_the_speech_after_it_is_wr
 
     # Assert: the frame without a rate was reported, and all of the speech was written
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(errors) == 1 and "sample rate" in errors[0].error and not errors[0].fatal
     assert len(source.audio_timestamps) * OPUS_FRAME_MICROS >= 50_000
-    assert ("media_close", [*ROOM, "bot"]) in relay.sessions[0].calls
-    await session.close()
+    assert ("media_close", [*ROOM, "bot"]) in native.calls
 
 
-async def test_an_empty_audio_frame_at_another_rate_is_written_as_nothing_between_the_speech():
+async def test_an_empty_audio_frame_at_another_rate_is_written_as_nothing_between_the_speech(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     speech = OutputAudioRawFrame(audio=tone(0.05), sample_rate=SAMPLE_RATE, num_channels=1)
     empty = OutputAudioRawFrame(audio=b"", sample_rate=24_000, num_channels=1)
@@ -5910,20 +5444,17 @@ async def test_an_empty_audio_frame_at_another_rate_is_written_as_nothing_betwee
     _, up = await within(run_test(transport.output(), frames_to_send=[speech, empty, more_speech]))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert [frame for frame in up if isinstance(frame, ErrorFrame)] == []
     assert len(source.audio_timestamps) * OPUS_FRAME_MICROS >= 100_000
-    await session.close()
 
 
-async def test_an_output_whose_resampler_fails_at_the_end_of_the_speech_reports_it_and_still_ends(monkeypatch):
+async def test_an_output_whose_resampler_fails_at_the_end_of_the_speech_reports_it_and_still_ends(
+    monkeypatch, session, native,
+):
     # Arrange: flushing a resampler fails, as the output's EndFrame flushes what it holds of 100 ms
     # of speech
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     output = MoqWasmTransport(session, params).output()
     upstream, downstream = link_recorders(output)
     await within(start_alone(output))
@@ -5943,9 +5474,8 @@ async def test_an_output_whose_resampler_fails_at_the_end_of_the_speech_reports_
     errors = [frame for frame in upstream.frames if isinstance(frame, ErrorFrame)]
     assert end in downstream.frames
     assert errors and all("flush failed" in error.error and not error.fatal for error in errors)
-    assert ("media_close", [*ROOM, "bot"]) in relay.sessions[0].calls
+    assert ("media_close", [*ROOM, "bot"]) in native.calls
     await within(output.cleanup())
-    await session.close()
 
 
 def decoded_speech(source) -> np.ndarray:
@@ -5953,14 +5483,12 @@ def decoded_speech(source) -> np.ndarray:
     return np.frombuffer(b"".join(decoder.decode(call[1]) for call in source.calls if call[0] == "push_audio"), np.int16)
 
 
-async def test_an_output_a_stop_frame_stopped_writes_the_speech_before_it_and_the_speech_of_the_next_run():
+async def test_an_output_a_stop_frame_stopped_writes_the_speech_before_it_and_the_speech_of_the_next_run(
+    session, native,
+):
     # Arrange: pipecat's chunks of 40 ms, and 10 ms of speech at 24 kHz before the StopFrame, short
     # of a chunk and resampled to the output's 16 kHz
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     before_stop = OutputAudioRawFrame(audio=sine(0.01, 24_000).tobytes(), sample_rate=24_000, num_channels=1)
     after_resume = OutputAudioRawFrame(audio=tone(0.01), sample_rate=SAMPLE_RATE, num_channels=1)
@@ -5969,22 +5497,18 @@ async def test_an_output_a_stop_frame_stopped_writes_the_speech_before_it_and_th
     await within(
         run_test(transport.output(), frames_to_send=[before_stop, SleepFrame(0.1), StopFrame()], send_end_frame=False)
     )
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     stopped = decoded_speech(source)
     await within(run_test(transport.output(), frames_to_send=[SleepFrame(0.1), after_resume]))
 
     # Assert: the speech before the StopFrame was written at it, and the next run's after it
     assert np.abs(stopped).max() > 2000
     assert np.abs(decoded_speech(source)[len(stopped) :]).max() > 2000
-    await session.close()
 
 
-async def test_a_participant_input_resumed_by_a_pipeline_at_another_rate_pushes_audio_at_that_rate():
+async def test_a_participant_input_resumed_by_a_pipeline_at_another_rate_pushes_audio_at_that_rate(session, native):
     # Arrange: alice's speech, two packets in a first pipeline at 16 kHz that a StopFrame stops,
     # and two once a pipeline at 24 kHz resumed the input
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     resumed = asyncio.Event()
     packets = OpusEncoder().encode(tone(0.08), SAMPLE_RATE)
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
@@ -6017,7 +5541,6 @@ async def test_a_participant_input_resumed_by_a_pipeline_at_another_rate_pushes_
 
     assert audio(first_run) and {frame.sample_rate for frame in audio(first_run)} == {SAMPLE_RATE}
     assert audio(second_run) and {frame.sample_rate for frame in audio(second_run)} == {24_000}
-    await session.close()
 
 
 class RecordingFilter(BaseAudioFilter):
@@ -6060,11 +5583,8 @@ class BufferingFilter(BaseAudioFilter):
         return filtered
 
 
-async def test_a_participant_input_counts_the_samples_its_audio_filter_returned():
+async def test_a_participant_input_counts_the_samples_its_audio_filter_returned(session, native):
     # Arrange: alice speaks to an input whose filter buffers every other chunk
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     native.tracks["catalog"] = [[AUDIO_CATALOG, STAY_OPEN]]
     native.tracks["audio"] = [[*OpusEncoder().encode(tone(0.2), SAMPLE_RATE), STAY_OPEN]]
     params = MoqWasmInputParams(audio_in_enabled=True, audio_in_sample_rate=SAMPLE_RATE, audio_in_filter=BufferingFilter())
@@ -6077,16 +5597,14 @@ async def test_a_participant_input_counts_the_samples_its_audio_filter_returned(
     audio = [frame for frame in down if isinstance(frame, UserAudioRawFrame)]
     assert audio
     assert [frame.num_frames for frame in audio] == [len(frame.audio) // 2 for frame in audio]
-    await session.close()
 
 
 @pytest.mark.parametrize("processor", ["input", "output"])
-async def test_a_processor_stopped_resumed_and_ended_stops_its_audio_filter_after_each_start(processor):
+async def test_a_processor_stopped_resumed_and_ended_stops_its_audio_filter_after_each_start(
+    processor, session, native,
+):
     # Arrange: speech in a first pipeline at 16 kHz that a StopFrame stops, and in the pipeline at
     # 24 kHz that resumes the processor and ends
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     audio_filter = RecordingFilter()
     resumed = asyncio.Event()
     if processor == "input":
@@ -6123,23 +5641,13 @@ async def test_a_processor_stopped_resumed_and_ended_stops_its_audio_filter_afte
 
     # Assert: the filter filtered each run's speech at that run's rate, and was stopped after each
     assert audio_filter.calls == [("start", SAMPLE_RATE), ("filter",), ("stop",), ("start", 24_000), ("filter",), ("stop",)]
-    await session.close()
 
 
-async def test_a_live_output_writes_a_picture_synchronized_with_the_audio_once_the_speech_before_it_was_written():
+async def test_a_live_output_writes_a_picture_synchronized_with_the_audio_once_the_speech_before_it_was_written(
+    session, native,
+):
     # Arrange: 200 ms of speech, then a picture synchronized with it
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        audio_out_enabled=True,
-        audio_out_sample_rate=SAMPLE_RATE,
-        audio_out_end_silence_secs=0,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params()
     transport = MoqWasmTransport(session, params)
     speech = OutputAudioRawFrame(audio=tone(0.2), sample_rate=SAMPLE_RATE, num_channels=1)
     synced = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
@@ -6149,21 +5657,16 @@ async def test_a_live_output_writes_a_picture_synchronized_with_the_audio_once_t
     down, _ = await within(run_test(transport.output(), frames_to_send=[speech, synced, SleepFrame(0.5)]))
 
     # Assert: the picture was written after the speech and passed on
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     kinds = [call[0] for call in source.calls]
     assert "push_video" in kinds
     assert kinds[: kinds.index("push_video")].count("push_audio") >= 9
     assert [frame.id for frame in down if isinstance(frame, OutputImageRawFrame)] == [synced.id]
-    await session.close()
 
 
-async def test_a_live_output_writes_each_picture_of_a_sprite():
+async def test_a_live_output_writes_each_picture_of_a_sprite(session, native):
     # Arrange: a sprite of two pictures
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, video_out_enabled=True, video_out_is_live=True, video_out_width=SIZE[0], video_out_height=SIZE[1]
-    )
+    params = speaking_params(audio_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     sprite = SpriteFrame(images=[OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in (0, 255)])
 
@@ -6171,19 +5674,14 @@ async def test_a_live_output_writes_each_picture_of_a_sprite():
     _, up = await within(run_test(transport.output(), frames_to_send=[sprite, SleepFrame(0.3)]))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert not [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert [call[0] for call in source.calls].count("push_video") == 2
-    await session.close()
 
 
-async def test_a_live_output_writes_the_assistant_images_of_a_sprite_and_passes_none_on(monkeypatch):
+async def test_a_live_output_writes_the_assistant_images_of_a_sprite_and_passes_none_on(monkeypatch, session):
     # Arrange: a sprite of a picture between two assistant images
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, video_out_enabled=True, video_out_is_live=True, video_out_width=SIZE[0], video_out_height=SIZE[1]
-    )
+    params = speaking_params(audio_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     values = record_encoded_values(monkeypatch)
     middle = OutputImageRawFrame(image=picture(20), size=SIZE, format="RGB")
@@ -6195,22 +5693,12 @@ async def test_a_live_output_writes_the_assistant_images_of_a_sprite_and_passes_
     # Assert
     assert values == [10, 20, 30]
     assert not [frame for frame in down if isinstance(frame, AssistantImageRawFrame)]
-    await session.close()
 
 
-async def test_an_interruption_keeps_the_pictures_of_an_uninterruptible_sprite_a_live_output_queued():
+async def test_an_interruption_keeps_the_pictures_of_an_uninterruptible_sprite_a_live_output_queued(session, native):
     # Arrange: a live output at 10 pictures a second, which waits 100 ms before its first picture,
     # given an uninterruptible sprite of three pictures; the interruption comes before the first
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_framerate=10,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_framerate=10)
     transport = MoqWasmTransport(session, params)
     sprite = SpriteFrame(images=[OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in (0, 128, 255)])
     sprite.interruptible = False
@@ -6219,19 +5707,16 @@ async def test_an_interruption_keeps_the_pictures_of_an_uninterruptible_sprite_a
     await within(run_test(transport.output(), frames_to_send=[sprite, SleepFrame(0.03), InterruptionFrame(), SleepFrame(0.4)]))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == 3
-    await session.close()
 
 
-async def test_an_uninterruptible_picture_queued_as_an_interruption_replaces_the_live_video_task_is_written():
+async def test_an_uninterruptible_picture_queued_as_an_interruption_replaces_the_live_video_task_is_written(
+    session, native,
+):
     # Arrange: a live output, and an uninterruptible picture that comes once the interruption
     # cancelled the video task, before it created it again
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, video_out_enabled=True, video_out_is_live=True, video_out_width=SIZE[0], video_out_height=SIZE[1]
-    )
+    params = speaking_params(audio_out_enabled=False)
     output = MoqWasmTransport(session, params).output()
     await within(start_alone(output))
     sender = output._media_senders[None]
@@ -6250,21 +5735,18 @@ async def test_an_uninterruptible_picture_queued_as_an_interruption_replaces_the
     await within(sender.handle_interruptions(InterruptionFrame()))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     await until(lambda: len(source.video_timestamps) == 1)
     await within(output.cleanup())
-    await session.close()
 
 
-async def test_an_uninterruptible_picture_the_live_video_task_took_as_an_interruption_waited_is_written(monkeypatch):
+async def test_an_uninterruptible_picture_the_live_video_task_took_as_an_interruption_waited_is_written(
+    monkeypatch, session, native,
+):
     # Arrange: a live output whose encodes take 300 ms, writing an uninterruptible picture, and a
     # second one that comes while the interruption waits for the first, which the video task then
     # takes before the interruption cancels it
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, video_out_enabled=True, video_out_is_live=True, video_out_width=SIZE[0], video_out_height=SIZE[1]
-    )
+    params = speaking_params(audio_out_enabled=False)
     output = MoqWasmTransport(session, params).output()
     slow_encodes(monkeypatch, 0.3)
     values = record_encoded_values(monkeypatch)
@@ -6282,27 +5764,19 @@ async def test_an_uninterruptible_picture_the_live_video_task_took_as_an_interru
     await within(interrupting)
 
     # Assert: both pictures were pushed, once each
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     await until(lambda: len(source.video_timestamps) >= 2)
     await asyncio.sleep(0.4)
     assert len(source.video_timestamps) == 2
     await within(output.cleanup())
-    await session.close()
 
 
-async def test_an_interruption_during_a_drain_leaves_it_waiting_for_the_uninterruptible_pictures_the_new_video_task_writes():
+async def test_an_interruption_during_a_drain_leaves_it_waiting_for_the_uninterruptible_pictures_the_new_video_task_writes(
+    session, native,
+):
     # Arrange: a live output at 10 pictures a second, given the eight uninterruptible pictures of a
     # sprite, draining them as at an EndFrame
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_framerate=10,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_framerate=10)
     output = MoqWasmTransport(session, params).output()
     await within(start_alone(output))
     sender = output._media_senders[None]
@@ -6318,25 +5792,15 @@ async def test_an_interruption_during_a_drain_leaves_it_waiting_for_the_uninterr
     await within(draining)
 
     # Assert: the drain returned once the new video task wrote every picture
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == 8
     await within(output.cleanup())
-    await session.close()
 
 
-async def test_a_drain_that_timed_out_leaves_no_unretrieved_exception(monkeypatch):
+async def test_a_drain_that_timed_out_leaves_no_unretrieved_exception(monkeypatch, session):
     # Arrange: a live output at 10 pictures a second, given eight pictures, whose drain waits 0.1 s
     monkeypatch.setattr(_transport, "LIVE_VIDEO_DRAIN_TIMEOUT_SECONDS", 0.1)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_framerate=10,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_framerate=10)
     output = MoqWasmTransport(session, params).output()
     await within(start_alone(output))
     sender = output._media_senders[None]
@@ -6356,21 +5820,13 @@ async def test_a_drain_that_timed_out_leaves_no_unretrieved_exception(monkeypatc
     # Assert
     assert [context["message"] for context in reported] == []
     await within(output.cleanup())
-    await session.close()
 
 
-async def test_a_live_output_given_pictures_faster_than_its_framerate_drops_the_oldest_past_two_seconds(monkeypatch):
+async def test_a_live_output_given_pictures_faster_than_its_framerate_drops_the_oldest_past_two_seconds(
+    monkeypatch, session,
+):
     # Arrange: a live output at 10 pictures a second, which queues 20 at most, given 40 at once
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_framerate=10,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_framerate=10)
     transport = MoqWasmTransport(session, params)
     values = record_encoded_values(monkeypatch)
     pictures = [OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in range(40)]
@@ -6383,7 +5839,6 @@ async def test_a_live_output_given_pictures_faster_than_its_framerate_drops_the_
     assert 20 <= len(values) <= 22
     assert values[-20:] == list(range(20, 40))
     assert len(errors) == 1 and "faster than 10 a second" in errors[0].error
-    await session.close()
 
 
 def live_pictures(kind: str) -> tuple[Frame, int]:
@@ -6395,20 +5850,9 @@ def live_pictures(kind: str) -> tuple[Frame, int]:
 
 
 @pytest.mark.parametrize("kind", ["picture", "synchronized", "sprite"])
-async def test_a_live_output_ending_gracefully_writes_the_pictures_queued_before_its_end_frame(kind):
+async def test_a_live_output_ending_gracefully_writes_the_pictures_queued_before_its_end_frame(kind, session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        audio_out_enabled=True,
-        audio_out_sample_rate=SAMPLE_RATE,
-        audio_out_end_silence_secs=0,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params()
     transport = MoqWasmTransport(session, params)
     frame, count = live_pictures(kind)
 
@@ -6416,24 +5860,14 @@ async def test_a_live_output_ending_gracefully_writes_the_pictures_queued_before
     await within(run_test(transport.output(), frames_to_send=[frame]))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert [call[0] for call in source.calls].count("push_video") == count
-    await session.close()
 
 
-async def test_an_interruption_keeps_the_uninterruptible_pictures_a_live_output_queued_or_is_writing():
+async def test_an_interruption_keeps_the_uninterruptible_pictures_a_live_output_queued_or_is_writing(session, native):
     # Arrange: a live output paced at 10 pictures a second, given three uninterruptible pictures
     # around an interruptible one; the interruption comes as it writes the first
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_framerate=10,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_framerate=10)
     transport = MoqWasmTransport(session, params)
     pictures = [OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in (0, 64, 128, 255)]
     for index, frame in enumerate(pictures):
@@ -6443,16 +5877,13 @@ async def test_an_interruption_keeps_the_uninterruptible_pictures_a_live_output_
     await within(run_test(transport.output(), frames_to_send=[*pictures, SleepFrame(0.05), InterruptionFrame()]))
 
     # Assert: the uninterruptible pictures were written, the interruptible one was dropped
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert [call[0] for call in source.calls].count("push_video") == 3
-    await session.close()
 
 
 @pytest.mark.parametrize("kind", ["picture", "sprite"])
-async def test_an_output_ending_gracefully_writes_the_still_it_was_given_last(kind):
+async def test_an_output_ending_gracefully_writes_the_still_it_was_given_last(kind, session, native):
     # Arrange: an output that is not live, which shows a picture or a sprite as a still
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = MoqWasmParams(room=ROOM, video_out_enabled=True, video_out_width=SIZE[0], video_out_height=SIZE[1])
     transport = MoqWasmTransport(session, params)
     frame, _ = live_pictures(kind)
@@ -6461,9 +5892,8 @@ async def test_an_output_ending_gracefully_writes_the_still_it_was_given_last(ki
     await within(run_test(transport.output(), frames_to_send=[frame]))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert "push_video" in [call[0] for call in source.calls]
-    await session.close()
 
 
 @pytest.fixture
@@ -6484,13 +5914,11 @@ def slow_encodes(monkeypatch, seconds: float) -> None:
     monkeypatch.setattr(VideoEncoder, "encode", slow)
 
 
-async def test_an_output_ending_gracefully_writes_its_last_still_at_once_however_slow_its_framerate(monkeypatch):
+async def test_an_output_ending_gracefully_writes_its_last_still_at_once_however_slow_its_framerate(
+    monkeypatch, session, native,
+):
     # Arrange: an output that is not live, at a picture a second, whose encodes take 70 ms
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, video_out_enabled=True, video_out_framerate=1, video_out_width=SIZE[0], video_out_height=SIZE[1]
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_framerate=1, video_out_is_live=False)
     transport = MoqWasmTransport(session, params)
     slow_encodes(monkeypatch, 0.07)
     still = OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB")
@@ -6500,17 +5928,14 @@ async def test_an_output_ending_gracefully_writes_its_last_still_at_once_however
     _, up = await within(run_test(transport.output(), frames_to_send=[still]))
 
     # Assert: the still was written, without waiting for the next frame a second later
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == 1
     assert time.monotonic() - started < 0.8
     assert not [frame for frame in up if isinstance(frame, ErrorFrame)]
-    await session.close()
 
 
-async def test_an_output_ending_gracefully_reports_a_last_still_it_could_not_write_in_time(monkeypatch):
+async def test_an_output_ending_gracefully_reports_a_last_still_it_could_not_write_in_time(monkeypatch, session):
     # Arrange: an output that is not live whose encodes take longer than the second it waits
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = MoqWasmParams(room=ROOM, video_out_enabled=True, video_out_width=SIZE[0], video_out_height=SIZE[1])
     transport = MoqWasmTransport(session, params)
     slow_encodes(monkeypatch, 1.5)
@@ -6522,23 +5947,15 @@ async def test_an_output_ending_gracefully_reports_a_last_still_it_could_not_wri
     # Assert
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert len(errors) == 1 and "the last still was not written" in errors[0].error
-    await session.close()
 
 
 @pytest.mark.parametrize("live", [True, False])
-async def test_an_output_a_stop_frame_stopped_writes_the_pictures_it_was_given_before_it_runs_again(live):
+async def test_an_output_a_stop_frame_stopped_writes_the_pictures_it_was_given_before_it_runs_again(
+    live, session, native,
+):
     # Arrange: a live output at 10 pictures a second given five pictures, or one that is not live at
     # a picture a second given a still, then a StopFrame
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        video_out_enabled=True,
-        video_out_is_live=live,
-        video_out_framerate=10 if live else 1,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_is_live=live, video_out_framerate=10 if live else 1)
     transport = MoqWasmTransport(session, params)
     count = 5 if live else 1
     pictures = [OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in range(count)]
@@ -6549,16 +5966,13 @@ async def test_an_output_a_stop_frame_stopped_writes_the_pictures_it_was_given_b
     await within(run_test(transport.output(), frames_to_send=[SleepFrame(0.1)]))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == count
-    await session.close()
 
 
-async def test_a_pipeline_flush_returns_once_the_output_wrote_the_media_given_before_it():
+async def test_a_pipeline_flush_returns_once_the_output_wrote_the_media_given_before_it(session, native):
     # Arrange: an output in a running pipeline given 15 ms of speech, short of pipecat's chunk of
     # 40 ms and of an Opus packet, a synchronized picture and 20 live pictures at 30 a second
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params()).output()
     worker = PipelineWorker(Pipeline([output]), cancel_on_idle_timeout=False)
     runner = WorkerRunner(handle_sigint=False)
@@ -6570,7 +5984,7 @@ async def test_a_pipeline_flush_returns_once_the_output_wrote_the_media_given_be
 
     # Act
     flushed = await within(worker.flush_pipeline())
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     written = (len(source.audio_timestamps), len(source.video_timestamps))
     await worker.queue_frame(EndFrame())
     await within(running)
@@ -6579,7 +5993,6 @@ async def test_a_pipeline_flush_returns_once_the_output_wrote_the_media_given_be
     # written by then
     assert flushed
     assert written[0] > 0 and written[1] == 21
-    await session.close()
 
 
 class PassedOn(FrameProcessor):
@@ -6600,12 +6013,10 @@ async def run_worker(output: FrameProcessor, *after: FrameProcessor) -> tuple[Pi
     return worker, asyncio.create_task(runner.run())
 
 
-async def test_a_pipeline_flush_shows_the_still_given_before_it_and_not_one_given_after_it_first(monkeypatch):
+async def test_a_pipeline_flush_shows_the_still_given_before_it_and_not_one_given_after_it_first(monkeypatch, session):
     # Arrange: an output that is not live, at a picture a second, in a running pipeline given 300 ms
     # of speech and a still A, then a flush, then a still B 90 ms later, while the flush probe waits
     # behind the speech
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_is_live=False, video_out_framerate=1)).output()
     values = record_encoded_values(monkeypatch)
     worker, running = await run_worker(output)
@@ -6625,7 +6036,6 @@ async def test_a_pipeline_flush_shows_the_still_given_before_it_and_not_one_give
     assert flushed
     assert at_flush[:1] == [10]
     assert values.index(10) < values.index(20)
-    await session.close()
 
 
 class AroundTheFinalFlushProbe(FrameProcessor):
@@ -6648,12 +6058,10 @@ class AroundTheFinalFlushProbe(FrameProcessor):
             await self.push_frame(after)
 
 
-async def test_a_pipeline_flush_leaves_a_still_given_after_its_final_probe_to_the_video_task(monkeypatch):
+async def test_a_pipeline_flush_leaves_a_still_given_after_its_final_probe_to_the_video_task(monkeypatch, session):
     # Arrange: an output that is not live, at a picture a second, in a running pipeline given a
     # still A, then a flush whose final probe waits behind 100 ms of speech, then a still B whose
     # encode takes 1.2 s
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_is_live=False, video_out_framerate=1)).output()
     encode = VideoEncoder.encode
 
@@ -6683,14 +6091,11 @@ async def test_a_pipeline_flush_leaves_a_still_given_after_its_final_probe_to_th
     # Assert: the flush did not wait for B's encode, as B was given after its final probe
     assert flushed
     assert flush_seconds < 0.7
-    await session.close()
 
 
-async def test_a_pipeline_flush_waits_only_for_the_live_pictures_given_before_it():
+async def test_a_pipeline_flush_waits_only_for_the_live_pictures_given_before_it(session):
     # Arrange: a live output at 10 pictures a second in a running pipeline, given pictures at 20 a
     # second for 300 ms before a flush and on while it waits
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_framerate=10)).output()
     _, up = link_recorders(output)
     worker, running = await run_worker(output)
@@ -6720,18 +6125,15 @@ async def test_a_pipeline_flush_waits_only_for_the_live_pictures_given_before_it
     assert flushed
     assert elapsed < 1.5
     assert not [frame for frame in up.frames if isinstance(frame, ErrorFrame) and "not written" in frame.error]
-    await session.close()
 
 
-async def test_an_output_whose_speech_paused_writes_the_partial_chunk_the_pause_left_at_its_stop_frame(monkeypatch):
+async def test_an_output_whose_speech_paused_writes_the_partial_chunk_the_pause_left_at_its_stop_frame(
+    monkeypatch, session, native,
+):
     # Arrange: pipecat's chunks of 40 ms, 50 ms of speech whose last 10 ms are louder, and a pause
     # longer than the one after which pipecat's sender takes the bot as no longer speaking
     monkeypatch.setattr(base_output, "BOT_VAD_STOP_FALLBACK_SECS", 0.2)
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, audio_out_enabled=True, audio_out_sample_rate=SAMPLE_RATE, audio_out_end_silence_secs=0
-    )
+    params = speaking_params(video_out_enabled=False)
     output = MoqWasmTransport(session, params).output()
     quiet = (sine(0.04, SAMPLE_RATE) // 10).astype(np.int16)
     speech = np.concatenate([quiet, sine(0.01, SAMPLE_RATE, start=0.04)])
@@ -6742,11 +6144,10 @@ async def test_an_output_whose_speech_paused_writes_the_partial_chunk_the_pause_
         await within(run_test(output, frames_to_send=[frame, SleepFrame(0.5), StopFrame()], send_end_frame=False))
 
         # Assert: the louder 10 ms were written
-        source = relay.sessions[0].media_broadcasts[0].sources[0]
+        source = native.media_broadcasts[0].sources[0]
         assert np.abs(decoded_speech(source)).max() > 4000
     finally:
         await within(output.cleanup())
-        await session.close()
 
 
 def speaking_params(**overrides) -> MoqWasmParams:
@@ -6784,11 +6185,10 @@ def record_encoded_values(monkeypatch) -> list[int]:
 
 @pytest.mark.parametrize("live", [True, False])
 @pytest.mark.parametrize("chunks", [4, 1], ids=["partial chunk", "encoder tail"])
-async def test_a_synchronized_picture_is_timestamped_where_the_speech_before_it_ends(chunks, live, virtual_room_clock):
+@pytest.mark.usefixtures("virtual_room_clock")
+async def test_a_synchronized_picture_is_timestamped_where_the_speech_before_it_ends(chunks, live, session, native):
     # Arrange: 250 ms of speech, whose last 10 ms pipecat's chunk of 40 ms or, in chunks of 10 ms,
     # the Opus encoder holds as the picture comes, then a synchronized picture and 250 ms more
-    relay = FakeRelay()
-    session = await open_session(relay)
     transport = MoqWasmTransport(session, speaking_params(audio_out_10ms_chunks=chunks, video_out_is_live=live))
     before = OutputAudioRawFrame(audio=tone(0.25), sample_rate=SAMPLE_RATE, num_channels=1)
     after = OutputAudioRawFrame(audio=tone(0.25), sample_rate=SAMPLE_RATE, num_channels=1)
@@ -6797,17 +6197,14 @@ async def test_a_synchronized_picture_is_timestamped_where_the_speech_before_it_
     await within(run_test(transport.output(), frames_to_send=[before, synchronized(0), after]))
 
     # Assert: the picture is presented 10 ms into the 13th packet, where the speech before it ends
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert source.audio_timestamps[12] == source.audio_timestamps[0] + 12 * OPUS_FRAME_MICROS
     assert abs(source.video_timestamps[0] - (source.audio_timestamps[12] + 10_000)) <= 1_000
-    await session.close()
 
 
-async def test_a_synchronized_picture_after_speech_that_pauses_is_written_at_once(monkeypatch):
+async def test_a_synchronized_picture_after_speech_that_pauses_is_written_at_once(monkeypatch, session):
     # Arrange: 10 ms of speech, short of pipecat's chunk, a synchronized picture, then a pause with
     # no TTSStoppedFrame
-    relay = FakeRelay()
-    session = await open_session(relay)
     transport = MoqWasmTransport(session, speaking_params())
     pushed_at: list[float] = []
     push_video = FakeMediaSource.push_video
@@ -6826,16 +6223,14 @@ async def test_a_synchronized_picture_after_speech_that_pauses_is_written_at_onc
     # Assert: the picture was written well before the pause ended
     assert len(pushed_at) == 1
     assert pushed_at[0] - started < 0.3
-    await session.close()
 
 
+@pytest.mark.usefixtures("virtual_room_clock")
 async def test_a_synchronized_picture_carries_its_own_timestamp_past_the_live_pictures_queued(
-    monkeypatch, virtual_room_clock
+    monkeypatch, session, native,
 ):
     # Arrange: a live output at 5 pictures a second given three pictures, which take it 400 ms to
     # write, then 200 ms of speech and a synchronized picture
-    relay = FakeRelay()
-    session = await open_session(relay)
     transport = MoqWasmTransport(session, speaking_params(video_out_framerate=5))
     values = record_encoded_values(monkeypatch)
     queued = [OutputImageRawFrame(image=picture(value), size=SIZE, format="RGB") for value in (1, 2, 3)]
@@ -6846,21 +6241,19 @@ async def test_a_synchronized_picture_carries_its_own_timestamp_past_the_live_pi
 
     # Assert: the synchronized picture is presented where the speech ends, and the pictures written
     # after it follow it
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert sorted(values) == [1, 2, 3, 9] and len(source.video_timestamps) == 4
     stamped = dict(zip(values, source.video_timestamps))
     assert abs(stamped[9] - (source.audio_timestamps[0] + 200_000)) <= 1_000
     assert source.video_timestamps == sorted(set(source.video_timestamps))
-    await session.close()
 
 
+@pytest.mark.usefixtures("virtual_room_clock")
 async def test_synchronized_pictures_kept_through_an_interruption_keep_their_order_and_timestamps(
-    monkeypatch, virtual_room_clock
+    monkeypatch, session, native,
 ):
     # Arrange: uninterruptible speech and picture, interruptible speech and picture, the
     # interruption, then uninterruptible speech and picture again
-    relay = FakeRelay()
-    session = await open_session(relay)
     transport = MoqWasmTransport(session, speaking_params())
     values = record_encoded_values(monkeypatch)
 
@@ -6885,18 +6278,15 @@ async def test_synchronized_pictures_kept_through_an_interruption_keep_their_ord
 
     # Assert: the interruptible picture was dropped; the others came in order, the first where the
     # speech before it ends
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert values == [1, 3]
     assert abs(source.video_timestamps[0] - (source.audio_timestamps[0] + 200_000)) <= 1_000
     assert source.video_timestamps[0] < source.video_timestamps[1]
-    await session.close()
 
 
-async def test_a_synchronized_picture_released_before_an_interruption_is_passed_on_once_written():
+async def test_a_synchronized_picture_released_before_an_interruption_is_passed_on_once_written(session, native):
     # Arrange: 10 ms of speech, short of pipecat's chunk, then a synchronized picture, which pipecat
     # releases at once, and an interruption
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params()).output()
     speech = OutputAudioRawFrame(audio=tone(0.01), sample_rate=SAMPLE_RATE, num_channels=1)
     synced = synchronized(0)
@@ -6905,16 +6295,13 @@ async def test_a_synchronized_picture_released_before_an_interruption_is_passed_
     down, _ = await within(run_test(output, frames_to_send=[speech, synced, SleepFrame(0.2), InterruptionFrame()]))
 
     # Assert: the picture passed on is the one written
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == 1
     assert [frame.id for frame in down if isinstance(frame, OutputImageRawFrame)] == [synced.id]
-    await session.close()
 
 
-async def test_a_synchronized_picture_that_cannot_be_written_is_not_passed_on(monkeypatch):
+async def test_a_synchronized_picture_that_cannot_be_written_is_not_passed_on(monkeypatch, session):
     # Arrange: an encoder that fails
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params()).output()
 
     def failing(self, image: bytes, size, color_format: str) -> list[bytes]:
@@ -6929,24 +6316,12 @@ async def test_a_synchronized_picture_that_cannot_be_written_is_not_passed_on(mo
     # Assert: the failure was reported and the picture not passed on
     assert [frame for frame in down if isinstance(frame, OutputImageRawFrame)] == []
     assert any("the encoder failed" in frame.error for frame in up if isinstance(frame, ErrorFrame))
-    await session.close()
 
 
 @pytest.mark.parametrize("frame_seconds", [0.02, 0.04])
-async def test_pictures_synchronized_with_continuous_speech_do_not_lengthen_it(frame_seconds):
+async def test_pictures_synchronized_with_continuous_speech_do_not_lengthen_it(frame_seconds, session, native):
     # Arrange: 200 ms of speech in frames of 20 or 40 ms, each followed by a synchronized picture
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        audio_out_enabled=True,
-        audio_out_sample_rate=SAMPLE_RATE,
-        audio_out_end_silence_secs=0,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params()
     transport = MoqWasmTransport(session, params)
     count = round(0.2 / frame_seconds)
     frames = []
@@ -6961,17 +6336,13 @@ async def test_pictures_synchronized_with_continuous_speech_do_not_lengthen_it(f
 
     # Assert: the Opus packets last as long as the speech, give or take a packet, and every picture
     # was written
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert abs(len(source.audio_timestamps) * OPUS_FRAME_MICROS - 200_000) <= OPUS_FRAME_MICROS
     assert [call[0] for call in source.calls].count("push_video") == count
-    await session.close()
 
 
-async def test_transport_messages_with_a_presentation_timestamp_are_written_as_pipecat_presents_them():
+async def test_transport_messages_with_a_presentation_timestamp_are_written_as_pipecat_presents_them(session, native):
     # Arrange: a track object and an event record, each presented 1 ns after the pipeline started
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     params = MoqWasmParams(room=ROOM, data_out_tracks={"status": 60}, event_timelines_out={"events": 60})
     transport = MoqWasmTransport(session, params)
     messages = [
@@ -6988,7 +6359,6 @@ async def test_transport_messages_with_a_presentation_timestamp_are_written_as_p
     assert native.writers["status"].objects == [(b"ready", True)]
     assert [json.loads(payload) for payload, _ in native.writers["events"].objects] == [[], [{"L": [1, 2], "data": "yes"}]]
     assert [frame.id for frame in down] == [message.id for message in messages]
-    await session.close()
 
 
 def track_object_presented_at(seconds: float) -> OutputTransportMessageFrame:
@@ -6997,11 +6367,10 @@ def track_object_presented_at(seconds: float) -> OutputTransportMessageFrame:
     return message
 
 
-async def test_a_timestamped_transport_message_is_written_before_a_stop_frame_that_comes_before_it_is_due():
+async def test_a_timestamped_transport_message_is_written_before_a_stop_frame_that_comes_before_it_is_due(
+    session, native,
+):
     # Arrange: a track object presented 600 ms after the pipeline started, then a StopFrame at once
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     transport = MoqWasmTransport(session, MoqWasmParams(room=ROOM, data_out_tracks={"status": 60}))
     output = transport.output()
 
@@ -7011,15 +6380,11 @@ async def test_a_timestamped_transport_message_is_written_before_a_stop_frame_th
 
     # Assert
     assert native.writers["status"].objects == [(b"ready", True)]
-    await session.close()
 
 
-async def test_a_pipeline_flush_returns_once_the_output_wrote_a_timestamped_message_given_before_it():
+async def test_a_pipeline_flush_returns_once_the_output_wrote_a_timestamped_message_given_before_it(session, native):
     # Arrange: an output in a running pipeline given a track object presented 600 ms after the
     # pipeline started
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     output = MoqWasmTransport(session, MoqWasmParams(room=ROOM, data_out_tracks={"status": 60})).output()
     worker = PipelineWorker(Pipeline([output]), cancel_on_idle_timeout=False)
     runner = WorkerRunner(handle_sigint=False)
@@ -7036,14 +6401,10 @@ async def test_a_pipeline_flush_returns_once_the_output_wrote_a_timestamped_mess
     # Assert
     assert flushed
     assert written == [(b"ready", True)]
-    await session.close()
 
 
-async def test_a_timestamped_transport_message_for_another_destination_is_passed_on_unwritten():
+async def test_a_timestamped_transport_message_for_another_destination_is_passed_on_unwritten(session, native):
     # Arrange: a track object for a destination the transport has no sender for, presented in 60 s
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     params = MoqWasmParams(room=ROOM, data_out_tracks={"status": 60})
     transport = MoqWasmTransport(session, params)
     message = OutputTransportMessageFrame(message=MoqWasmTrackObject("status", b"ready"))
@@ -7056,7 +6417,6 @@ async def test_a_timestamped_transport_message_for_another_destination_is_passed
     # Assert
     assert native.writers["status"].objects == []
     assert [frame.id for frame in down] == [message.id]
-    await session.close()
 
 
 def presented_at(message: OutputTransportMessageFrame, seconds: float) -> OutputTransportMessageFrame:
@@ -7064,12 +6424,9 @@ def presented_at(message: OutputTransportMessageFrame, seconds: float) -> Output
     return message
 
 
-async def test_timed_and_untimed_transport_messages_behind_speech_are_written_once_in_frame_order():
+async def test_timed_and_untimed_transport_messages_behind_speech_are_written_once_in_frame_order(session, native):
     # Arrange: 300 ms of speech, then an untimed event record and one presented 1 ns after the
     # pipeline started, while pipecat's audio task still writes the speech
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     transport = MoqWasmTransport(session, speaking_params(video_out_enabled=False, event_timelines_out={"events": 60}))
     speech = OutputAudioRawFrame(audio=tone(0.3), sample_rate=SAMPLE_RATE, num_channels=1)
     draft = OutputTransportMessageFrame(message=MoqWasmEventRecord("events", {"data": "draft"}))
@@ -7082,7 +6439,6 @@ async def test_timed_and_untimed_transport_messages_behind_speech_are_written_on
     records = [json.loads(payload) for payload, _ in native.writers["events"].objects]
     assert records == [[], [{"data": "draft"}], [{"data": "final"}]]
     assert sorted(frame.id for frame in down if isinstance(frame, OutputTransportMessageFrame)) == sorted([draft.id, final.id])
-    await session.close()
 
 
 async def test_a_timestamped_object_continues_the_group_an_untimed_one_behind_speech_opened_through_a_relay(relay_url):
@@ -7122,19 +6478,10 @@ async def test_a_timestamped_object_continues_the_group_an_untimed_one_behind_sp
             await each.close()
 
 
-async def test_frames_for_another_destination_go_on_as_they_came_and_write_nothing():
+async def test_frames_for_another_destination_go_on_as_they_came_and_write_nothing(session, native):
     # Arrange: an urgent track object and speech at another sample rate, both for another
     # destination, then the output's own speech
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
-    params = MoqWasmParams(
-        room=ROOM,
-        audio_out_enabled=True,
-        audio_out_sample_rate=SAMPLE_RATE,
-        audio_out_end_silence_secs=0,
-        data_out_tracks={"status": 60},
-    )
+    params = speaking_params(video_out_enabled=False, data_out_tracks={"status": 60})
     transport = MoqWasmTransport(session, params)
     urgent = OutputTransportMessageUrgentFrame(message=MoqWasmTrackObject("status", b"elsewhere"))
     foreign_audio = tone(0.1, 48_000)
@@ -7152,7 +6499,6 @@ async def test_frames_for_another_destination_go_on_as_they_came_and_write_nothi
     passed = {frame.id: frame for frame in down}
     assert urgent.id in passed
     assert passed[foreign.id] is foreign and foreign.audio == foreign_audio and foreign.sample_rate == 48_000
-    await session.close()
 
 
 async def test_a_tts_stopped_frame_for_another_destination_leaves_the_outputs_speech_going():
@@ -7181,14 +6527,10 @@ async def test_a_tts_stopped_frame_for_another_destination_leaves_the_outputs_sp
     assert foreign.id in [frame.id for frame in down]
 
 
-async def test_a_cancel_frame_for_another_destination_leaves_the_output_running():
+async def test_a_cancel_frame_for_another_destination_leaves_the_output_running(session, native):
     # Arrange: an output queued frames as in a pipeline, without the processors around it, which
     # pipecat cancels with any CancelFrame; then a CancelFrame for another destination
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, video_out_enabled=True, video_out_is_live=True, video_out_width=SIZE[0], video_out_height=SIZE[1]
-    )
+    params = speaking_params(audio_out_enabled=False)
     output = MoqWasmTransport(session, params).output()
     _, down = link_recorders(output)
     setup = FrameProcessorSetup(clock=SystemClock(), task_manager=TaskManager(), pipeline_worker=SimpleNamespace())
@@ -7203,18 +6545,17 @@ async def test_a_cancel_frame_for_another_destination_leaves_the_output_running(
     await output.queue_frame(OutputImageRawFrame(image=picture(0), size=SIZE, format="RGB"))
 
     # Assert: the output wrote the picture after it, and the foreign frame went on
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     await until(lambda: len(source.video_timestamps) == 1)
     assert foreign.id in [frame.id for frame in down.frames]
     await within(output.cleanup())
-    await session.close()
 
 
-async def test_an_interruption_waiting_for_an_uninterruptible_picture_writes_no_more_interruptible_speech(monkeypatch):
+async def test_an_interruption_waiting_for_an_uninterruptible_picture_writes_no_more_interruptible_speech(
+    monkeypatch, session, native,
+):
     # Arrange: a live output whose encodes take 300 ms, given a second of interruptible speech and
     # an uninterruptible picture, then an interruption while the picture is encoded
-    relay = FakeRelay()
-    session = await open_session(relay)
     transport = MoqWasmTransport(session, speaking_params())
     slow_encodes(monkeypatch, 0.3)
     interrupted_at: list[float] = []
@@ -7244,30 +6585,20 @@ async def test_an_interruption_waiting_for_an_uninterruptible_picture_writes_no_
     # Assert: the picture was written, and of the speech after the interruption, at most the 40 ms
     # chunk pipecat's sender may have taken as it came: two packets, and one more for the delay of
     # the encoder the chunk started, which the EndFrame writes out
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == 1
     assert len(interrupted_at) == 1
     assert len([at for at in pushed_at if at > interrupted_at[0]]) <= 3
-    await session.close()
 
 
 def assistant_image(value: int) -> AssistantImageRawFrame:
     return AssistantImageRawFrame(image=picture(value), size=SIZE, format="RGB")
 
 
-async def test_a_live_output_writes_each_assistant_image_and_passes_it_on_once_in_order():
+async def test_a_live_output_writes_each_assistant_image_and_passes_it_on_once_in_order(session, native):
     # Arrange: a live output at 10 pictures a second, which queues 20 live pictures at most, given
     # 40 assistant images at once
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM,
-        video_out_enabled=True,
-        video_out_is_live=True,
-        video_out_framerate=10,
-        video_out_width=SIZE[0],
-        video_out_height=SIZE[1],
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_framerate=10)
     transport = MoqWasmTransport(session, params)
     images = [assistant_image(value) for value in range(40)]
 
@@ -7275,20 +6606,15 @@ async def test_a_live_output_writes_each_assistant_image_and_passes_it_on_once_i
     down, _ = await within(run_test(transport.output(), frames_to_send=images))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) == 40
     assert [frame.id for frame in down if isinstance(frame, AssistantImageRawFrame)] == [image.id for image in images]
-    await session.close()
 
 
 @pytest.mark.parametrize("live", [True, False])
-async def test_an_assistant_image_that_cannot_be_written_is_not_passed_on(monkeypatch, live):
+async def test_an_assistant_image_that_cannot_be_written_is_not_passed_on(monkeypatch, live, session):
     # Arrange: an encoder that fails
-    relay = FakeRelay()
-    session = await open_session(relay)
-    params = MoqWasmParams(
-        room=ROOM, video_out_enabled=True, video_out_is_live=live, video_out_width=SIZE[0], video_out_height=SIZE[1]
-    )
+    params = speaking_params(audio_out_enabled=False, video_out_is_live=live)
     transport = MoqWasmTransport(session, params)
 
     def failing(self, image: bytes, size, color_format: str) -> list[bytes]:
@@ -7302,13 +6628,10 @@ async def test_an_assistant_image_that_cannot_be_written_is_not_passed_on(monkey
     # Assert: the failure was reported and the image not passed on
     assert [frame for frame in down if isinstance(frame, AssistantImageRawFrame)] == []
     assert any("the encoder failed" in frame.error for frame in up if isinstance(frame, ErrorFrame))
-    await session.close()
 
 
-async def test_a_still_assistant_image_is_passed_on_once_however_often_it_is_written():
+async def test_a_still_assistant_image_is_passed_on_once_however_often_it_is_written(session, native):
     # Arrange: an output that is not live, which writes its still at each of its 30 frames a second
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = MoqWasmParams(room=ROOM, video_out_enabled=True, video_out_width=SIZE[0], video_out_height=SIZE[1])
     transport = MoqWasmTransport(session, params)
     still = assistant_image(0)
@@ -7317,10 +6640,9 @@ async def test_a_still_assistant_image_is_passed_on_once_however_often_it_is_wri
     down, _ = await within(run_test(transport.output(), frames_to_send=[still, SleepFrame(0.2)]))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert len(source.video_timestamps) > 1
     assert [frame.id for frame in down if isinstance(frame, AssistantImageRawFrame)] == [still.id]
-    await session.close()
 
 
 def assistant_image_frames(kind: str) -> tuple[MoqWasmParams, list[Frame], AssistantImageRawFrame]:
@@ -7333,10 +6655,8 @@ def assistant_image_frames(kind: str) -> tuple[MoqWasmParams, list[Frame], Assis
 
 
 @pytest.mark.parametrize("kind", ["still", "live", "synchronized"])
-async def test_an_assistant_image_given_before_a_context_reset_is_not_in_the_context_after_it(kind):
+async def test_an_assistant_image_given_before_a_context_reset_is_not_in_the_context_after_it(kind, session):
     # Arrange: the assistant's context aggregator after the output, as in a pipeline
-    relay = FakeRelay()
-    session = await open_session(relay)
     params, frames, _ = assistant_image_frames(kind)
     context = LLMContext()
     pipeline = Pipeline([MoqWasmTransport(session, params).output(), LLMAssistantAggregator(context)])
@@ -7349,14 +6669,11 @@ async def test_an_assistant_image_given_before_a_context_reset_is_not_in_the_con
 
     # Assert
     assert context.get_messages() == reset
-    await session.close()
 
 
 @pytest.mark.parametrize("kind", ["still", "live", "synchronized"])
-async def test_an_assistant_image_is_passed_on_ahead_of_the_frames_given_after_it(kind):
+async def test_an_assistant_image_is_passed_on_ahead_of_the_frames_given_after_it(kind, session):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     params, frames, image = assistant_image_frames(kind)
 
     # Act
@@ -7368,15 +6685,14 @@ async def test_an_assistant_image_is_passed_on_ahead_of_the_frames_given_after_i
     passed = [frame for frame in down if isinstance(frame, (AssistantImageRawFrame, LLMFullResponseEndFrame))]
     assert [frame.id for frame in passed][:1] == [image.id]
     assert [type(frame) for frame in passed] == [AssistantImageRawFrame, LLMFullResponseEndFrame]
-    await session.close()
 
 
 @pytest.mark.parametrize("kind", ["synchronized", "sprite"])
-async def test_an_assistant_image_an_output_that_is_not_live_draws_again_is_passed_on_at_most_once(kind):
+async def test_an_assistant_image_an_output_that_is_not_live_draws_again_is_passed_on_at_most_once(
+    kind, session, native,
+):
     # Arrange: an output that is not live, which draws its still at each of its 30 frames a second,
     # given a synchronized assistant image or a sprite of two
-    relay = FakeRelay()
-    session = await open_session(relay)
     params, frames, image = assistant_image_frames("synchronized")
     if kind == "sprite":
         frames = [SpriteFrame(images=[assistant_image(0), assistant_image(255)])]
@@ -7384,7 +6700,7 @@ async def test_an_assistant_image_an_output_that_is_not_live_draws_again_is_pass
     passed_on = PassedOn()
     worker, running = await run_worker(output, passed_on)
     await until(lambda: None in output._media_senders)
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
 
     # Act: let it draw its still at least three times, then end the pipeline
     await worker.queue_frames(frames)
@@ -7396,19 +6712,16 @@ async def test_an_assistant_image_an_output_that_is_not_live_draws_again_is_pass
     passed = [frame.id for frame in passed_on.frames if isinstance(frame, AssistantImageRawFrame)]
     assert len(source.video_timestamps) > 2
     assert passed == ([image.id] if kind == "synchronized" else [])
-    await session.close()
 
 
 @pytest.mark.parametrize("interruptible", [True, False])
 @pytest.mark.parametrize("live", [True, False])
 async def test_an_assistant_image_is_shown_if_and_only_if_it_reaches_the_context_across_an_interruption(
-    live, interruptible
+    live, interruptible, session, native,
 ):
     # Arrange: the assistant's context aggregator after an output given a second of speech, then an
     # assistant image, then an interruption 100 ms later, before the speech before the image was
     # written
-    relay = FakeRelay()
-    session = await open_session(relay)
     context = LLMContext()
     output = MoqWasmTransport(session, speaking_params(video_out_is_live=live)).output()
     pipeline = Pipeline([output, LLMAssistantAggregator(context)])
@@ -7423,23 +6736,20 @@ async def test_an_assistant_image_is_shown_if_and_only_if_it_reaches_the_context
     )
 
     # Assert: an interruptible image is dropped from both, an uninterruptible one reaches both
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     shown = len(source.video_timestamps) > 0
     in_context = any(message["role"] == "assistant" for message in context.get_messages())
     assert (shown, in_context) == (not interruptible, not interruptible)
-    await session.close()
 
 
 @pytest.mark.parametrize("ending", ["flush", "end"])
 @pytest.mark.parametrize("synchronized", [False, True])
 async def test_an_assistant_image_an_output_that_is_not_live_reaches_after_a_later_still_leaves_that_still_last(
-    monkeypatch, synchronized, ending
+    monkeypatch, synchronized, ending, session,
 ):
     # Arrange: an output that is not live, at a picture a second, given 1.5 s of speech, an
     # assistant image behind it, synchronized with the audio or not, then a still at once, which
     # its video task draws a second in, before pipecat's audio task reaches the image
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_is_live=False, video_out_framerate=1)).output()
     values = record_encoded_values(monkeypatch)
     speech = OutputAudioRawFrame(audio=tone(1.5), sample_rate=SAMPLE_RATE, num_channels=1)
@@ -7466,17 +6776,14 @@ async def test_an_assistant_image_an_output_that_is_not_live_reaches_after_a_lat
     assert flushed
     assert 10 in values and last == 20
     assert [frame.id for frame in passed_on.frames if isinstance(frame, AssistantImageRawFrame)] == [image.id]
-    await session.close()
 
 
 async def test_an_assistant_image_drawn_before_the_next_one_queued_is_shown_until_an_interruption_drops_that_one(
-    monkeypatch,
+    monkeypatch, session,
 ):
     # Arrange: an output that is not live showing a still, given 100 ms of speech, an assistant
     # image A, a second of speech and an assistant image B, then an interruption 400 ms later,
     # while the speech before B is being written
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_is_live=False)).output()
     values = record_encoded_values(monkeypatch)
     slide = OutputImageRawFrame(image=picture(5), size=SIZE, format="RGB")
@@ -7490,18 +6797,16 @@ async def test_an_assistant_image_drawn_before_the_next_one_queued_is_shown_unti
     # Assert: A was the still from its draw on, and B, dropped, was never drawn
     assert 10 in values and 20 not in values
     assert set(values[values.index(10) :]) == {10}
-    await session.close()
 
 
 @pytest.mark.parametrize("synchronized", [False, True])
+@pytest.mark.usefixtures("virtual_room_clock")
 async def test_a_still_its_video_task_takes_while_a_picture_replacing_it_is_encoded_is_not_written_after_it(
-    monkeypatch, virtual_room_clock, synchronized
+    monkeypatch, synchronized, session,
 ):
     # Arrange: an output that is not live showing a still, whose encodes take as long as three of
     # its frames, given 100 ms of speech and an assistant image behind it, synchronized with the
     # audio or not
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_is_live=False)).output()
     slow_encodes(monkeypatch, 0.1)
     values = record_encoded_values(monkeypatch)
@@ -7516,14 +6821,13 @@ async def test_a_still_its_video_task_takes_while_a_picture_replacing_it_is_enco
     # Assert: the image was the still from its write on
     assert 10 in values
     assert set(values[values.index(10) :]) == {10}
-    await session.close()
 
 
-async def test_synchronized_pictures_slow_to_encode_do_not_hold_up_the_speech(monkeypatch, virtual_room_clock):
+async def test_synchronized_pictures_slow_to_encode_do_not_hold_up_the_speech(
+    monkeypatch, virtual_room_clock, session, native,
+):
     # Arrange: a live output whose encodes take 100 ms, given 600 ms of speech in frames of 30 ms,
     # each followed by a synchronized picture, with no drain deadline but the test's
-    relay = FakeRelay()
-    session = await open_session(relay)
     transport = MoqWasmTransport(session, speaking_params())
     slow_encodes(monkeypatch, 0.1)
     monkeypatch.setattr(_transport, "LIVE_VIDEO_DRAIN_TIMEOUT_SECONDS", TIMEOUT_SECONDS)
@@ -7545,18 +6849,16 @@ async def test_synchronized_pictures_slow_to_encode_do_not_hold_up_the_speech(mo
 
     # Assert: the speech went out in about its own 600 ms, not after the two seconds of encodes,
     # and every picture was written
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert pushed_at[-1] - pushed_at[0] < 1.0
     assert len(source.video_timestamps) == 20
-    await session.close()
 
 
-async def test_synchronized_pictures_past_two_seconds_of_them_waiting_are_dropped(monkeypatch, virtual_room_clock):
+@pytest.mark.usefixtures("virtual_room_clock")
+async def test_synchronized_pictures_past_two_seconds_of_them_waiting_are_dropped(monkeypatch, session):
     # Arrange: a live output at 10 pictures a second, which holds 20 synchronized pictures at most,
     # whose encodes take 100 ms, given 900 ms of speech in frames of 30 ms, each followed by a
     # synchronized picture, with no drain deadline but the test's
-    relay = FakeRelay()
-    session = await open_session(relay)
     transport = MoqWasmTransport(session, speaking_params(video_out_framerate=10))
     slow_encodes(monkeypatch, 0.1)
     monkeypatch.setattr(_transport, "LIVE_VIDEO_DRAIN_TIMEOUT_SECONDS", TIMEOUT_SECONDS)
@@ -7573,7 +6875,6 @@ async def test_synchronized_pictures_past_two_seconds_of_them_waiting_are_droppe
     errors = [frame for frame in up if isinstance(frame, ErrorFrame)]
     assert 20 <= len(values) <= 21 and values == list(range(len(values)))
     assert len(errors) == 1 and "synchronized pictures" in errors[0].error
-    await session.close()
 
 
 def alive_frames(ids: set[int]) -> list[Frame]:
@@ -7582,11 +6883,11 @@ def alive_frames(ids: set[int]) -> list[Frame]:
 
 
 @pytest.mark.parametrize("video", [True, False])
-async def test_an_output_keeps_no_assistant_image_once_drawn_passed_on_or_dropped_by_an_interruption(video):
+async def test_an_output_keeps_no_assistant_image_once_drawn_passed_on_or_dropped_by_an_interruption(
+    video, session, native,
+):
     # Arrange: an output, with or without video, given six assistant images behind 100 ms of
     # speech, then twice six behind a second of speech each interrupted once its speech is written
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_enabled=video, video_out_is_live=False)).output()
     passed_on = PassedOn()
     first: list[Frame] = [OutputAudioRawFrame(audio=tone(0.1), sample_rate=SAMPLE_RATE, num_channels=1)]
@@ -7600,7 +6901,7 @@ async def test_an_output_keeps_no_assistant_image_once_drawn_passed_on_or_droppe
     ids = {frame.id for frame in frames if isinstance(frame, AssistantImageRawFrame)}
     worker, running = await run_worker(output, passed_on)
     await until(lambda: None in output._media_senders)
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     sender = output._media_senders[None]
     interruptions = 0
 
@@ -7627,20 +6928,17 @@ async def test_an_output_keeps_no_assistant_image_once_drawn_passed_on_or_droppe
     # Assert: the output, still referenced, holds no image but the still it shows
     assert len(alive_frames(ids)) == (1 if video else 0)
     assert output is not None
-    await session.close()
 
 
-async def test_a_message_sent_with_send_message_is_written_once_and_one_reaching_the_output_once():
+async def test_a_message_sent_with_send_message_is_written_once_and_one_reaching_the_output_once(session, native):
     # Arrange: a running output with an event timeline, given 300 ms of speech and a record behind
     # it
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_enabled=False, event_timelines_out={"events": 60})).output()
     worker, running = await run_worker(output)
     speech = OutputAudioRawFrame(audio=tone(0.3), sample_rate=SAMPLE_RATE, num_channels=1)
     queued = OutputTransportMessageFrame(message=MoqWasmEventRecord("events", {"data": "queued"}))
     await worker.queue_frames([speech, queued])
-    await until(lambda: len(relay.sessions[0].writers.get("events", FakeWriter()).objects) == 2)
+    await until(lambda: len(native.writers.get("events", FakeWriter()).objects) == 2)
 
     # Act
     await within(output.send_message(OutputTransportMessageFrame(message=MoqWasmEventRecord("events", {"data": "sent"}))))
@@ -7648,20 +6946,17 @@ async def test_a_message_sent_with_send_message_is_written_once_and_one_reaching
     await within(running)
 
     # Assert
-    records = [json.loads(payload) for payload, _ in relay.sessions[0].writers["events"].objects]
+    records = [json.loads(payload) for payload, _ in native.writers["events"].objects]
     assert records == [[], [{"data": "queued"}], [{"data": "sent"}]]
-    await session.close()
 
 
 @pytest.mark.parametrize("message_class", [OutputTransportMessageFrame, OutputTransportMessageUrgentFrame])
-async def test_a_message_sent_with_send_message_for_another_destination_is_not_written(message_class):
+async def test_a_message_sent_with_send_message_for_another_destination_is_not_written(message_class, session, native):
     # Arrange: a running output with a data track, whose registration a message to it waited for
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_enabled=False, data_out_tracks={"status": 60})).output()
     worker, running = await run_worker(output)
     await worker.queue_frame(OutputTransportMessageFrame(message=MoqWasmTrackObject("status", b"ready")))
-    await until(lambda: relay.sessions[0].writers.get("status", FakeWriter()).objects != [])
+    await until(lambda: native.writers.get("status", FakeWriter()).objects != [])
     foreign = message_class(message=MoqWasmTrackObject("status", b"elsewhere"))
     foreign.transport_destination = "other-room"
 
@@ -7672,16 +6967,13 @@ async def test_a_message_sent_with_send_message_for_another_destination_is_not_w
     await within(running)
 
     # Assert: the local message after it was written, the foreign one not
-    assert [payload for payload, _ in relay.sessions[0].writers["status"].objects] == [b"ready", b"here"]
-    await session.close()
+    assert [payload for payload, _ in native.writers["status"].objects] == [b"ready", b"here"]
 
 
 @pytest.mark.parametrize("buffer", [bytearray, memoryview, lambda image: memoryview(image).cast("I")])
 @pytest.mark.parametrize("live", [True, False])
-async def test_a_picture_in_a_contiguous_buffer_is_written(buffer, live):
+async def test_a_picture_in_a_contiguous_buffer_is_written(buffer, live, session, native):
     # Arrange: an RGB picture half the output's size, in a buffer other than bytes
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = speaking_params(audio_out_enabled=False, video_out_is_live=live)
     half = (SIZE[0] // 2, SIZE[1] // 2)
     frame = OutputImageRawFrame(image=buffer(bytes(half[0] * half[1] * 3)), size=half, format="RGB")
@@ -7690,17 +6982,16 @@ async def test_a_picture_in_a_contiguous_buffer_is_written(buffer, live):
     _, up = await within(run_test(MoqWasmTransport(session, params).output(), frames_to_send=[frame, SleepFrame(0.2)]))
 
     # Assert
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
     assert not [error for error in up if isinstance(error, ErrorFrame)]
     assert "push_video" in [call[0] for call in source.calls]
-    await session.close()
 
 
-async def test_an_assistant_image_that_cannot_be_resized_is_reported_and_the_speech_after_it_is_written(monkeypatch):
+async def test_an_assistant_image_that_cannot_be_resized_is_reported_and_the_speech_after_it_is_written(
+    monkeypatch, session,
+):
     # Arrange: an output that is not live, whose resize fails, given an assistant image half its
     # size between two 100 ms of speech
-    relay = FakeRelay()
-    session = await open_session(relay)
     output = MoqWasmTransport(session, speaking_params(video_out_is_live=False)).output()
 
     def failing(frame: OutputImageRawFrame, size: tuple[int, int]) -> OutputImageRawFrame:
@@ -7719,17 +7010,14 @@ async def test_an_assistant_image_that_cannot_be_resized_is_reported_and_the_spe
     assert len(errors) == 1 and "the resize failed" in errors[0].error and not errors[0].fatal
     assert not [frame for frame in down if isinstance(frame, AssistantImageRawFrame)]
     assert len([frame for frame in down if isinstance(frame, OutputAudioRawFrame)]) >= 2 * 100 // 40
-    await session.close()
 
 
-async def test_a_finished_utterance_ends_the_audio_group_and_the_next_speech_opens_a_new_one():
+async def test_a_finished_utterance_ends_the_audio_group_and_the_next_speech_opens_a_new_one(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     params = speaking_params(room=ROOM, video_out_enabled=False)
     transport = MoqWasmTransport(session, params)
     speech = OutputAudioRawFrame(audio=tone(0.04), sample_rate=SAMPLE_RATE, num_channels=1)
-    source = relay.sessions[0]
+    source = native
 
     # Act: two utterances, each ended by a TTSStoppedFrame
     await within(
@@ -7745,16 +7033,13 @@ async def test_a_finished_utterance_ends_the_audio_group_and_the_next_speech_ope
     assert len(ends) == 2
     assert any(kind == "push_audio" for kind in calls[: ends[0]])
     assert any(kind == "push_audio" for kind in calls[ends[0] + 1 : ends[1]])
-    await session.close()
 
 
-async def test_an_interruption_ends_the_audio_group_before_the_next_speech():
+async def test_an_interruption_ends_the_audio_group_before_the_next_speech(session, native):
     # Arrange
-    relay = FakeRelay()
-    session = await open_session(relay)
     room = Room(session, room_options(audio_out=True), RecordingSink())
     await room.start("output")
-    source = relay.sessions[0].media_broadcasts[0].sources[0]
+    source = native.media_broadcasts[0].sources[0]
 
     # Act
     await room.write_audio(tone(0.04), SAMPLE_RATE)
@@ -7767,7 +7052,6 @@ async def test_an_interruption_ends_the_audio_group_before_the_next_speech():
     assert "push_audio" in calls[:end]
     assert "push_audio" in calls[end + 1 :]
     await room.stop("output")
-    await session.close()
 
 
 async def test_a_speech_end_frame_closes_the_bots_audio_group_for_a_subscriber_through_a_relay(relay_url):
@@ -7816,11 +7100,8 @@ async def test_a_speech_end_frame_closes_the_bots_audio_group_for_a_subscriber_t
             await each.close()
 
 
-async def test_a_refused_catalog_is_warned_about_once_per_distinct_error(caplog):
+async def test_a_refused_catalog_is_warned_about_once_per_distinct_error(caplog, session, native):
     # Arrange: each catalog subscription gets a catalog that cannot be read, the last one nothing
-    relay = FakeRelay()
-    session = await open_session(relay)
-    native = relay.sessions[0]
     other_version = b'{"version":"draft-03","tracks":[]}'
     delta_update = b'{"version":"draft-02","deltaUpdate":true}'
     refused = [other_version, other_version, delta_update, delta_update]
@@ -7839,4 +7120,3 @@ async def test_a_refused_catalog_is_warned_about_once_per_distinct_error(caplog)
     assert [warning for warning in warnings if "cannot read the catalog" in warning] == warnings
     assert len(warnings) == 2
     await within(participant_input.cleanup())
-    await session.close()

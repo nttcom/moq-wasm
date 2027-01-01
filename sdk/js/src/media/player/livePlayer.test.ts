@@ -23,7 +23,16 @@ import { FakeTextTrackSession, textObject } from './testing/fakeTextTrackSession
 import { collectFakeWorkers } from './testing/fakeWorker'
 import { FIRST_ENCODED_AT_MS, timeline, timelineAt, timelineObject, vodTracks } from './testing/mediaTimelineFixtures'
 
-const PAGE_GLOBALS = ['ResizeObserver', 'HTMLMediaElement', 'VideoDecoder'] as const
+const PAGE_GLOBALS = ['ResizeObserver', 'HTMLMediaElement', 'VideoDecoder', 'MediaStreamTrackGenerator'] as const
+
+const cleanups: (() => void)[] = []
+test.afterEach(() => cleanups.splice(0).forEach((cleanup) => cleanup()))
+
+function installEnvironment(outputLatencySeconds = 0): FakeMediaEnvironment {
+  const environment = FakeMediaEnvironment.install({ outputLatencySeconds })
+  cleanups.push(() => environment.uninstall())
+  return environment
+}
 
 const workers = collectFakeWorkers()
 
@@ -443,51 +452,47 @@ test('stop and start with new tracks while the first watch is following its trac
       return Promise.resolve({ supported: true })
     }
   }
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const oldSession = new FakeTextTrackSession()
-    const newSession = new FakeTextTrackSession()
-    let stateChanges = 0
-    const player = new LivePlayer({
-      container: new FakePictureContainer() as unknown as HTMLElement,
-      callbacks: {
-        onStateChange: () => {
-          stateChanges += 1
-        }
+  const environment = installEnvironment()
+  const oldSession = new FakeTextTrackSession()
+  const newSession = new FakeTextTrackSession()
+  let stateChanges = 0
+  const player = new LivePlayer({
+    container: new FakePictureContainer() as unknown as HTMLElement,
+    callbacks: {
+      onStateChange: () => {
+        stateChanges += 1
       }
+    }
+  })
+  const firstStart = player.start(oldSession.session, ['room', 'old'], {
+    video: [{ name: 'old-video', label: 'old', role: 'video', isLive: true, codec: 'old-codec' }]
+  })
+  await flushMicrotasks()
+
+  // Act: replace the watch; then the first watch's tracks turn out absent
+  const stopped = player.stop()
+  const newStart = player.start(newSession.session, ['room', 'new'], {
+    video: [{ name: 'new-video', label: 'new', role: 'video', isLive: true, codec: 'new-codec' }]
+  })
+  await flushMicrotasks()
+  failCheck(
+    new RequestError('SUBSCRIBE_ERROR', {
+      errorCode: RequestErrorCode.TrackDoesNotExist,
+      reasonPhrase: 'track does not exist'
     })
-    const firstStart = player.start(oldSession.session, ['room', 'old'], {
-      video: [{ name: 'old-video', label: 'old', role: 'video', isLive: true, codec: 'old-codec' }]
-    })
-    await flushMicrotasks()
+  )
+  await flushMicrotasks()
+  const changesBeforeRetry = stateChanges
 
-    // Act: replace the watch; then the first watch's tracks turn out absent
-    const stopped = player.stop()
-    const newStart = player.start(newSession.session, ['room', 'new'], {
-      video: [{ name: 'new-video', label: 'new', role: 'video', isLive: true, codec: 'new-codec' }]
-    })
-    await flushMicrotasks()
-    failCheck(
-      new RequestError('SUBSCRIBE_ERROR', {
-        errorCode: RequestErrorCode.TrackDoesNotExist,
-        reasonPhrase: 'track does not exist'
-      })
-    )
-    await flushMicrotasks()
-    const changesBeforeRetry = stateChanges
+  // Act: the old watch's retry timer fires
+  environment.advanceTo(environment.nowMs + 2_000)
+  await flushMicrotasks()
 
-    // Act: the old watch's retry timer fires
-    environment.advanceTo(environment.nowMs + 2_000)
-    await flushMicrotasks()
+  // Assert: the old watch's retry does not run for the new watch's tracks
+  expect(stateChanges).toBe(changesBeforeRetry)
+  expect(player.state.catalogStatus).toMatchObject({ key: 'tracksLoaded', source: 'given', videoTracks: 1 })
 
-    // Assert: the old watch's retry does not run for the new watch's tracks
-    expect(stateChanges).toBe(changesBeforeRetry)
-    expect(player.state.catalogStatus).toMatchObject({ key: 'tracksLoaded', source: 'given', videoTracks: 1 })
-
-    await Promise.all([firstStart, stopped, newStart])
-  } finally {
-    environment.uninstall()
-  }
+  await Promise.all([firstStart, stopped, newStart])
 })
 
 class AttemptSession extends FakeTextTrackSession {
@@ -505,211 +510,186 @@ class AttemptSession extends FakeTextTrackSession {
 
 test('given tracks refused with TrackDoesNotExist wait for the publisher and subscribe once it appears', async () => {
   // Arrange: the publisher is absent when the player starts with given tracks
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new FakeTextTrackSession()
-    session.absent = true
-    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
-    const starting = player.start(session.session, ['room'], {
-      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
-    })
-    await flushMicrotasks()
+  const environment = installEnvironment()
+  const session = new FakeTextTrackSession()
+  session.absent = true
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  const starting = player.start(session.session, ['room'], {
+    video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
+  })
+  await flushMicrotasks()
 
-    // Assert: the player waits for the publisher with nothing subscribed
-    await starting
-    expect(session.open('video')).toEqual([])
-    expect(player.state.catalogStatus).toMatchObject({ key: 'waitingForPublisher', returning: false })
+  // Assert: the player waits for the publisher with nothing subscribed
+  await starting
+  expect(session.open('video')).toEqual([])
+  expect(player.state.catalogStatus).toMatchObject({ key: 'waitingForPublisher', returning: false })
 
-    // Act: the publisher appears and the retry timer fires
-    session.appear()
-    environment.advanceTo(environment.nowMs + 2_000)
-    await flushMicrotasks()
+  // Act: the publisher appears and the retry timer fires
+  session.appear()
+  environment.advanceTo(environment.nowMs + 2_000)
+  await flushMicrotasks()
 
-    // Assert
-    expect(session.open('video').map((subscription) => subscription.track)).toEqual(['video'])
-    expect(player.state.catalogStatus).toMatchObject({ key: 'tracksLoaded', source: 'given', videoTracks: 1 })
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(session.open('video').map((subscription) => subscription.track)).toEqual(['video'])
+  expect(player.state.catalogStatus).toMatchObject({ key: 'tracksLoaded', source: 'given', videoTracks: 1 })
 })
 
 test('given tracks keep the playing kind subscribed while retrying only the absent kind', async () => {
   // Arrange: video is published and audio is absent
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AttemptSession()
-    session.absentTracks.add('audio')
-    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
-    await player.start(session.session, ['room'], {
-      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }],
-      audio: [{ name: 'audio', label: 'audio', role: 'audio', isLive: true }]
-    })
-    await flushMicrotasks()
-    const video = session.open('video')[0]
-    expect(video?.track).toBe('video')
-    expect(session.open('audio')).toEqual([])
+  const environment = installEnvironment()
+  const session = new AttemptSession()
+  session.absentTracks.add('audio')
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'], {
+    video: [{ name: 'video', label: 'video', role: 'video', isLive: true }],
+    audio: [{ name: 'audio', label: 'audio', role: 'audio', isLive: true }]
+  })
+  await flushMicrotasks()
+  const video = session.open('video')[0]
+  expect(video?.track).toBe('video')
+  expect(session.open('audio')).toEqual([])
 
-    // Act: the retry timer fires while audio is still absent
-    environment.advanceTo(environment.nowMs + 2_000)
-    await flushMicrotasks()
+  // Act: the retry timer fires while audio is still absent
+  environment.advanceTo(environment.nowMs + 2_000)
+  await flushMicrotasks()
 
-    // Assert: video was not torn down or resubscribed, and audio was tried again
-    expect(session.open('video')).toEqual([video])
-    expect(video?.closed).toBe(false)
-    expect(session.attempts.filter((track) => track === 'video')).toHaveLength(1)
-    expect(session.attempts.filter((track) => track === 'audio').length).toBeGreaterThan(1)
+  // Assert: video was not torn down or resubscribed, and audio was tried again
+  expect(session.open('video')).toEqual([video])
+  expect(video?.closed).toBe(false)
+  expect(session.attempts.filter((track) => track === 'video')).toHaveLength(1)
+  expect(session.attempts.filter((track) => track === 'audio').length).toBeGreaterThan(1)
 
-    // Act: audio appears and the next retry subscribes it
-    session.absentTracks.delete('audio')
-    environment.advanceTo(environment.nowMs + 2_000)
-    await flushMicrotasks()
+  // Act: audio appears and the next retry subscribes it
+  session.absentTracks.delete('audio')
+  environment.advanceTo(environment.nowMs + 2_000)
+  await flushMicrotasks()
 
-    // Assert
-    expect(session.open('video')).toEqual([video])
-    expect(session.open('audio').map((subscription) => subscription.track)).toEqual(['audio'])
-    expect(player.state.catalogStatus).toMatchObject({
-      key: 'tracksLoaded',
-      source: 'given',
-      videoTracks: 1,
-      audioTracks: 1
-    })
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(session.open('video')).toEqual([video])
+  expect(session.open('audio').map((subscription) => subscription.track)).toEqual(['audio'])
+  expect(player.state.catalogStatus).toMatchObject({
+    key: 'tracksLoaded',
+    source: 'given',
+    videoTracks: 1,
+    audioTracks: 1
+  })
 })
 
 for (const ending of ['stop', 'dispose'] as const) {
   test(`${ending} while waiting for given tracks ends the retry`, async () => {
     // Arrange: the player is waiting for an absent given-tracks publisher
-    const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-    try {
-      const session = new AttemptSession()
-      session.absent = true
-      const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
-      await player.start(session.session, ['room'], {
-        video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
-      })
-      await flushMicrotasks()
-      const attempts = session.attempts.length
+    const environment = installEnvironment()
+    const session = new AttemptSession()
+    session.absent = true
+    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+    await player.start(session.session, ['room'], {
+      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
+    })
+    await flushMicrotasks()
+    const attempts = session.attempts.length
 
-      // Act: end the player, then let the publisher appear and the retry timer fire
-      await player[ending]()
-      session.appear()
-      environment.advanceTo(environment.nowMs + 2_000)
-      await flushMicrotasks()
+    // Act: end the player, then let the publisher appear and the retry timer fire
+    await player[ending]()
+    session.appear()
+    environment.advanceTo(environment.nowMs + 2_000)
+    await flushMicrotasks()
 
-      // Assert: the retry does not subscribe after the player ended
-      expect(session.attempts).toHaveLength(attempts)
-      expect(session.open('video')).toEqual([])
-    } finally {
-      environment.uninstall()
-    }
+    // Assert: the retry does not subscribe after the player ended
+    expect(session.attempts).toHaveLength(attempts)
+    expect(session.open('video')).toEqual([])
   })
 }
 
 test('player stats report the frames per second its video presented over the last second', async () => {
   // Arrange: a live video track presented through a video element
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
+  const environment = installEnvironment()
   const globals = globalThis as Record<string, unknown>
   globals.MediaStreamTrackGenerator = class {
     readonly writable = { getWriter: () => ({ desiredSize: 1, write: async () => {} }) }
   }
-  try {
-    const container = new FakePictureContainer()
-    const session = new FakeTextTrackSession()
-    const player = new LivePlayer({ container: container as unknown as HTMLElement })
-    await player.start(session.session, ['room'], {
-      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
-    })
-    await flushMicrotasks()
-    const video = container.prepended.find((element) => element.dataset.testid === 'live-player-video')!
+  const container = new FakePictureContainer()
+  const session = new FakeTextTrackSession()
+  const player = new LivePlayer({ container: container as unknown as HTMLElement })
+  await player.start(session.session, ['room'], {
+    video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
+  })
+  await flushMicrotasks()
+  const video = container.prepended.find((element) => element.dataset.testid === 'live-player-video')!
 
-    // Act: present 30 frames per second for one second
-    const startedAt = environment.nowMs
-    for (let index = 0; index <= 30; index += 1) {
-      environment.advanceTo(startedAt + (index * 1_000) / 30)
-      video.presentFrame()
-    }
-    const fps = player.stats().videoFramesPerSecond
-
-    // Assert
-    expect(fps).toBe(30)
-    await player.dispose()
-  } finally {
-    delete globals.MediaStreamTrackGenerator
-    environment.uninstall()
+  // Act: present 30 frames per second for one second
+  const startedAt = environment.nowMs
+  for (let index = 0; index <= 30; index += 1) {
+    environment.advanceTo(startedAt + (index * 1_000) / 30)
+    video.presentFrame()
   }
+  const fps = player.stats().videoFramesPerSecond
+
+  // Assert
+  expect(fps).toBe(30)
+  await player.dispose()
 })
 
 test('player stats count the frames drawn onto a canvas', async () => {
   // Arrange: a live video track presented through a canvas, as without MediaStreamTrackGenerator
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new FakeTextTrackSession()
-    const player = new LivePlayer({
-      container: new FakePictureContainer() as unknown as HTMLElement,
-      livePicture: 'canvas'
-    })
-    await player.start(session.session, ['room'], {
-      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
-    })
-    await flushMicrotasks()
-    const [videoWorker] = workers
+  const environment = installEnvironment()
+  const session = new FakeTextTrackSession()
+  const player = new LivePlayer({
+    container: new FakePictureContainer() as unknown as HTMLElement,
+    livePicture: 'canvas'
+  })
+  await player.start(session.session, ['room'], {
+    video: [{ name: 'video', label: 'video', role: 'video', isLive: true }]
+  })
+  await flushMicrotasks()
+  const [videoWorker] = workers
 
-    // Act: decode 30 frames per second for two seconds, past the warm-up of the playout clock
-    const startedAt = environment.nowMs
-    for (let index = 0; index <= 60; index += 1) {
-      environment.advanceTo(startedAt + (index * 1_000) / 30)
-      videoWorker.post({
-        type: 'frame',
-        frame: { timestamp: environment.nowMs * MICROS_PER_MILLI, displayWidth: 640, displayHeight: 360, close() {} },
-        groupId: 0n,
-        objectId: BigInt(index),
-        receivedAtUnixMs: environment.nowMs
-      })
-      environment.advanceTo(environment.nowMs)
-    }
-    const fps = player.stats().videoFramesPerSecond
-
-    // Assert
-    expect(fps).toBe(30)
-    await player.dispose()
-  } finally {
-    environment.uninstall()
+  // Act: decode 30 frames per second for two seconds, past the warm-up of the playout clock
+  const startedAt = environment.nowMs
+  for (let index = 0; index <= 60; index += 1) {
+    environment.advanceTo(startedAt + (index * 1_000) / 30)
+    videoWorker.post({
+      type: 'frame',
+      frame: { timestamp: environment.nowMs * MICROS_PER_MILLI, displayWidth: 640, displayHeight: 360, close() {} },
+      groupId: 0n,
+      objectId: BigInt(index),
+      receivedAtUnixMs: environment.nowMs
+    })
+    environment.advanceTo(environment.nowMs)
   }
+  const fps = player.stats().videoFramesPerSecond
+
+  // Assert
+  expect(fps).toBe(30)
+  await player.dispose()
 })
 
 test('setDeliveryTimeout subscribes the playing video and audio again with the new timeout', async () => {
   // Arrange
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new FakeTextTrackSession()
-    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
-    await player.start(session.session, ['room'], {
-      video: [{ name: 'video', label: 'video', role: 'video', isLive: true }],
-      audio: [{ name: 'audio', label: 'audio', role: 'audio', isLive: true }]
-    })
-    await flushMicrotasks()
-    const before = [...session.subscriptions]
+  installEnvironment()
+  const session = new FakeTextTrackSession()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'], {
+    video: [{ name: 'video', label: 'video', role: 'video', isLive: true }],
+    audio: [{ name: 'audio', label: 'audio', role: 'audio', isLive: true }]
+  })
+  await flushMicrotasks()
+  const before = [...session.subscriptions]
 
-    // Act
-    await player.setDeliveryTimeout(500)
+  // Act
+  await player.setDeliveryTimeout(500)
 
-    // Assert
-    expect(before.map(({ track, closed }) => [track, closed])).toEqual([
-      ['video', true],
-      ['audio', true]
-    ])
-    expect(
-      session.subscriptions.slice(before.length).map(({ track, options }) => [track, options.deliveryTimeoutMs])
-    ).toEqual([
-      ['video', 500],
-      ['audio', 500]
-    ])
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(before.map(({ track, closed }) => [track, closed])).toEqual([
+    ['video', true],
+    ['audio', true]
+  ])
+  expect(
+    session.subscriptions.slice(before.length).map(({ track, options }) => [track, options.deliveryTimeoutMs])
+  ).toEqual([
+    ['video', 500],
+    ['audio', 500]
+  ])
+  await player.dispose()
 })
 
 /// Its subscriptions also report their objects as events and in groups, as live video subscriptions are read.
@@ -751,38 +731,34 @@ type SlowDecoderPlayback = {
 
 /// Plays the highest of three renditions, past the 3 s the player lets it settle.
 async function withSlowDecoder(run: (playback: SlowDecoderPlayback) => Promise<void>): Promise<void> {
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new LiveVideoSession()
-    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
-    const rendition = { role: 'video' as const, isLive: true, altGroup: 1 }
-    await player.start(session.session, ['room'], {
-      video: [
-        { ...rendition, name: 'high', label: 'high', bitrate: 4_000_000 },
-        { ...rendition, name: 'middle', label: 'middle', bitrate: 2_000_000 },
-        { ...rendition, name: 'low', label: 'low', bitrate: 500_000 }
-      ]
-    })
-    await flushMicrotasks()
-    environment.advanceTo(environment.nowMs + 4_000)
-    let queued = 0
-    await run({
-      session,
-      environment,
-      fallBehind: async (track, groupId) => {
-        for (let step = 0; step < 4; step += 1) {
-          queued += 30
-          workers[0].post({ type: 'decodeLag', lagMs: 1_000, queued })
-          session.open(track)[0].deliver(groupId, 'frame', BigInt(queued))
-          await flushMicrotasks()
-          environment.advanceTo(environment.nowMs + 600)
-        }
+  const environment = installEnvironment()
+  const session = new LiveVideoSession()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  const rendition = { role: 'video' as const, isLive: true, altGroup: 1 }
+  await player.start(session.session, ['room'], {
+    video: [
+      { ...rendition, name: 'high', label: 'high', bitrate: 4_000_000 },
+      { ...rendition, name: 'middle', label: 'middle', bitrate: 2_000_000 },
+      { ...rendition, name: 'low', label: 'low', bitrate: 500_000 }
+    ]
+  })
+  await flushMicrotasks()
+  environment.advanceTo(environment.nowMs + 4_000)
+  let queued = 0
+  await run({
+    session,
+    environment,
+    fallBehind: async (track, groupId) => {
+      for (let step = 0; step < 4; step += 1) {
+        queued += 30
+        workers[0].post({ type: 'decodeLag', lagMs: 1_000, queued })
+        session.open(track)[0].deliver(groupId, 'frame', BigInt(queued))
+        await flushMicrotasks()
+        environment.advanceTo(environment.nowMs + 600)
       }
-    })
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+    }
+  })
+  await player.dispose()
 }
 
 test('a video decoder reporting a growing backlog switches to the rendition below', async () => {
@@ -819,373 +795,324 @@ test('the backlog of the rendition being left does not step down the one switche
 
 test('independent sync holds no decoded frame back in the video decoder', async () => {
   // Arrange: a minimum buffer the decoder holds frames for
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
-    const [videoWorker] = workers
-    const holdMs = () =>
-      (videoWorker.messages as { type: string; holdMs?: number }[]).filter(({ type }) => type === 'config').at(-1)
-        ?.holdMs
-    player.setBufferPolicy({ minimumMs: 500, maximumMs: Infinity })
-    const synced = holdMs()!
+  installEnvironment()
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  const [videoWorker] = workers
+  const holdMs = () =>
+    (videoWorker.messages as { type: string; holdMs?: number }[]).filter(({ type }) => type === 'config').at(-1)?.holdMs
+  player.setBufferPolicy({ minimumMs: 500, maximumMs: Infinity })
+  const synced = holdMs()!
 
-    // Act
-    player.setAudioVideoSync('independent')
-    const independent = holdMs()
-    player.setAudioVideoSync('synced')
+  // Act
+  player.setAudioVideoSync('independent')
+  const independent = holdMs()
+  player.setAudioVideoSync('synced')
 
-    // Assert
-    expect(synced).toBeGreaterThan(0)
-    expect(independent).toBe(0)
-    expect(holdMs()).toBe(synced)
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(synced).toBeGreaterThan(0)
+  expect(independent).toBe(0)
+  expect(holdMs()).toBe(synced)
+  await player.dispose()
 })
 
 test('a live seek after the replayable window aged out goes live at its edge and is unavailable before it', async () => {
   // Arrange: an audio-only broadcast whose only observed groups aged out of the 60 s window
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const baseMs = 1_759_924_100_000
-    await deliverAudio(environment, session, 100n, baseMs)
-    await deliverAudio(environment, session, 101n, baseMs + 1_000)
-    environment.advanceTo(baseMs + 1_000 + AUDIO_LAG_MS + 70_000)
-    const liveEdgeMicros = (environment.nowMs - AUDIO_LAG_MS) * MICROS_PER_MILLI
+  const environment = installEnvironment()
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const baseMs = 1_759_924_100_000
+  await deliverAudio(environment, session, 100n, baseMs)
+  await deliverAudio(environment, session, 101n, baseMs + 1_000)
+  environment.advanceTo(baseMs + 1_000 + AUDIO_LAG_MS + 70_000)
+  const liveEdgeMicros = (environment.nowMs - AUDIO_LAG_MS) * MICROS_PER_MILLI
 
-    // Act: seek one second before the live edge, then at the live edge
-    player.seek(liveEdgeMicros - MICROS_PER_SECOND)
-    const beforeEdge = player.state.rewindStatus
-    player.seek(liveEdgeMicros)
-    const atEdge = player.state.rewindStatus
+  // Act: seek one second before the live edge, then at the live edge
+  player.seek(liveEdgeMicros - MICROS_PER_SECOND)
+  const beforeEdge = player.state.rewindStatus
+  player.seek(liveEdgeMicros)
+  const atEdge = player.state.rewindStatus
 
-    // Assert
-    expect(beforeEdge).toMatchObject({ key: 'rewindUnavailable', reason: 'nothingBuffered' })
-    expect(atEdge).toMatchObject({ key: 'live' })
-    expect(player.state.seek.liveEdgeSeconds).toBeCloseTo(liveEdgeMicros / MICROS_PER_SECOND, 6)
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(beforeEdge).toMatchObject({ key: 'rewindUnavailable', reason: 'nothingBuffered' })
+  expect(atEdge).toMatchObject({ key: 'live' })
+  expect(player.state.seek.liveEdgeSeconds).toBeCloseTo(liveEdgeMicros / MICROS_PER_SECOND, 6)
+  await player.dispose()
 })
 
 test('a live seek before the oldest retained group is unavailable and a seek at the newest group start goes live', async () => {
   // Arrange: audio-only groups followed by 15 s of silence
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const firstMarkMs = 1_759_924_100_000
-    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
-    await deliverAudio(environment, session, 101n, firstMarkMs)
-    await deliverAudio(environment, session, 102n, firstMarkMs + 1_000)
-    await deliverAudio(environment, session, 103n, firstMarkMs + 2_000)
-    environment.advanceTo(firstMarkMs + 2_000 + AUDIO_LAG_MS + 15_000)
+  const environment = installEnvironment()
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const firstMarkMs = 1_759_924_100_000
+  await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+  await deliverAudio(environment, session, 101n, firstMarkMs)
+  await deliverAudio(environment, session, 102n, firstMarkMs + 1_000)
+  await deliverAudio(environment, session, 103n, firstMarkMs + 2_000)
+  environment.advanceTo(firstMarkMs + 2_000 + AUDIO_LAG_MS + 15_000)
 
-    // Act: seek before the timeline's first group, then at the newest group start well before the live edge
-    player.seek((firstMarkMs - 5_000) * MICROS_PER_MILLI)
-    const beforeOldest = player.state.rewindStatus
-    player.seek((firstMarkMs + 2_000) * MICROS_PER_MILLI)
-    const atNewest = player.state.rewindStatus
+  // Act: seek before the timeline's first group, then at the newest group start well before the live edge
+  player.seek((firstMarkMs - 5_000) * MICROS_PER_MILLI)
+  const beforeOldest = player.state.rewindStatus
+  player.seek((firstMarkMs + 2_000) * MICROS_PER_MILLI)
+  const atNewest = player.state.rewindStatus
 
-    // Assert
-    expect(beforeOldest).toMatchObject({ key: 'rewindUnavailable', reason: 'nothingBuffered' })
-    expect(atNewest).toMatchObject({ key: 'live' })
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(beforeOldest).toMatchObject({ key: 'rewindUnavailable', reason: 'nothingBuffered' })
+  expect(atNewest).toMatchObject({ key: 'live' })
+  await player.dispose()
 })
 
 test('a live audio-only skip moves from the live edge through silence', async () => {
   // Arrange: 26 s of 1 s audio groups followed by 15 s of silence
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const lastCaptureMs = 1_759_924_200_000
-    const firstMarkMs = lastCaptureMs - 25_000
-    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
-    for (let index = 0; index <= 25; index += 1) {
-      await deliverAudio(environment, session, BigInt(101 + index), firstMarkMs + index * 1_000)
-    }
-    environment.advanceTo(lastCaptureMs + AUDIO_LAG_MS + 15_000)
-    const liveEdgeMs = lastCaptureMs + 15_000
-
-    // Act: skip 20 s back from the live edge
-    player.skip(-20)
-
-    // Assert: the position is 20 s behind the live edge, not 35 s
-    expect(player.state.mode).toBe('review')
-    expect(player.state.seek.anchorSeconds).toBeCloseTo((liveEdgeMs - 20_000) / 1_000, 6)
-    await player.dispose()
-  } finally {
-    environment.uninstall()
+  const environment = installEnvironment()
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const lastCaptureMs = 1_759_924_200_000
+  const firstMarkMs = lastCaptureMs - 25_000
+  await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+  for (let index = 0; index <= 25; index += 1) {
+    await deliverAudio(environment, session, BigInt(101 + index), firstMarkMs + index * 1_000)
   }
+  environment.advanceTo(lastCaptureMs + AUDIO_LAG_MS + 15_000)
+  const liveEdgeMs = lastCaptureMs + 15_000
+
+  // Act: skip 20 s back from the live edge
+  player.skip(-20)
+
+  // Assert: the position is 20 s behind the live edge, not 35 s
+  expect(player.state.mode).toBe('review')
+  expect(player.state.seek.anchorSeconds).toBeCloseTo((liveEdgeMs - 20_000) / 1_000, 6)
+  await player.dispose()
 })
 
 test('a live audio-only skip during long silence lands at the newest closed group and repeats move back', async () => {
   // Arrange: 26 s of 1 s audio groups followed by 15 s of silence
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const lastCaptureMs = 1_759_924_200_000
-    const firstMarkMs = lastCaptureMs - 25_000
-    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
-    for (let index = 0; index <= 25; index += 1) {
-      await deliverAudio(environment, session, BigInt(101 + index), firstMarkMs + index * 1_000)
-    }
-    environment.advanceTo(lastCaptureMs + AUDIO_LAG_MS + 15_000)
-    const newestClosedStartSeconds = (lastCaptureMs - 1_000) / 1_000
-
-    // Act: skip 10 s back from live three times
-    const anchors: number[] = []
-    for (let press = 0; press < 3; press += 1) {
-      player.skip(-10)
-      anchors.push(player.state.seek.anchorSeconds ?? Number.NaN)
-    }
-
-    // Assert: the first press lands at the newest closed group start and further presses move back
-    expect(player.state.mode).toBe('review')
-    expect(anchors[0]).toBeCloseTo(newestClosedStartSeconds, 6)
-    expect(anchors[1]).toBeCloseTo(anchors[0]! - 10, 6)
-    expect(anchors[2]).toBeCloseTo(anchors[1]! - 10, 6)
-    await player.dispose()
-  } finally {
-    environment.uninstall()
+  const environment = installEnvironment()
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const lastCaptureMs = 1_759_924_200_000
+  const firstMarkMs = lastCaptureMs - 25_000
+  await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+  for (let index = 0; index <= 25; index += 1) {
+    await deliverAudio(environment, session, BigInt(101 + index), firstMarkMs + index * 1_000)
   }
+  environment.advanceTo(lastCaptureMs + AUDIO_LAG_MS + 15_000)
+  const newestClosedStartSeconds = (lastCaptureMs - 1_000) / 1_000
+
+  // Act: skip 10 s back from live three times
+  const anchors: number[] = []
+  for (let press = 0; press < 3; press += 1) {
+    player.skip(-10)
+    anchors.push(player.state.seek.anchorSeconds ?? Number.NaN)
+  }
+
+  // Assert: the first press lands at the newest closed group start and further presses move back
+  expect(player.state.mode).toBe('review')
+  expect(anchors[0]).toBeCloseTo(newestClosedStartSeconds, 6)
+  expect(anchors[1]).toBeCloseTo(anchors[0]! - 10, 6)
+  expect(anchors[2]).toBeCloseTo(anchors[1]! - 10, 6)
+  await player.dispose()
 })
 
 test('a live audio-only skip back inside an active open group stays live instead of landing on the closed group', async () => {
   // Arrange: audio group 100 is closed while open group 101 is still receiving sound at live
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const firstMarkMs = 1_759_924_100_000
-    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
-    await deliverAudio(environment, session, 101n, firstMarkMs)
-    await deliverAudio(environment, session, 101n, firstMarkMs + 4_000)
+  const environment = installEnvironment()
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const firstMarkMs = 1_759_924_100_000
+  await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+  await deliverAudio(environment, session, 101n, firstMarkMs)
+  await deliverAudio(environment, session, 101n, firstMarkMs + 4_000)
 
-    // Act: skip 1 s back from the live edge, inside the open group's received data
-    player.skip(-1)
+  // Act: skip 1 s back from the live edge, inside the open group's received data
+  player.skip(-1)
 
-    // Assert: normal skip semantics keep the player live instead of jumping to group 100
-    expect(player.state.mode).toBe('live')
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert: normal skip semantics keep the player live instead of jumping to group 100
+  expect(player.state.mode).toBe('live')
+  await player.dispose()
 })
 
 test('a paused live skip with only one open group keeps the pause', async () => {
   // Arrange: audio-only broadcast with one retained open group, paused
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const baseMs = 1_759_924_100_000
-    await deliverAudio(environment, session, 100n, baseMs - 1_000)
-    await deliverAudio(environment, session, 101n, baseMs)
-    environment.advanceTo(baseMs + AUDIO_LAG_MS + 2_000)
-    player.setPaused(true)
+  const environment = installEnvironment()
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const baseMs = 1_759_924_100_000
+  await deliverAudio(environment, session, 100n, baseMs - 1_000)
+  await deliverAudio(environment, session, 101n, baseMs)
+  environment.advanceTo(baseMs + AUDIO_LAG_MS + 2_000)
+  player.setPaused(true)
 
-    // Act
-    player.skip(-1)
+  // Act
+  player.skip(-1)
 
-    // Assert
-    expect(player.state.paused).toBe(true)
-    expect(player.state.rewindStatus).toMatchObject({ key: 'live' })
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(player.state.paused).toBe(true)
+  expect(player.state.rewindStatus).toMatchObject({ key: 'live' })
+  await player.dispose()
 })
 
 test('a paused live seek that goes live keeps the pause while goLive resumes', async () => {
   // Arrange: audio-only groups followed by 15 s of silence, paused
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const firstMarkMs = 1_759_924_100_000
-    await deliverAudio(environment, session, 100n, firstMarkMs)
-    await deliverAudio(environment, session, 101n, firstMarkMs + 1_000)
-    environment.advanceTo(firstMarkMs + 1_000 + AUDIO_LAG_MS + 15_000)
-    player.setPaused(true)
+  const environment = installEnvironment()
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const firstMarkMs = 1_759_924_100_000
+  await deliverAudio(environment, session, 100n, firstMarkMs)
+  await deliverAudio(environment, session, 101n, firstMarkMs + 1_000)
+  environment.advanceTo(firstMarkMs + 1_000 + AUDIO_LAG_MS + 15_000)
+  player.setPaused(true)
 
-    // Act: seek to the live edge
-    const liveEdgeMicros = (environment.nowMs - AUDIO_LAG_MS) * MICROS_PER_MILLI
-    player.seek(liveEdgeMicros)
+  // Act: seek to the live edge
+  const liveEdgeMicros = (environment.nowMs - AUDIO_LAG_MS) * MICROS_PER_MILLI
+  player.seek(liveEdgeMicros)
 
-    // Assert: the seek keeps the pause at live
-    expect(player.state).toMatchObject({ mode: 'live', paused: true })
+  // Assert: the seek keeps the pause at live
+  expect(player.state).toMatchObject({ mode: 'live', paused: true })
 
-    // Act: an explicit goLive resumes
-    player.goLive()
+  // Act: an explicit goLive resumes
+  player.goLive()
 
-    // Assert
-    expect(player.state).toMatchObject({ mode: 'live', paused: false })
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(player.state).toMatchObject({ mode: 'live', paused: false })
+  await player.dispose()
 })
 
 test('an eviction during a paused review falls back to live without resuming playback', async () => {
   // Arrange: a paused review whose only closed group is evicted from the relay cache
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const firstMarkMs = 1_759_924_100_000
-    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
-    await deliverAudio(environment, session, 101n, firstMarkMs)
-    player.setPaused(true)
-    session.fetchFailure = new StreamResetError('INTERNAL_ERROR', 'fetch range evicted')
+  const environment = installEnvironment()
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const firstMarkMs = 1_759_924_100_000
+  await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+  await deliverAudio(environment, session, 101n, firstMarkMs)
+  player.setPaused(true)
+  session.fetchFailure = new StreamResetError('INTERNAL_ERROR', 'fetch range evicted')
 
-    // Act: seek to the closed group, which is evicted and leaves no later group to review
-    player.seek((firstMarkMs - 1_000) * MICROS_PER_MILLI)
-    await flushEnvironment(environment)
+  // Act: seek to the closed group, which is evicted and leaves no later group to review
+  player.seek((firstMarkMs - 1_000) * MICROS_PER_MILLI)
+  await flushEnvironment(environment)
 
-    // Assert: the automatic fallback to live keeps the pause
-    expect(player.state).toMatchObject({ mode: 'live', paused: true })
+  // Assert: the automatic fallback to live keeps the pause
+  expect(player.state).toMatchObject({ mode: 'live', paused: true })
 
-    // Act: an explicit goLive resumes
-    player.goLive()
+  // Act: an explicit goLive resumes
+  player.goLive()
 
-    // Assert
-    expect(player.state).toMatchObject({ mode: 'live', paused: false })
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(player.state).toMatchObject({ mode: 'live', paused: false })
+  await player.dispose()
 })
 
 test('a review of the newest audio group ended by End of Group plays it and returns to live', async () => {
   // Arrange: an audio-only broadcast whose newest group ends with End of Group and stays cached
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  const configured: AudioDecoderConfig[] = []
-  const uninstallDecoders = installReviewAudioDecoderFakes(configured)
-  try {
-    const session = new ReviewableAudioSession()
-    const player = await audioOnlyPlayer(environment, session)
-    const baseMs = 1_759_924_100_000
-    await deliverAudio(environment, session, 108n, baseMs - 1_000)
-    await deliverAudio(environment, session, 109n, baseMs)
-    session.deliverEndOfGroup(109n, baseMs)
-    await flushEnvironment(environment)
-    environment.advanceTo(environment.nowMs + 1_000)
-    await flushEnvironment(environment)
+  const environment = installEnvironment()
+  const configured = installReviewAudioDecoderFakes()
+  const session = new ReviewableAudioSession()
+  const player = await audioOnlyPlayer(environment, session)
+  const baseMs = 1_759_924_100_000
+  await deliverAudio(environment, session, 108n, baseMs - 1_000)
+  await deliverAudio(environment, session, 109n, baseMs)
+  session.deliverEndOfGroup(109n, baseMs)
+  await flushEnvironment(environment)
+  environment.advanceTo(environment.nowMs + 1_000)
+  await flushEnvironment(environment)
 
-    // Act: seek to the ended newest group, then let the review play it
-    player.seek(baseMs * MICROS_PER_MILLI)
-    const modeAtSeek = player.state.mode
-    for (let elapsed = 0; elapsed <= 2_000; elapsed += 100) {
-      environment.advanceTo(environment.nowMs + 100)
-      await flushEnvironment(environment)
-      if (player.state.mode === 'live') {
-        break
-      }
+  // Act: seek to the ended newest group, then let the review play it
+  player.seek(baseMs * MICROS_PER_MILLI)
+  const modeAtSeek = player.state.mode
+  for (let elapsed = 0; elapsed <= 2_000; elapsed += 100) {
+    environment.advanceTo(environment.nowMs + 100)
+    await flushEnvironment(environment)
+    if (player.state.mode === 'live') {
+      break
     }
-
-    // Assert: the ended group was reviewable and the review returned to live after playing
-    expect(modeAtSeek).toBe('review')
-    expect(player.state.mode).toBe('live')
-    expect(session.mediaFetches).toContain('audio 109-109')
-    // The catalog lists no audio fields, so the review decodes it as live playback would.
-    expect(configured).toEqual([{ codec: 'opus', sampleRate: 48_000, numberOfChannels: 1 }])
-    await player.dispose()
-  } finally {
-    uninstallDecoders()
-    environment.uninstall()
   }
+
+  // Assert: the ended group was reviewable and the review returned to live after playing
+  expect(modeAtSeek).toBe('review')
+  expect(player.state.mode).toBe('live')
+  expect(session.mediaFetches).toContain('audio 109-109')
+  // The catalog lists no audio fields, so the review decodes it as live playback would.
+  expect(configured).toEqual([{ codec: 'opus', sampleRate: 48_000, numberOfChannels: 1 }])
+  await player.dispose()
 })
 
 test('playingAudioLevel follows the live LOC audio objects at the playout position', async () => {
   // Arrange: two live LOC audio objects with levels, decoded and scheduled on the live clock
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const audioWorker = workers.at(-1)!
-    const baseMs = 1_759_924_100_000
-    const captureMicros = baseMs * MICROS_PER_MILLI
-    const levelA = { level: 20, voiceActivity: true }
-    const levelB = { level: 64, voiceActivity: false }
-    const beforeAudio = player.playingAudioLevel()
-    await deliverAudio(environment, session, 100n, baseMs, levelA)
-    await deliverAudio(environment, session, 100n, baseMs + 20, levelB)
-    audioWorker.post({
-      type: 'audioData',
-      audioData: fakeAudioData(48_000, 960),
-      captureTimestampMicros: captureMicros
-    })
-    audioWorker.post({
-      type: 'audioData',
-      audioData: fakeAudioData(48_000, 960),
-      captureTimestampMicros: captureMicros + 20_000
-    })
+  const environment = installEnvironment(0.04)
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const audioWorker = workers.at(-1)!
+  const baseMs = 1_759_924_100_000
+  const captureMicros = baseMs * MICROS_PER_MILLI
+  const levelA = { level: 20, voiceActivity: true }
+  const levelB = { level: 64, voiceActivity: false }
+  const beforeAudio = player.playingAudioLevel()
+  await deliverAudio(environment, session, 100n, baseMs, levelA)
+  await deliverAudio(environment, session, 100n, baseMs + 20, levelB)
+  audioWorker.post({
+    type: 'audioData',
+    audioData: fakeAudioData(48_000, 960),
+    captureTimestampMicros: captureMicros
+  })
+  audioWorker.post({
+    type: 'audioData',
+    audioData: fakeAudioData(48_000, 960),
+    captureTimestampMicros: captureMicros + 20_000
+  })
 
-    // Act: the playout position is 10 ms into the first object, then 10 ms into the second
-    const startMicros = player.stats().audioCaptureMicros!
-    environment.advanceTo(environment.nowMs + Math.round((captureMicros + 10_000 - startMicros) / MICROS_PER_MILLI))
-    const duringFirst = player.playingAudioLevel()
-    environment.advanceTo(environment.nowMs + 20)
-    const duringSecond = player.playingAudioLevel()
-    environment.advanceTo(environment.nowMs + 200)
-    const stalePosition = player.stats().audioCaptureMicros
-    const stale = player.playingAudioLevel()
-    player.setPaused(true)
-    const paused = player.playingAudioLevel()
+  // Act: the playout position is 10 ms into the first object, then 10 ms into the second
+  const startMicros = player.stats().audioCaptureMicros!
+  environment.advanceTo(environment.nowMs + Math.round((captureMicros + 10_000 - startMicros) / MICROS_PER_MILLI))
+  const duringFirst = player.playingAudioLevel()
+  environment.advanceTo(environment.nowMs + 20)
+  const duringSecond = player.playingAudioLevel()
+  environment.advanceTo(environment.nowMs + 200)
+  const stalePosition = player.stats().audioCaptureMicros
+  const stale = player.playingAudioLevel()
+  player.setPaused(true)
+  const paused = player.playingAudioLevel()
 
-    // Assert
-    expect(beforeAudio).toBeUndefined()
-    expect(duringFirst).toEqual(levelA)
-    expect(duringSecond).toEqual(levelB)
-    expect(stalePosition).toBeGreaterThan(captureMicros + 20_000 + 100_000)
-    expect(stale).toBeUndefined()
-    expect(paused).toBeUndefined()
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(beforeAudio).toBeUndefined()
+  expect(duringFirst).toEqual(levelA)
+  expect(duringSecond).toEqual(levelB)
+  expect(stalePosition).toBeGreaterThan(captureMicros + 20_000 + 100_000)
+  expect(stale).toBeUndefined()
+  expect(paused).toBeUndefined()
+  await player.dispose()
 })
 
 test('the end of a group that arrives in a skipped silence does not make the silence an arrival gap', async () => {
   // Arrange
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session, audioCatalog('opus'))
-    const baseMs = 1_759_924_100_000
-    const silence = new Uint8Array([0x48])
-    await deliverAudio(environment, session, 100n, baseMs)
+  const environment = installEnvironment(0.04)
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session, audioCatalog('opus'))
+  const baseMs = 1_759_924_100_000
+  const silence = new Uint8Array([0x48])
+  await deliverAudio(environment, session, 100n, baseMs)
 
-    // Act: the silence begins in the next group, ahead of the end of this one, and is told again 400 ms later
-    environment.advanceTo(environment.nowMs + 20)
-    session.deliverAudio(101n, baseMs + 20, undefined, silence)
-    await flushEnvironment(environment)
-    environment.advanceTo(environment.nowMs + 10)
-    session.deliverEndOfGroup(100n, baseMs)
-    await flushEnvironment(environment)
-    environment.advanceTo(environment.nowMs + 390)
-    session.deliverAudio(101n, baseMs + 420, undefined, silence)
-    await flushEnvironment(environment)
+  // Act: the silence begins in the next group, ahead of the end of this one, and is told again 400 ms later
+  environment.advanceTo(environment.nowMs + 20)
+  session.deliverAudio(101n, baseMs + 20, undefined, silence)
+  await flushEnvironment(environment)
+  environment.advanceTo(environment.nowMs + 10)
+  session.deliverEndOfGroup(100n, baseMs)
+  await flushEnvironment(environment)
+  environment.advanceTo(environment.nowMs + 390)
+  session.deliverAudio(101n, baseMs + 420, undefined, silence)
+  await flushEnvironment(environment)
 
-    // Assert
-    expect(player.stats().maxArrivalGapMs.audio).toBe(20)
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(player.stats().maxArrivalGapMs.audio).toBe(20)
+  await player.dispose()
 })
 
-function installReviewAudioDecoderFakes(configured: AudioDecoderConfig[] = []): () => void {
+/// Returns the configurations the fake decoders receive.
+function installReviewAudioDecoderFakes(): AudioDecoderConfig[] {
+  const configured: AudioDecoderConfig[] = []
   const globals = globalThis as Record<string, unknown>
   globals.AudioDecoder = class {
     state = 'configured'
@@ -1212,10 +1139,11 @@ function installReviewAudioDecoderFakes(configured: AudioDecoderConfig[] = []): 
       Object.assign(this, init)
     }
   }
-  return () => {
+  cleanups.push(() => {
     Reflect.deleteProperty(globals, 'AudioDecoder')
     Reflect.deleteProperty(globals, 'EncodedAudioChunk')
-  }
+  })
+  return configured
 }
 
 const ENDED_GROUP_MS = 1_759_924_100_000
@@ -1234,45 +1162,39 @@ async function playerWithEndedGroup(environment: FakeMediaEnvironment): Promise<
 
 test('playingAudioLevel follows the fetched audio object level during review', async () => {
   // Arrange: an audio-only broadcast whose ended newest group is fetched with levels
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
-  const uninstallDecoders = installReviewAudioDecoderFakes()
-  try {
-    const player = await playerWithEndedGroup(environment)
-    const seekAtMs = environment.nowMs
+  const environment = installEnvironment(0.04)
+  installReviewAudioDecoderFakes()
+  const player = await playerWithEndedGroup(environment)
+  const seekAtMs = environment.nowMs
 
-    // Act: seek into the ended group and let the fetched frames decode onto the review clock
-    player.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
-    const modeAtSeek = player.state.mode
-    await flushEnvironment(environment)
-    environment.advanceTo(seekAtMs + 160)
-    const modeDuringReview = player.state.mode
-    const duringReview = player.playingAudioLevel()
-    environment.advanceTo(seekAtMs + 170)
-    await flushEnvironment(environment)
-    const modeAfterReview = player.state.mode
-    const afterReview = player.playingAudioLevel()
+  // Act: seek into the ended group and let the fetched frames decode onto the review clock
+  player.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
+  const modeAtSeek = player.state.mode
+  await flushEnvironment(environment)
+  environment.advanceTo(seekAtMs + 160)
+  const modeDuringReview = player.state.mode
+  const duringReview = player.playingAudioLevel()
+  environment.advanceTo(seekAtMs + 170)
+  await flushEnvironment(environment)
+  const modeAfterReview = player.state.mode
+  const afterReview = player.playingAudioLevel()
 
-    // Assert
-    expect(modeAtSeek).toBe('review')
-    expect(modeDuringReview).toBe('review')
-    expect(duringReview).toEqual({ level: 20, voiceActivity: true })
-    expect(modeAfterReview).toBe('live')
-    expect(afterReview).toBeUndefined()
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-    uninstallDecoders()
-  }
+  // Assert
+  expect(modeAtSeek).toBe('review')
+  expect(modeDuringReview).toBe('review')
+  expect(duringReview).toEqual({ level: 20, voiceActivity: true })
+  expect(modeAfterReview).toBe('live')
+  expect(afterReview).toBeUndefined()
+  await player.dispose()
 })
 
 async function reviewingPlayerInGroup(): Promise<{
   environment: FakeMediaEnvironment
   group: PlaybackGroup
   player: LivePlayer
-  uninstall: () => void
 }> {
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
-  const uninstallDecoders = installReviewAudioDecoderFakes()
+  const environment = installEnvironment(0.04)
+  installReviewAudioDecoderFakes()
   const player = await playerWithEndedGroup(environment)
   const seekAtMs = environment.nowMs
   const group = new PlaybackGroup()
@@ -1283,63 +1205,51 @@ async function reviewingPlayerInGroup(): Promise<{
   return {
     environment,
     group,
-    player,
-    uninstall: () => {
-      environment.uninstall()
-      uninstallDecoders()
-    }
+    player
   }
 }
 
 test('a player disposed while reviewing leaves its PlaybackGroup and closes the context the group made', async () => {
   // Arrange
-  const { environment, group, player, uninstall } = await reviewingPlayerInGroup()
-  try {
-    expect(group.state.range).toBeDefined()
-    expect(player.state.mode).toBe('review')
-    expect(environment.audioContexts).toHaveLength(1)
-    expect(environment.audioContexts.every((context) => context.lifecycleCalls.length === 0)).toBe(true)
+  const { environment, group, player } = await reviewingPlayerInGroup()
+  expect(group.state.range).toBeDefined()
+  expect(player.state.mode).toBe('review')
+  expect(environment.audioContexts).toHaveLength(1)
+  expect(environment.audioContexts.every((context) => context.lifecycleCalls.length === 0)).toBe(true)
 
-    // Act
-    await player.dispose()
+  // Act
+  await player.dispose()
 
-    // Assert
-    expect(group.state.range).toBeUndefined()
-    expect(environment.audioContexts.every((context) => context.lifecycleCalls.includes('close'))).toBe(true)
-  } finally {
-    uninstall()
-  }
+  // Assert
+  expect(group.state.range).toBeUndefined()
+  expect(environment.audioContexts.every((context) => context.lifecycleCalls.includes('close'))).toBe(true)
 })
 
 test('a player removed from its PlaybackGroup while reviewing and then disposed closes the group context at the remove', async () => {
   // Arrange
-  const { environment, group, player, uninstall } = await reviewingPlayerInGroup()
-  try {
-    expect(group.state.range).toBeDefined()
-    expect(player.state.mode).toBe('review')
-    expect(environment.audioContexts).toHaveLength(1)
-    expect(environment.audioContexts.every((context) => context.lifecycleCalls.length === 0)).toBe(true)
-    const groupContext = environment.audioContexts[0]
+  const { environment, group, player } = await reviewingPlayerInGroup()
+  expect(group.state.range).toBeDefined()
+  expect(player.state.mode).toBe('review')
+  expect(environment.audioContexts).toHaveLength(1)
+  expect(environment.audioContexts.every((context) => context.lifecycleCalls.length === 0)).toBe(true)
+  const groupContext = environment.audioContexts[0]
 
-    // Act
-    group.remove(player)
+  // Act
+  group.remove(player)
 
-    // Assert
-    expect(groupContext.lifecycleCalls).toEqual(['close'])
+  // Assert
+  expect(groupContext.lifecycleCalls).toEqual(['close'])
 
-    // Act
-    await player.dispose()
+  // Act
+  await player.dispose()
 
-    // Assert
-    expect(environment.audioContexts.every((context) => context.lifecycleCalls.includes('close'))).toBe(true)
-  } finally {
-    uninstall()
-  }
+  // Assert
+  expect(environment.audioContexts.every((context) => context.lifecycleCalls.includes('close'))).toBe(true)
 })
 
 test('a player removed from its PlaybackGroup is heard alone, and through a new group context once added again', async () => {
   // Arrange
-  const { environment, group, player, uninstall } = await reviewingPlayerInGroup()
+  const { environment, group, player } = await reviewingPlayerInGroup()
   const contextsMadeBy = async (act: () => void) => {
     const made = environment.audioContexts.length
     act()
@@ -1347,88 +1257,79 @@ test('a player removed from its PlaybackGroup is heard alone, and through a new 
     environment.advanceTo(environment.nowMs + 160)
     return environment.audioContexts.slice(made)
   }
-  try {
-    const [groupContext] = environment.audioContexts
+  const [groupContext] = environment.audioContexts
 
-    // Act
-    const alone = await contextsMadeBy(() => group.remove(player))
-    const again = await contextsMadeBy(() => {
-      group.add(player)
-      group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
-    })
+  // Act
+  const alone = await contextsMadeBy(() => group.remove(player))
+  const again = await contextsMadeBy(() => {
+    group.add(player)
+    group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
+  })
 
-    // Assert
-    expect(groupContext.lifecycleCalls).toEqual(['close'])
-    expect(alone).toHaveLength(1)
-    expect(again).toHaveLength(1)
-    expect(again[0].lifecycleCalls).toEqual([])
-    expect(alone[0].bufferSampleRates.length).toBeGreaterThan(0)
-    expect(again[0].bufferSampleRates.length).toBeGreaterThan(0)
-    await player.dispose()
-    expect(environment.audioContexts.map(({ lifecycleCalls }) => lifecycleCalls)).toEqual([
-      ['close'],
-      ['close'],
-      ['close']
-    ])
-  } finally {
-    uninstall()
-  }
+  // Assert
+  expect(groupContext.lifecycleCalls).toEqual(['close'])
+  expect(alone).toHaveLength(1)
+  expect(again).toHaveLength(1)
+  expect(again[0].lifecycleCalls).toEqual([])
+  expect(alone[0].bufferSampleRates.length).toBeGreaterThan(0)
+  expect(again[0].bufferSampleRates.length).toBeGreaterThan(0)
+  await player.dispose()
+  expect(environment.audioContexts.map(({ lifecycleCalls }) => lifecycleCalls)).toEqual([
+    ['close'],
+    ['close'],
+    ['close']
+  ])
 })
 
 test('a player its delivery observer takes out of the PlaybackGroup during a group seek leaves no context open', async () => {
   // Arrange: a live player heard in review once, then live again with a video switch pending
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0.04 })
-  const uninstallDecoders = installReviewAudioDecoderFakes()
+  const environment = installEnvironment(0.04)
+  installReviewAudioDecoderFakes()
   ;(globalThis as Record<string, unknown>).VideoDecoder = { isConfigSupported: async () => ({ supported: true }) }
-  try {
-    const session = new SwitchableVideoSession()
-    const group = new PlaybackGroup()
-    let removes = false
-    const player: LivePlayer = new LivePlayer({
-      container: new FakePictureContainer() as unknown as HTMLElement,
-      deliveryObserver: {
-        ...UNOBSERVED_DELIVERIES,
-        forget: () => {
-          if (removes) {
-            removes = false
-            group.remove(player)
-          }
+  const session = new SwitchableVideoSession()
+  const group = new PlaybackGroup()
+  let removes = false
+  const player: LivePlayer = new LivePlayer({
+    container: new FakePictureContainer() as unknown as HTMLElement,
+    deliveryObserver: {
+      ...UNOBSERVED_DELIVERIES,
+      forget: () => {
+        if (removes) {
+          removes = false
+          group.remove(player)
         }
       }
-    })
-    await player.start(session.session, ['room'])
-    session.open(CATALOG_TRACK_NAME)[0].deliver(1n, switchableVideoCatalog())
-    await flushEnvironment(environment)
-    await deliverAudio(environment, session, 110n, ENDED_GROUP_MS + 1_000)
-    session.open('timeline')[0].deliver(
-      1n,
-      JSON.stringify([
-        [0, [109, 0], ENDED_GROUP_MS],
-        [1_000, [110, 0], ENDED_GROUP_MS + 1_000]
-      ])
-    )
-    await flushEnvironment(environment)
-    group.add(player)
-    group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
-    await flushEnvironment(environment)
-    const [groupContext] = environment.audioContexts
-    expect(groupContext.lifecycleCalls).toEqual([])
-    group.goLive()
-    await player.selectVideoTrack(session.open('video').length > 0 ? 'video2' : 'video')
+    }
+  })
+  await player.start(session.session, ['room'])
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, switchableVideoCatalog())
+  await flushEnvironment(environment)
+  await deliverAudio(environment, session, 110n, ENDED_GROUP_MS + 1_000)
+  session.open('timeline')[0].deliver(
+    1n,
+    JSON.stringify([
+      [0, [109, 0], ENDED_GROUP_MS],
+      [1_000, [110, 0], ENDED_GROUP_MS + 1_000]
+    ])
+  )
+  await flushEnvironment(environment)
+  group.add(player)
+  group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
+  await flushEnvironment(environment)
+  const [groupContext] = environment.audioContexts
+  expect(groupContext.lifecycleCalls).toEqual([])
+  group.goLive()
+  await player.selectVideoTrack(session.open('video').length > 0 ? 'video2' : 'video')
 
-    // Act
-    removes = true
-    group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
-    await flushEnvironment(environment)
-    await player.dispose()
+  // Act
+  removes = true
+  group.seek(ENDED_GROUP_MS * MICROS_PER_MILLI)
+  await flushEnvironment(environment)
+  await player.dispose()
 
-    // Assert
-    expect(removes).toBe(false)
-    expect(environment.audioContexts.every(({ lifecycleCalls }) => lifecycleCalls.includes('close'))).toBe(true)
-  } finally {
-    environment.uninstall()
-    uninstallDecoders()
-  }
+  // Assert
+  expect(removes).toBe(false)
+  expect(environment.audioContexts.every(({ lifecycleCalls }) => lifecycleCalls.includes('close'))).toBe(true)
 })
 
 class LevelReviewSession extends AudioOnlySession {
@@ -1528,54 +1429,46 @@ class ReviewableAudioSession extends AudioOnlySession {
 }
 test('a PlaybackGroup seek at the newest group start goes live with its player', async () => {
   // Arrange: an audio-only player in a group during a silent gap after its newest group
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const firstMarkMs = 1_759_924_100_000
-    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
-    await deliverAudio(environment, session, 101n, firstMarkMs)
-    await deliverAudio(environment, session, 102n, firstMarkMs + 1_000)
-    environment.advanceTo(firstMarkMs + 1_000 + AUDIO_LAG_MS + 15_000)
-    const group = new PlaybackGroup()
-    group.add(player)
+  const environment = installEnvironment()
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const firstMarkMs = 1_759_924_100_000
+  await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+  await deliverAudio(environment, session, 101n, firstMarkMs)
+  await deliverAudio(environment, session, 102n, firstMarkMs + 1_000)
+  environment.advanceTo(firstMarkMs + 1_000 + AUDIO_LAG_MS + 15_000)
+  const group = new PlaybackGroup()
+  group.add(player)
 
-    // Act
-    group.seek((firstMarkMs + 1_000) * MICROS_PER_MILLI)
+  // Act
+  group.seek((firstMarkMs + 1_000) * MICROS_PER_MILLI)
 
-    // Assert
-    expect(group.state.mode).toBe('live')
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(group.state.mode).toBe('live')
+  await player.dispose()
 })
 
 test('a PlaybackGroup skip back from live during silence lands on the newest closed group', async () => {
   // Arrange: an audio-only player in a group during a silent gap after its newest group
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new AudioOnlySession()
-    const player = await audioOnlyPlayer(environment, session)
-    const firstMarkMs = 1_759_924_100_000
-    await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
-    await deliverAudio(environment, session, 101n, firstMarkMs)
-    await deliverAudio(environment, session, 102n, firstMarkMs + 1_000)
-    environment.advanceTo(firstMarkMs + 1_000 + AUDIO_LAG_MS + 15_000)
-    const group = new PlaybackGroup()
-    group.add(player)
+  const environment = installEnvironment()
+  const session = new AudioOnlySession()
+  const player = await audioOnlyPlayer(environment, session)
+  const firstMarkMs = 1_759_924_100_000
+  await deliverAudio(environment, session, 100n, firstMarkMs - 1_000)
+  await deliverAudio(environment, session, 101n, firstMarkMs)
+  await deliverAudio(environment, session, 102n, firstMarkMs + 1_000)
+  environment.advanceTo(firstMarkMs + 1_000 + AUDIO_LAG_MS + 15_000)
+  const group = new PlaybackGroup()
+  group.add(player)
 
-    // Act: skip 10 s back from the live edge while the newest group is idle
-    group.skip(-10)
+  // Act: skip 10 s back from the live edge while the newest group is idle
+  group.skip(-10)
 
-    // Assert: the skip lands at the newest closed group's start in review rather than going live
-    expect(group.state.mode).toBe('review')
-    expect(group.state.positionMicros).toBeCloseTo(firstMarkMs * MICROS_PER_MILLI, 0)
-    expect(player.state.mode).toBe('review')
-    await player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert: the skip lands at the newest closed group's start in review rather than going live
+  expect(group.state.mode).toBe('review')
+  expect(group.state.positionMicros).toBeCloseTo(firstMarkMs * MICROS_PER_MILLI, 0)
+  expect(player.state.mode).toBe('review')
+  await player.dispose()
 })
 
 function vodCatalog(withTimeline = true): string {
@@ -1675,32 +1568,28 @@ test('a CMAF player loading in a PlaybackGroup does not hold the group at its an
       return args[1] === 'timeline' ? super.fetch(...args) : new Promise(() => {})
     }
   }
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const session = new UnansweredMediaSession()
-    session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
-    const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
-    await player.start(session.session, ['room'])
-    await player.setPackaging('cmaf')
-    const cmafVideo = { ...vodTracks(4_000)[0], name: 'video_cmaf', packaging: 'cmaf' }
-    const tracks = [...vodTracks(4_000), cmafVideo, timeline('timeline', ['video', 'audio', 'video_cmaf'])]
-    session.open(CATALOG_TRACK_NAME)[0].deliver(1n, JSON.stringify({ version: 'draft-02', tracks }))
-    await flushEnvironment(environment)
-    const group = new PlaybackGroup()
-    group.add(player)
-    const startMicros = group.state.positionMicros!
+  const environment = installEnvironment()
+  const session = new UnansweredMediaSession()
+  session.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+  const player = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await player.start(session.session, ['room'])
+  await player.setPackaging('cmaf')
+  const cmafVideo = { ...vodTracks(4_000)[0], name: 'video_cmaf', packaging: 'cmaf' }
+  const tracks = [...vodTracks(4_000), cmafVideo, timeline('timeline', ['video', 'audio', 'video_cmaf'])]
+  session.open(CATALOG_TRACK_NAME)[0].deliver(1n, JSON.stringify({ version: 'draft-02', tracks }))
+  await flushEnvironment(environment)
+  const group = new PlaybackGroup()
+  group.add(player)
+  const startMicros = group.state.positionMicros!
 
-    // Act
-    environment.advanceTo(environment.nowMs + 650)
-    await flushEnvironment(environment)
+  // Act
+  environment.advanceTo(environment.nowMs + 650)
+  await flushEnvironment(environment)
 
-    // Assert: the clock ran 650 ms minus the 150 ms lead without waiting for a frame
-    expect(player.state).toMatchObject({ mode: 'review', packaging: 'cmaf' })
-    expect(group.state.positionMicros).toBe(startMicros + 500 * MICROS_PER_MILLI)
-    void player.dispose()
-  } finally {
-    environment.uninstall()
-  }
+  // Assert: the clock ran 650 ms minus the 150 ms lead without waiting for a frame
+  expect(player.state).toMatchObject({ mode: 'review', packaging: 'cmaf' })
+  expect(group.state.positionMicros).toBe(startMicros + 500 * MICROS_PER_MILLI)
+  void player.dispose()
 })
 
 test('a VOD media timeline status stays not loaded while its FETCH is pending, then loads and becomes seekable', async () => {
@@ -2067,29 +1956,25 @@ test('a live broadcast whose catalog lists no media timeline stays not loaded', 
 
 test('a PlaybackGroup of two VOD players ends after the range of the one whose media timeline loaded', async () => {
   // Arrange
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const failedSession = new VodSession()
-    failedSession.absentTracks.add('timeline')
-    const loadedSession = new VodSession()
-    loadedSession.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
-    const failed = await startedVodPlayerIn(environment, failedSession)
-    const loaded = await startedVodPlayerIn(environment, loadedSession)
-    const group = new PlaybackGroup()
-    group.add(failed)
-    group.add(loaded)
-    await flushEnvironment(environment)
-    expect(group.state.mode).toBe('review')
+  const environment = installEnvironment()
+  const failedSession = new VodSession()
+  failedSession.absentTracks.add('timeline')
+  const loadedSession = new VodSession()
+  loadedSession.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+  const failed = await startedVodPlayerIn(environment, failedSession)
+  const loaded = await startedVodPlayerIn(environment, loadedSession)
+  const group = new PlaybackGroup()
+  group.add(failed)
+  group.add(loaded)
+  await flushEnvironment(environment)
+  expect(group.state.mode).toBe('review')
 
-    // Act
-    environment.advanceTo(environment.nowMs + 5_000)
-    await flushEnvironment(environment)
+  // Act
+  environment.advanceTo(environment.nowMs + 5_000)
+  await flushEnvironment(environment)
 
-    // Assert
-    expect(group.state).toMatchObject({ ended: true, paused: true })
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(group.state).toMatchObject({ ended: true, paused: true })
 })
 
 test('a catalog that cannot be decrypted is reported as catalogError', async () => {
@@ -2108,69 +1993,61 @@ test('a catalog that cannot be decrypted is reported as catalogError', async () 
 
 test('a PlaybackGroup does not end while a live player whose media timeline failed is in it', async () => {
   // Arrange
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const vodSession = new VodSession()
-    vodSession.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
-    const liveSession = new FakeTextTrackSession()
-    const live = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
-    await live.start(liveSession.session, ['room'])
-    liveSession.open(CATALOG_TRACK_NAME)[0].deliver(1n, catalog())
-    await flushEnvironment(environment)
-    liveSession.open('timeline')[0].end({ code: 'TRACK_ENDED', reason: 'left' })
-    await flushEnvironment(environment)
-    expect(live.state.mediaTimelineStatus).toMatchObject({
-      key: 'mediaTimelineError',
-      message: 'the publisher ended the media timeline before a document arrived: left'
-    })
-    const group = new PlaybackGroup()
-    group.add(await startedVodPlayerIn(environment, vodSession))
-    group.add(live)
-    await flushEnvironment(environment)
+  const environment = installEnvironment()
+  const vodSession = new VodSession()
+  vodSession.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+  const liveSession = new FakeTextTrackSession()
+  const live = new LivePlayer({ container: new FakePictureContainer() as unknown as HTMLElement })
+  await live.start(liveSession.session, ['room'])
+  liveSession.open(CATALOG_TRACK_NAME)[0].deliver(1n, catalog())
+  await flushEnvironment(environment)
+  liveSession.open('timeline')[0].end({ code: 'TRACK_ENDED', reason: 'left' })
+  await flushEnvironment(environment)
+  expect(live.state.mediaTimelineStatus).toMatchObject({
+    key: 'mediaTimelineError',
+    message: 'the publisher ended the media timeline before a document arrived: left'
+  })
+  const group = new PlaybackGroup()
+  group.add(await startedVodPlayerIn(environment, vodSession))
+  group.add(live)
+  await flushEnvironment(environment)
 
-    // Act
-    environment.advanceTo(environment.nowMs + 5_000)
-    await flushEnvironment(environment)
+  // Act
+  environment.advanceTo(environment.nowMs + 5_000)
+  await flushEnvironment(environment)
 
-    // Assert
-    expect(group.state.ended).toBe(false)
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(group.state.ended).toBe(false)
 })
 
 test('a PlaybackGroup waits for a VOD player whose media timeline is pending until it fails', async () => {
   // Arrange
-  const environment = FakeMediaEnvironment.install({ outputLatencySeconds: 0 })
-  try {
-    const loadedSession = new VodSession()
-    loadedSession.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
-    const pendingSession = new VodSession()
-    pendingSession.holdFetch = true
-    const loaded = await startedVodPlayerIn(environment, loadedSession)
-    const pending = await startedVodPlayerIn(environment, pendingSession)
-    const group = new PlaybackGroup()
-    group.add(loaded)
-    group.add(pending)
-    await flushEnvironment(environment)
+  const environment = installEnvironment()
+  const loadedSession = new VodSession()
+  loadedSession.fetchObjects = [textObject(1n, TIMELINE_DOCUMENT)]
+  const pendingSession = new VodSession()
+  pendingSession.holdFetch = true
+  const loaded = await startedVodPlayerIn(environment, loadedSession)
+  const pending = await startedVodPlayerIn(environment, pendingSession)
+  const group = new PlaybackGroup()
+  group.add(loaded)
+  group.add(pending)
+  await flushEnvironment(environment)
 
-    // Act
-    environment.advanceTo(environment.nowMs + 5_000)
-    await flushEnvironment(environment)
+  // Act
+  environment.advanceTo(environment.nowMs + 5_000)
+  await flushEnvironment(environment)
 
-    // Assert
-    expect(group.state.ended).toBe(false)
+  // Assert
+  expect(group.state.ended).toBe(false)
 
-    // Act: the pending FETCH ends without the document
-    pendingSession.releaseTimeline([])
-    await flushEnvironment(environment)
-    environment.advanceTo(environment.nowMs + 500)
+  // Act: the pending FETCH ends without the document
+  pendingSession.releaseTimeline([])
+  await flushEnvironment(environment)
+  environment.advanceTo(environment.nowMs + 500)
 
-    // Assert
-    expect(group.state.ended).toBe(true)
-  } finally {
-    environment.uninstall()
-  }
+  // Assert
+  expect(group.state.ended).toBe(true)
 })
 
 async function flushMicrotasks(): Promise<void> {
