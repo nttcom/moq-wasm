@@ -27,4 +27,3 @@ Minimal HTTP helpers (over `reqwest`) for Google Cloud APIs. Every call authenti
 | `recorder` | `identity_token` for calling `bot-dispatcher`; `ObjectTokens` for the storage tokens `recorder serve` hands its bots |
 | `job-launcher` | `MetadataToken` to start Cloud Run Jobs |
 | `bot-dispatcher` | `MetadataToken` (Cloud Run Jobs) and `IdTokenVerifier` (bot ID tokens) |
-| `live-translate` | `MetadataToken` for Agent Platform calls |

@@ -15,8 +15,7 @@ Revises two decisions from [`moqt/sdk.md`](../moqt/sdk.md): the Rust entry point
 | --- | --- | --- |
 | Token refresh | `connect(refresh_token=)` | Per-service or missing |
 | End classification | `ConnectionLost`, `TokenExpired`, `SessionClosed` | `TransportClose` only |
-| Namespace lifecycle | `AnnexBSplitter` | Splits an H.264/H.265 Annex B byte stream read in arbitrary chunks (an encoder's stdout) into the access units `push_video` takes; wraps `mediapack::elementary_stream::ElementaryStreamDemuxer` and leaves timing to the caller. |
-| `watch_broadcasts` | Custom loops in `ingest-gateway` / `live-translate` |
+| Namespace lifecycle | `watch_broadcasts` | Custom loops in `ingest-gateway` / `live-translate` |
 | Catalog & track follow | `RemoteBroadcast.catalogs`, `Catalog.select`, `follow` | `CatalogReader` / `CommandSubscriber` per service |
 | Media & event publishing | `add_media_source`, `EventTimeline` | Manual `BroadcastWriter` + `mediapack` events |
 
@@ -156,6 +155,7 @@ broadcast.close().await?;
 | `RemoteBroadcast` | Wraps `broadcast::following`: `catalogs()` (joining FETCH, skips older groups, fails on a catalog `Catalog::parse` refuses), `follow(name, FollowOptions)` (plain `SUBSCRIBE` from largest object to avoid `SUBSCRIBE_NAMESPACE` overlap draft-14 §9.28; 2 s default `delivery_timeout`, 1 s resubscribe), `event_timeline(name, EventTimelineOptions)` (joining FETCH, no default timeout, deduplicates on resubscribe). `with_keys(keys)` decrypts every object and requires MoQT draft-18 (`catalogs`, `follow` and `event_timeline` return `Result<_, E2eeError>`). `FollowedTrack` and `RemoteEventTimeline` are aliases of `broadcast::following::TrackFollower` and `EventTimelineFollower`. Dropping unsubscribes. |
 | `loc_timestamp_micros` / `loc_timestamp_headers` | Read and write the LOC Timestamp property (draft-ietf-moq-loc-04 §2.3.1.1) as wall-clock µs since the Unix epoch, in the `ExtensionHeaders` of `follow` objects and `TrackWriter::write`; thin wrappers over `mediapack::loc`. A Timestamp in media time (with Timescale, §2.3.1.2) reads as `None`. |
 | `NoiseSuppressor` | Re-exported `noise_suppressor::NoiseSuppressor` (RNNoise, [ADR](../decisions/nnnoiseless.md)) for the app's 48 kHz PCM before its own encoder; denoising is not a codec, so the no-codec policy holds. |
+| `AnnexBSplitter` | Splits an H.264/H.265 Annex B byte stream read in arbitrary chunks (an encoder's stdout) into the access units `push_video` takes; wraps `mediapack::elementary_stream::ElementaryStreamDemuxer` and leaves timing to the caller. |
 | `AudioFramer` / `AudioFrame` / `AudioFormat` | Cuts interleaved PCM pushed with its capture time into fixed-length frames timed from an anchor and the sample count, dropping the incomplete leftover and re-anchoring after a gap, slewing the anchor back at most 1% per push when capture runs early, with each frame's RMS LOC audio level; for apps that encode Opus themselves. |
 | `Catalog` | `msf` catalog parsed with `parse` or built with `new(tracks)` (no `generatedAt`) and written with `to_bytes()` (e.g. a catalog listing another broadcast's tracks by `namespace`, MSF §5.2.2); `select(&TrackQuery)` (`role`, `packaging`, `codec` prefix, `BitratePreference::{Lowest, Highest}`), delegated to `broadcast::selection::select_track` with `TrackQuery`/`BitratePreference` re-exported from `broadcast::selection`; tracks re-exported as `CatalogTrack`. |
 
