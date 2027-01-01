@@ -111,44 +111,33 @@ pub(crate) async fn run(args: Args) -> Result<()> {
         (Some(addr), Some(cert), Some(key)) => Some((addr, rtmp::tls_acceptor(&cert, &key)?)),
         _ => None,
     };
-    let (rtmp_options, rtmps_options, srt_options) =
-        (options.clone(), options.clone(), options.clone());
     let rtmp_connections = Arc::new(Semaphore::new(args.max_connections as usize));
-    let rtmps_connections = rtmp_connections.clone();
     let srt_connections = Arc::new(Semaphore::new(args.max_connections as usize));
+    let rtmp_listener =
+        |addr, tls| rtmp::run_rtmp_listener(addr, tls, options.clone(), rtmp_connections.clone());
     tokio::try_join!(
-        async {
-            match args.rtmp_addr {
-                Some(addr) => {
-                    rtmp::run_rtmp_listener(addr, None, rtmp_options, rtmp_connections).await
-                }
-                None => Ok(()),
-            }
-        },
-        async {
-            match rtmps {
-                Some((addr, acceptor)) => {
-                    let tls = Some(acceptor);
-                    rtmp::run_rtmp_listener(addr, tls, rtmps_options, rtmps_connections).await
-                }
-                None => Ok(()),
-            }
-        },
-        async {
-            match args.srt_addr {
-                Some(addr) => srt::run_srt_listener(addr, srt_options, srt_connections).await,
-                None => Ok(()),
-            }
-        },
-        async {
-            match args.rtp_sdp {
-                Some(sdp_path) => rtp::run_rtp_listener(sdp_path, rtp_namespace, options).await,
-                None => Ok(()),
-            }
-        },
+        run_if_set(args.rtmp_addr.map(|addr| rtmp_listener(addr, None))),
+        run_if_set(rtmps.map(|(addr, acceptor)| rtmp_listener(addr, Some(acceptor)))),
+        run_if_set(args.srt_addr.map(|addr| srt::run_srt_listener(
+            addr,
+            options.clone(),
+            srt_connections
+        ))),
+        run_if_set(args.rtp_sdp.map(|path| rtp::run_rtp_listener(
+            path,
+            rtp_namespace,
+            options.clone()
+        ))),
     )?;
 
     Ok(())
+}
+
+async fn run_if_set(listener: Option<impl Future<Output = Result<()>>>) -> Result<()> {
+    match listener {
+        Some(listener) => listener.await,
+        None => Ok(()),
+    }
 }
 
 fn stream_keys() -> Result<StreamKeys> {

@@ -533,6 +533,14 @@ mod tests {
         CharTime { start_ms, end_ms }
     }
 
+    fn word(word: &str, start: f64, end: f64) -> Word {
+        Word {
+            word: word.to_string(),
+            start,
+            end,
+        }
+    }
+
     #[test]
     fn cuts_at_the_quietest_second_in_the_last_minute() {
         // Arrange: rate 2 (2 samples per second), 700 s of loud audio with
@@ -663,18 +671,7 @@ mod tests {
     #[test]
     fn unmatched_chars_take_the_previous_matched_time() {
         // Arrange: words drop "は" and "！", and the text starts with an extra mark
-        let words = [
-            Word {
-                word: "今日".to_string(),
-                start: 1.5,
-                end: 2.0,
-            },
-            Word {
-                word: "晴れ".to_string(),
-                start: 2.5,
-                end: 3.0,
-            },
-        ];
+        let words = [word("今日", 1.5, 2.0), word("晴れ", 2.5, 3.0)];
 
         // Act
         let times = align("。今日は晴れ！", &words);
@@ -698,21 +695,9 @@ mod tests {
     fn skips_an_unmatched_word_char_without_shifting_later_words() {
         // Arrange: the word char X is absent from the text
         let words = [
-            Word {
-                word: "あい".to_string(),
-                start: 0.0,
-                end: 0.5,
-            },
-            Word {
-                word: "X".to_string(),
-                start: 1.0,
-                end: 1.5,
-            },
-            Word {
-                word: "うえお".to_string(),
-                start: 2.0,
-                end: 2.5,
-            },
+            word("あい", 0.0, 0.5),
+            word("X", 1.0, 1.5),
+            word("うえお", 2.0, 2.5),
         ];
 
         // Act
@@ -731,21 +716,9 @@ mod tests {
     fn skips_a_word_char_that_would_cross_later_words() {
         // Arrange: "そ" comes after "うえお" in the text but before it in the words
         let words = [
-            Word {
-                word: "あい".to_string(),
-                start: 0.0,
-                end: 0.5,
-            },
-            Word {
-                word: "そ".to_string(),
-                start: 1.0,
-                end: 1.5,
-            },
-            Word {
-                word: "うえお".to_string(),
-                start: 2.0,
-                end: 2.5,
-            },
+            word("あい", 0.0, 0.5),
+            word("そ", 1.0, 1.5),
+            word("うえお", 2.0, 2.5),
         ];
 
         // Act
@@ -808,16 +781,8 @@ mod tests {
     fn falls_back_to_word_times_when_text_coverage_is_low() {
         // Arrange: repeated loop text far outnumbers the short word list
         let words = [
-            Word {
-                word: "アユーレイ。".to_string(),
-                start: 11.0,
-                end: 11.8,
-            },
-            Word {
-                word: "テスト。".to_string(),
-                start: 20.0,
-                end: 20.5,
-            },
+            word("アユーレイ。", 11.0, 11.8),
+            word("テスト。", 20.0, 20.5),
         ];
         let text = "アユーレイ? アユーレイ? アユーレイ? アユーレイ?";
 
@@ -848,21 +813,9 @@ mod tests {
     fn collapses_repeated_identical_segments_within_a_piece() {
         // Arrange: three identical cues from an aligned text
         let words = [
-            Word {
-                word: "あ。".to_string(),
-                start: 1.0,
-                end: 2.0,
-            },
-            Word {
-                word: "あ。".to_string(),
-                start: 3.0,
-                end: 4.0,
-            },
-            Word {
-                word: "あ。".to_string(),
-                start: 5.0,
-                end: 6.0,
-            },
+            word("あ。", 1.0, 2.0),
+            word("あ。", 3.0, 4.0),
+            word("あ。", 5.0, 6.0),
         ];
 
         // Act
@@ -884,21 +837,9 @@ mod tests {
     fn keeps_spaced_identical_segments_apart() {
         // Arrange: three identical replies more than a second apart
         let words = [
-            Word {
-                word: "はい。".to_string(),
-                start: 10.0,
-                end: 11.0,
-            },
-            Word {
-                word: "はい。".to_string(),
-                start: 95.0,
-                end: 96.0,
-            },
-            Word {
-                word: "はい。".to_string(),
-                start: 300.0,
-                end: 301.0,
-            },
+            word("はい。", 10.0, 11.0),
+            word("はい。", 95.0, 96.0),
+            word("はい。", 300.0, 301.0),
         ];
 
         // Act
@@ -934,26 +875,10 @@ mod tests {
     fn a_caption_starts_at_its_first_matched_char() {
         // Arrange: the second sentence's first kanji is missing from the words
         let words = [
-            Word {
-                word: "はい。".to_string(),
-                start: 10.0,
-                end: 10.4,
-            },
-            Word {
-                word: "に".to_string(),
-                start: 95.2,
-                end: 95.3,
-            },
-            Word {
-                word: "移り".to_string(),
-                start: 95.3,
-                end: 95.6,
-            },
-            Word {
-                word: "ます".to_string(),
-                start: 95.6,
-                end: 96.0,
-            },
+            word("はい。", 10.0, 10.4),
+            word("に", 95.2, 95.3),
+            word("移り", 95.3, 95.6),
+            word("ます", 95.6, 96.0),
         ];
 
         // Act
@@ -969,26 +894,10 @@ mod tests {
     fn a_long_run_missing_from_the_words_keeps_later_captions_on_their_own_times() {
         // Arrange: a 13-character run is absent from the words after a matched prefix
         let words = [
-            Word {
-                word: "はじめの文はここにあります。".to_string(),
-                start: 1.0,
-                end: 2.0,
-            },
-            Word {
-                word: "ふたつめの文もあります。".to_string(),
-                start: 2.5,
-                end: 3.5,
-            },
-            Word {
-                word: "次。".to_string(),
-                start: 20.0,
-                end: 21.0,
-            },
-            Word {
-                word: "終。".to_string(),
-                start: 30.0,
-                end: 31.0,
-            },
+            word("はじめの文はここにあります。", 1.0, 2.0),
+            word("ふたつめの文もあります。", 2.5, 3.5),
+            word("次。", 20.0, 21.0),
+            word("終。", 30.0, 31.0),
         ];
         let text = "はじめの文はここにあります。ふたつめの文もあります。これは十四文字の欠落です。次。終。";
 
@@ -1005,36 +914,12 @@ mod tests {
     fn an_unknown_word_char_does_not_skip_the_sentences_before_a_repeated_phrase() {
         // Arrange: the words contain a char absent from the text, and "テスト。" comes again later
         let words = [
-            Word {
-                word: "はじめの文はここにあります。".to_string(),
-                start: 1.0,
-                end: 2.0,
-            },
-            Word {
-                word: "ふたつめの文もあります。".to_string(),
-                start: 2.5,
-                end: 3.5,
-            },
-            Word {
-                word: "Xテスト。".to_string(),
-                start: 10.0,
-                end: 11.0,
-            },
-            Word {
-                word: "ええ。".to_string(),
-                start: 20.0,
-                end: 21.0,
-            },
-            Word {
-                word: "もっと。".to_string(),
-                start: 25.0,
-                end: 26.0,
-            },
-            Word {
-                word: "テスト。".to_string(),
-                start: 30.0,
-                end: 31.0,
-            },
+            word("はじめの文はここにあります。", 1.0, 2.0),
+            word("ふたつめの文もあります。", 2.5, 3.5),
+            word("Xテスト。", 10.0, 11.0),
+            word("ええ。", 20.0, 21.0),
+            word("もっと。", 25.0, 26.0),
+            word("テスト。", 30.0, 31.0),
         ];
         let text = "はじめの文はここにあります。ふたつめの文もあります。さん。よん。ご。テストを。ええ。もっと。テスト。";
 
@@ -1054,18 +939,7 @@ mod tests {
     #[test]
     fn splits_punctuation_free_word_cues_at_long_pauses() {
         // Arrange: two punctuation-free Japanese words with a 1.5 s gap
-        let words = [
-            Word {
-                word: "こんにちは".to_string(),
-                start: 0.0,
-                end: 1.0,
-            },
-            Word {
-                word: "さようなら".to_string(),
-                start: 2.5,
-                end: 3.5,
-            },
-        ];
+        let words = [word("こんにちは", 0.0, 1.0), word("さようなら", 2.5, 3.5)];
 
         // Act
         let cues = word_cues(&words, 1_000);
@@ -1091,18 +965,7 @@ mod tests {
     #[test]
     fn joins_english_word_cues_with_spaces() {
         // Arrange: two words without leading spaces
-        let words = [
-            Word {
-                word: "Hello".to_string(),
-                start: 0.0,
-                end: 0.5,
-            },
-            Word {
-                word: "world".to_string(),
-                start: 0.6,
-                end: 1.0,
-            },
-        ];
+        let words = [word("Hello", 0.0, 0.5), word("world", 0.6, 1.0)];
 
         // Act
         let cues = word_cues(&words, 0);
@@ -1122,21 +985,9 @@ mod tests {
     fn joins_english_word_cues_after_punctuation() {
         // Arrange: three words with punctuation at the joins
         let words = [
-            Word {
-                word: "Hello,".to_string(),
-                start: 0.0,
-                end: 0.5,
-            },
-            Word {
-                word: "world.".to_string(),
-                start: 0.6,
-                end: 1.0,
-            },
-            Word {
-                word: "Next".to_string(),
-                start: 1.1,
-                end: 1.5,
-            },
+            word("Hello,", 0.0, 0.5),
+            word("world.", 0.6, 1.0),
+            word("Next", 1.1, 1.5),
         ];
 
         // Act

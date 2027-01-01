@@ -1,11 +1,11 @@
 use auth_token::unix_now;
-use http_server::{JsonResponse, empty_response, json_response, query_params};
-use hyper::{HeaderMap, Method, StatusCode, body::Incoming};
+use http_server::{empty_response, json_response, query_params};
+use hyper::{Method, StatusCode, body::Incoming};
 use serde_json::{Value, json};
 
 use super::{
-    ConsoleState, NOT_FOUND, Refusal, app_json, app_with_secret_json, authenticate, invalid_input,
-    read_json, registry_unavailable,
+    ApiResult, Call, ConsoleState, NOT_FOUND, Refusal, app_json, app_with_secret_json,
+    invalid_input, read_json, registry_unavailable,
 };
 use crate::{
     apps::{self, Creation},
@@ -20,34 +20,29 @@ pub(super) async fn route(
     method: Method,
     project_id: &str,
     action: &[&str],
-    query: Option<&str>,
-    headers: &HeaderMap,
+    call: Call<'_>,
     body: Incoming,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
+) -> ApiResult {
     match (method, action) {
-        (Method::PATCH, []) => rename(headers, body, project_id, state).await,
-        (Method::DELETE, []) => delete(headers, project_id, state).await,
-        (Method::GET, ["apps"]) => list_apps(headers, project_id, state).await,
-        (Method::POST, ["apps"]) => create_app(headers, body, project_id, state).await,
-        (Method::GET, ["members"]) => list_members(headers, project_id, state).await,
-        (Method::POST, ["members"]) => add_member(headers, body, project_id, state).await,
-        (Method::PATCH, ["members"]) => change_role(headers, query, body, project_id, state).await,
-        (Method::DELETE, ["members"]) => remove_member(headers, query, project_id, state).await,
+        (Method::PATCH, []) => rename(call, body, project_id).await,
+        (Method::DELETE, []) => delete(call, project_id).await,
+        (Method::GET, ["apps"]) => list_apps(call, project_id).await,
+        (Method::POST, ["apps"]) => create_app(call, body, project_id).await,
+        (Method::GET, ["members"]) => list_members(call, project_id).await,
+        (Method::POST, ["members"]) => add_member(call, body, project_id).await,
+        (Method::PATCH, ["members"]) => change_role(call, body, project_id).await,
+        (Method::DELETE, ["members"]) => remove_member(call, project_id).await,
         _ => Err(NOT_FOUND),
     }
 }
 
 /// Lists the caller's projects, after moving the apps they owned before projects into one.
-pub(super) async fn list(
-    headers: &HeaderMap,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    migration::move_legacy_apps(&state.store, &state.projects, &caller, unix_now())
+pub(super) async fn list(call: Call<'_>) -> ApiResult {
+    let caller = call.authenticate().await?;
+    migration::move_legacy_apps(&call.state.store, &call.state.projects, &caller, unix_now())
         .await
         .map_err(registry_unavailable)?;
-    let projects = state.projects.load().await.map_err(registry_unavailable)?;
+    let projects = call.state.load_projects().await?;
     let listed: Vec<Value> = projects
         .of_member(&caller.email)
         .map(|(project, role)| project_json(project, role))
@@ -58,17 +53,13 @@ pub(super) async fn list(
     ))
 }
 
-pub(super) async fn create(
-    headers: &HeaderMap,
-    body: Incoming,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
+pub(super) async fn create(call: Call<'_>, body: Incoming) -> ApiResult {
+    let caller = call.authenticate().await?;
     let request: NameRequest = read_json(body).await?;
     let name = request.name().map_err(invalid_input)?;
     let project_id = apps::random_uuid().map_err(registry_unavailable)?;
     let now = unix_now();
-    let project = change(state, |projects| {
+    let project = change(call.state, |projects| {
         projects::create(projects, &caller.email, &project_id, &name, now)
     })
     .await?;
@@ -79,16 +70,11 @@ pub(super) async fn create(
     ))
 }
 
-async fn rename(
-    headers: &HeaderMap,
-    body: Incoming,
-    project_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
+async fn rename(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
     let request: NameRequest = read_json(body).await?;
     let name = request.name().map_err(invalid_input)?;
-    let project = change(state, |projects| {
+    let project = change(call.state, |projects| {
         projects::rename(projects, &caller.email, project_id, &name)
     })
     .await?;
@@ -101,15 +87,11 @@ async fn rename(
 
 /// Refuses a project that still has apps. An app another member creates between the registry read
 /// here and the projects write is left in no project.
-async fn delete(
-    headers: &HeaderMap,
-    project_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let apps = state.store.load().await.map_err(registry_unavailable)?;
+async fn delete(call: Call<'_>, project_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let apps = call.state.load_apps().await?;
     let has_apps = apps.iter().any(|app| apps::in_project(app, project_id));
-    change(state, |projects| {
+    change(call.state, |projects| {
         projects::delete(projects, &caller.email, project_id, has_apps)
     })
     .await?;
@@ -117,24 +99,19 @@ async fn delete(
     Ok(empty_response(StatusCode::NO_CONTENT))
 }
 
-async fn list_apps(
-    headers: &HeaderMap,
-    project_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
+async fn list_apps(call: Call<'_>, project_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
     let shows_demo = {
-        let projects = state.projects.load().await.map_err(registry_unavailable)?;
+        let projects = call.state.load_projects().await?;
         let (project, _) = projects
             .for_member(project_id, &caller.email)
             .ok_or(NO_PROJECT)?;
         project.name == apps::DEMO_PROJECT_NAME
     };
-    let mut apps: Vec<Value> = state
-        .store
-        .load()
-        .await
-        .map_err(registry_unavailable)?
+    let mut apps: Vec<Value> = call
+        .state
+        .load_apps()
+        .await?
         .iter()
         .filter(|app| apps::in_project(app, project_id))
         .map(app_json)
@@ -151,23 +128,16 @@ async fn list_apps(
     Ok(json_response(StatusCode::OK, &json!({ "apps": apps })))
 }
 
-async fn create_app(
-    headers: &HeaderMap,
-    body: Incoming,
-    project_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
+async fn create_app(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
     let request: NameRequest = read_json(body).await?;
     let name = request.name().map_err(invalid_input)?;
-    state
-        .projects
-        .load()
-        .await
-        .map_err(registry_unavailable)?
+    call.state
+        .load_projects()
+        .await?
         .for_member(project_id, &caller.email)
         .ok_or(NO_PROJECT)?;
-    match apps::create_app(&state.store, project_id, name, unix_now())
+    match apps::create_app(&call.state.store, project_id, name, unix_now())
         .await
         .map_err(registry_unavailable)?
     {
@@ -182,13 +152,9 @@ async fn create_app(
     }
 }
 
-async fn list_members(
-    headers: &HeaderMap,
-    project_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let projects = state.projects.load().await.map_err(registry_unavailable)?;
+async fn list_members(call: Call<'_>, project_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let projects = call.state.load_projects().await?;
     let (project, role) = projects
         .for_member(project_id, &caller.email)
         .ok_or(NO_PROJECT)?;
@@ -199,17 +165,12 @@ async fn list_members(
     ))
 }
 
-async fn add_member(
-    headers: &HeaderMap,
-    body: Incoming,
-    project_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
+async fn add_member(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
     let request: AddMemberRequest = read_json(body).await?;
     let email = request.email().map_err(invalid_input)?;
     let now = unix_now();
-    let member = change(state, |projects| {
+    let member = change(call.state, |projects| {
         projects::add_member(
             projects,
             &caller.email,
@@ -227,17 +188,11 @@ async fn add_member(
     ))
 }
 
-async fn change_role(
-    headers: &HeaderMap,
-    query: Option<&str>,
-    body: Incoming,
-    project_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let email = queried_email(query)?;
+async fn change_role(call: Call<'_>, body: Incoming, project_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let email = queried_email(call.query)?;
     let request: ChangeRoleRequest = read_json(body).await?;
-    let member = change(state, |projects| {
+    let member = change(call.state, |projects| {
         projects::change_role(projects, &caller.email, project_id, &email, request.role)
     })
     .await?;
@@ -248,15 +203,10 @@ async fn change_role(
     ))
 }
 
-async fn remove_member(
-    headers: &HeaderMap,
-    query: Option<&str>,
-    project_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let email = queried_email(query)?;
-    change(state, |projects| {
+async fn remove_member(call: Call<'_>, project_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let email = queried_email(call.query)?;
+    change(call.state, |projects| {
         projects::remove_member(projects, &caller.email, project_id, &email)
     })
     .await?;
@@ -309,7 +259,6 @@ fn member_json(member: &Member) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use reqwest::Method as Verb;
     use serde_json::json;
 
     use super::*;
@@ -352,7 +301,7 @@ mod tests {
         add_to_project(&console, "p-1", TWO, "member");
 
         // Act
-        let response = get(&console, "/api/projects").await;
+        let response = console.get("/api/projects").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -379,7 +328,8 @@ mod tests {
         console.registry_file.put(&registry);
 
         // Act
-        let listed = get(&console, "/api/projects")
+        let listed = console
+            .get("/api/projects")
             .await
             .json::<Value>()
             .await
@@ -420,12 +370,14 @@ mod tests {
         console.registry_file.put(&registry);
 
         // Act
-        let listed = get(&console, "/api/projects")
+        let listed = console
+            .get("/api/projects")
             .await
             .json::<Value>()
             .await
             .unwrap();
-        let again = get(&console, "/api/projects")
+        let again = console
+            .get("/api/projects")
             .await
             .json::<Value>()
             .await
@@ -460,7 +412,8 @@ mod tests {
         console.registry_file.put(&registry);
 
         // Act
-        let listed = get(&console, "/api/projects")
+        let listed = console
+            .get("/api/projects")
             .await
             .json::<Value>()
             .await
@@ -491,7 +444,7 @@ mod tests {
         console.registry_file.write("not a registry");
 
         // Act
-        let response = get(&console, "/api/projects").await;
+        let response = console.get("/api/projects").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -503,13 +456,9 @@ mod tests {
         let console = start_console(development(THREE)).await;
 
         // Act
-        let response = send(
-            &console,
-            Verb::POST,
-            "/api/projects",
-            Some(json!({ "name": " lab " })),
-        )
-        .await;
+        let response = console
+            .post("/api/projects", Some(json!({ "name": " lab " })))
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -534,9 +483,9 @@ mod tests {
         let rename = Some(json!({ "name": "mine" }));
 
         // Act
-        let renamed = send(&member, Verb::PATCH, "/api/projects/p-1", rename.clone()).await;
-        let deleted = send(&member, Verb::DELETE, "/api/projects/p-1", None).await;
-        let renamed_by_stranger = send(&stranger, Verb::PATCH, "/api/projects/p-1", rename).await;
+        let renamed = member.patch("/api/projects/p-1", rename.clone()).await;
+        let deleted = member.delete("/api/projects/p-1").await;
+        let renamed_by_stranger = stranger.patch("/api/projects/p-1", rename).await;
 
         // Assert
         assert_eq!(
@@ -563,13 +512,9 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(
-            &console,
-            Verb::PATCH,
-            "/api/projects/p-1",
-            Some(json!({ "name": "cams" })),
-        )
-        .await;
+        let response = console
+            .patch("/api/projects/p-1", Some(json!({ "name": "cams" })))
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -589,9 +534,9 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let with_apps = send(&console, Verb::DELETE, "/api/projects/p-1", None).await;
-        send(&console, Verb::DELETE, "/api/apps/app-1", None).await;
-        let emptied = send(&console, Verb::DELETE, "/api/projects/p-1", None).await;
+        let with_apps = console.delete("/api/projects/p-1").await;
+        console.delete("/api/apps/app-1").await;
+        let emptied = console.delete("/api/projects/p-1").await;
 
         // Assert
         assert_eq!(
@@ -608,7 +553,7 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = get(&console, "/api/projects/p-1/apps").await;
+        let response = console.get("/api/projects/p-1/apps").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -623,19 +568,18 @@ mod tests {
     async fn list_apps_shows_the_demo_app_only_in_the_developer_project() {
         // Arrange
         let developer = start_console(development(ONE)).await;
-        let renamed = send(
-            &developer,
-            Verb::PATCH,
-            "/api/projects/p-1",
-            Some(json!({ "name": apps::DEMO_PROJECT_NAME })),
-        )
-        .await;
+        let renamed = developer
+            .patch(
+                "/api/projects/p-1",
+                Some(json!({ "name": apps::DEMO_PROJECT_NAME })),
+            )
+            .await;
         assert_eq!(renamed.status(), StatusCode::OK);
         let other = start_console(development(TWO)).await;
 
         // Act
-        let listed = get(&developer, "/api/projects/p-1/apps").await;
-        let listed_elsewhere = get(&other, "/api/projects/p-2/apps").await;
+        let listed = developer.get("/api/projects/p-1/apps").await;
+        let listed_elsewhere = other.get("/api/projects/p-2/apps").await;
 
         // Assert
         assert_eq!(
@@ -657,15 +601,15 @@ mod tests {
     async fn a_developer_project_with_only_the_demo_app_can_be_deleted() {
         // Arrange
         let console = start_console(development(ONE)).await;
-        send(
-            &console,
-            Verb::PATCH,
-            "/api/projects/p-1",
-            Some(json!({ "name": apps::DEMO_PROJECT_NAME })),
-        )
-        .await;
-        send(&console, Verb::DELETE, "/api/apps/app-1", None).await;
-        let listed = get(&console, "/api/projects/p-1/apps")
+        console
+            .patch(
+                "/api/projects/p-1",
+                Some(json!({ "name": apps::DEMO_PROJECT_NAME })),
+            )
+            .await;
+        console.delete("/api/apps/app-1").await;
+        let listed = console
+            .get("/api/projects/p-1/apps")
             .await
             .json::<Value>()
             .await
@@ -673,7 +617,7 @@ mod tests {
         assert_eq!(listed["apps"][0]["appId"], "demo");
 
         // Act
-        let deleted = send(&console, Verb::DELETE, "/api/projects/p-1", None).await;
+        let deleted = console.delete("/api/projects/p-1").await;
 
         // Assert
         assert_eq!(deleted.status(), StatusCode::NO_CONTENT);
@@ -687,14 +631,10 @@ mod tests {
         let before = console.registry_file.body();
 
         // Act
-        let listed = get(&console, "/api/projects/p-1/apps").await;
-        let created = send(
-            &console,
-            Verb::POST,
-            "/api/projects/p-1/apps",
-            Some(json!({ "name": "x" })),
-        )
-        .await;
+        let listed = console.get("/api/projects/p-1/apps").await;
+        let created = console
+            .post("/api/projects/p-1/apps", Some(json!({ "name": "x" })))
+            .await;
 
         // Assert
         assert_eq!(
@@ -715,13 +655,12 @@ mod tests {
         add_to_project(&console, "p-1", TWO, "member");
 
         // Act
-        let response = send(
-            &console,
-            Verb::POST,
-            "/api/projects/p-1/apps",
-            Some(json!({ "name": "  site 2  " })),
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/projects/p-1/apps",
+                Some(json!({ "name": "  site 2  " })),
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -751,13 +690,12 @@ mod tests {
         let before = console.registry_file.body();
 
         // Act
-        let full = send(
-            &console,
-            Verb::POST,
-            "/api/projects/p-1/apps",
-            Some(json!({ "name": "one more" })),
-        )
-        .await;
+        let full = console
+            .post(
+                "/api/projects/p-1/apps",
+                Some(json!({ "name": "one more" })),
+            )
+            .await;
 
         // Assert
         assert_eq!(
@@ -773,13 +711,9 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(
-            &console,
-            Verb::POST,
-            "/api/projects/p-1/apps",
-            Some(json!({ "name": "" })),
-        )
-        .await;
+        let response = console
+            .post("/api/projects/p-1/apps", Some(json!({ "name": "" })))
+            .await;
 
         // Assert
         assert_eq!(
@@ -794,13 +728,12 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(
-            &console,
-            Verb::POST,
-            "/api/projects/p-1/members",
-            Some(json!({ "email": " Two@Example.com ", "role": "member" })),
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/projects/p-1/members",
+                Some(json!({ "email": " Two@Example.com ", "role": "member" })),
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -820,22 +753,17 @@ mod tests {
         let add = |email: &str| Some(json!({ "email": email, "role": "member" }));
 
         // Act
-        let malformed = send(
-            &owner,
-            Verb::POST,
-            "/api/projects/p-1/members",
-            add("someone"),
-        )
-        .await;
-        let twice = send(&owner, Verb::POST, "/api/projects/p-1/members", add(ONE)).await;
-        let by_member = send(&member, Verb::POST, "/api/projects/p-1/members", add(THREE)).await;
-        let unknown_role = send(
-            &owner,
-            Verb::POST,
-            "/api/projects/p-1/members",
-            Some(json!({ "email": THREE, "role": "admin" })),
-        )
-        .await;
+        let malformed = owner
+            .post("/api/projects/p-1/members", add("someone"))
+            .await;
+        let twice = owner.post("/api/projects/p-1/members", add(ONE)).await;
+        let by_member = member.post("/api/projects/p-1/members", add(THREE)).await;
+        let unknown_role = owner
+            .post(
+                "/api/projects/p-1/members",
+                Some(json!({ "email": THREE, "role": "admin" })),
+            )
+            .await;
 
         // Assert
         assert_eq!(
@@ -863,7 +791,7 @@ mod tests {
         add_to_project(&console, "p-1", TWO, "member");
 
         // Act
-        let response = get(&console, "/api/projects/p-1/members").await;
+        let response = console.get("/api/projects/p-1/members").await;
 
         // Assert
         assert_eq!(
@@ -883,27 +811,24 @@ mod tests {
         let to = |role: &str| Some(json!({ "role": role }));
 
         // Act
-        let demoted = send(
-            &console,
-            Verb::PATCH,
-            "/api/projects/p-1/members?email=one%40example.com",
-            to("member"),
-        )
-        .await;
-        let promoted = send(
-            &console,
-            Verb::PATCH,
-            "/api/projects/p-1/members?email=two%40example.com",
-            to("owner"),
-        )
-        .await;
-        let unknown = send(
-            &console,
-            Verb::PATCH,
-            "/api/projects/p-1/members?email=three%40example.com",
-            to("owner"),
-        )
-        .await;
+        let demoted = console
+            .patch(
+                "/api/projects/p-1/members?email=one%40example.com",
+                to("member"),
+            )
+            .await;
+        let promoted = console
+            .patch(
+                "/api/projects/p-1/members?email=two%40example.com",
+                to("owner"),
+            )
+            .await;
+        let unknown = console
+            .patch(
+                "/api/projects/p-1/members?email=three%40example.com",
+                to("owner"),
+            )
+            .await;
 
         // Assert
         assert_eq!(
@@ -928,20 +853,12 @@ mod tests {
         add_to_project(&console, "p-1", TWO, "member");
 
         // Act
-        let removed = send(
-            &console,
-            Verb::DELETE,
-            "/api/projects/p-1/members?email=two%40example.com",
-            None,
-        )
-        .await;
-        let last_owner = send(
-            &console,
-            Verb::DELETE,
-            "/api/projects/p-1/members?email=one%40example.com",
-            None,
-        )
-        .await;
+        let removed = console
+            .delete("/api/projects/p-1/members?email=two%40example.com")
+            .await;
+        let last_owner = console
+            .delete("/api/projects/p-1/members?email=one%40example.com")
+            .await;
 
         // Assert
         assert_eq!(removed.status(), StatusCode::NO_CONTENT);
@@ -966,20 +883,15 @@ mod tests {
         add_to_project(&console, "p-1", TWO, "member");
 
         // Act
-        let token = send(
-            &console,
-            Verb::POST,
-            "/api/apps/app-1/tokens",
-            Some(json!({ "publish": "", "ttlSeconds": 60 })),
-        )
-        .await;
-        let removed = send(
-            &console,
-            Verb::DELETE,
-            "/api/projects/p-1/members?email=one%40example.com",
-            None,
-        )
-        .await;
+        let token = console
+            .post(
+                "/api/apps/app-1/tokens",
+                Some(json!({ "publish": "", "ttlSeconds": 60 })),
+            )
+            .await;
+        let removed = console
+            .delete("/api/projects/p-1/members?email=one%40example.com")
+            .await;
 
         // Assert
         assert_eq!(token.status(), StatusCode::OK);

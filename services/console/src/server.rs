@@ -4,7 +4,7 @@ mod test_support;
 
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
-use app_registry::{App, DocumentStore, RegistryStore, StreamKey};
+use app_registry::{App, Apps, DocumentStore, RegistryStore, StreamKey};
 use auth_token::unix_now;
 use http_body_util::{Either, Full};
 use http_server::{
@@ -163,6 +163,14 @@ impl ConsoleState {
         self.recorder = Some(RecorderClient::new(base_url)?);
         Ok(self)
     }
+
+    async fn load_apps(&self) -> Result<Apps, Refusal> {
+        self.store.load().await.map_err(registry_unavailable)
+    }
+
+    async fn load_projects(&self) -> Result<Projects, Refusal> {
+        self.projects.load().await.map_err(registry_unavailable)
+    }
 }
 
 pub fn run(listener: TcpListener, state: Arc<ConsoleState>) -> HttpServer {
@@ -185,6 +193,30 @@ fn json_body(response: JsonResponse) -> ApiResponse {
     response.map(Either::Left)
 }
 
+type ApiResult = Result<JsonResponse, Refusal>;
+
+/// What every API handler takes from the request. A handler authenticates
+/// before it reads the body.
+#[derive(Clone, Copy)]
+struct Call<'a> {
+    headers: &'a HeaderMap,
+    query: Option<&'a str>,
+    state: &'a ConsoleState,
+}
+
+impl Call<'_> {
+    async fn authenticate(&self) -> Result<Caller, Refusal> {
+        self.state
+            .identity
+            .caller(self.headers, unix_now())
+            .await
+            .map_err(|error| {
+                tracing::info!(error = format!("{error:#}"), "request not authenticated");
+                Refusal(StatusCode::UNAUTHORIZED, "unauthenticated")
+            })
+    }
+}
+
 async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResponse {
     let (head, body) = request.into_parts();
     let span = tracing::info_span!(
@@ -195,6 +227,11 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResp
     );
     telemetry_otlp::continue_trace_from(&span, &head.headers);
     let replay = replay_route(&head.method, head.uri.path());
+    let call = Call {
+        headers: &head.headers,
+        query: head.uri.query(),
+        state: &state,
+    };
     let mut response = telemetry_otlp::record_response_status(span, async {
         if head.method != Method::GET
             && !is_same_origin_request(&head.headers)
@@ -202,21 +239,11 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResp
         {
             json_body(error_response(StatusCode::FORBIDDEN, "forbidden"))
         } else if let Some((app_id, id)) = replay {
-            recording_publish(&head.headers, app_id, id, &state)
+            recording_publish(call, app_id, id)
                 .await
                 .unwrap_or_else(|refusal| json_body(refusal.response()))
         } else {
-            json_body(
-                route(
-                    head.method.clone(),
-                    head.uri.path(),
-                    head.uri.query(),
-                    &head.headers,
-                    body,
-                    &state,
-                )
-                .await,
-            )
+            json_body(route(head.method.clone(), head.uri.path(), call, body).await)
         }
     })
     .await;
@@ -229,53 +256,40 @@ async fn handle(request: Request<Incoming>, state: Arc<ConsoleState>) -> ApiResp
     response
 }
 
-async fn route(
-    method: Method,
-    path: &str,
-    query: Option<&str>,
-    headers: &HeaderMap,
-    body: Incoming,
-    state: &ConsoleState,
-) -> JsonResponse {
+async fn route(method: Method, path: &str, call: Call<'_>, body: Incoming) -> JsonResponse {
     let handled = if let Some((app_id, action)) = resource_route(path, "/api/apps/") {
         match (method, action.as_slice()) {
-            (Method::POST, ["tokens"]) => issue_token(headers, body, app_id, state).await,
-            (Method::POST, ["secret"]) => rotate_secret(headers, app_id, state).await,
-            (Method::PATCH, []) => rename_app(headers, body, app_id, state).await,
-            (Method::GET, ["usage"]) => app_usage(headers, query, app_id, state).await,
-            (Method::GET, ["recordings"]) => app_recordings(headers, app_id, state).await,
-            (Method::GET, ["recordings", id, "file"]) => {
-                recording_file(headers, query, app_id, id, state).await
-            }
+            (Method::POST, ["tokens"]) => issue_token(call, body, app_id).await,
+            (Method::POST, ["secret"]) => rotate_secret(call, app_id).await,
+            (Method::PATCH, []) => rename_app(call, body, app_id).await,
+            (Method::GET, ["usage"]) => app_usage(call, app_id).await,
+            (Method::GET, ["recordings"]) => app_recordings(call, app_id).await,
+            (Method::GET, ["recordings", id, "file"]) => recording_file(call, app_id, id).await,
             (Method::GET, ["recordings", id, "transcript"]) => {
-                recording_transcript(headers, app_id, id, state).await
+                recording_transcript(call, app_id, id).await
             }
             (Method::GET, ["recordings", id, "frames", name]) => {
-                recording_frame(headers, app_id, id, name, state).await
+                recording_frame(call, app_id, id, name).await
             }
-            (Method::GET, ["search"]) => app_search(headers, query, app_id, state).await,
-            (Method::POST, ["search", "warm-up"]) => {
-                app_search_warm_up(headers, app_id, state).await
-            }
-            (Method::GET, ["stream-keys"]) => list_stream_keys(headers, app_id, state).await,
-            (Method::POST, ["stream-keys"]) => {
-                create_stream_key(headers, body, app_id, state).await
-            }
+            (Method::GET, ["search"]) => app_search(call, app_id).await,
+            (Method::POST, ["search", "warm-up"]) => app_search_warm_up(call, app_id).await,
+            (Method::GET, ["stream-keys"]) => list_stream_keys(call, app_id).await,
+            (Method::POST, ["stream-keys"]) => create_stream_key(call, body, app_id).await,
             (Method::DELETE, ["stream-keys", key_id]) => {
-                delete_stream_key(headers, app_id, key_id, state).await
+                delete_stream_key(call, app_id, key_id).await
             }
-            (Method::DELETE, []) => delete_app(headers, app_id, state).await,
+            (Method::DELETE, []) => delete_app(call, app_id).await,
             _ => Err(NOT_FOUND),
         }
     } else if let Some((project_id, action)) = resource_route(path, "/api/projects/") {
-        project_routes::route(method, project_id, &action, query, headers, body, state).await
+        project_routes::route(method, project_id, &action, call, body).await
     } else {
         match (method, path) {
-            (Method::GET, "/api/me") => me(headers, state).await,
-            (Method::GET, "/api/projects") => project_routes::list(headers, state).await,
-            (Method::POST, "/api/projects") => project_routes::create(headers, body, state).await,
+            (Method::GET, "/api/me") => me(call).await,
+            (Method::GET, "/api/projects") => project_routes::list(call).await,
+            (Method::POST, "/api/projects") => project_routes::create(call, body).await,
             (Method::GET, path) if !path.starts_with("/api/") => {
-                return static_file(path, state).await;
+                return static_file(path, call.state).await;
             }
             _ => Err(NOT_FOUND),
         }
@@ -317,30 +331,25 @@ async fn static_file(path: &str, state: &ConsoleState) -> JsonResponse {
     response
 }
 
-async fn me(headers: &HeaderMap, state: &ConsoleState) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
+async fn me(call: Call<'_>) -> ApiResult {
+    let caller = call.authenticate().await?;
     Ok(json_response(
         StatusCode::OK,
         &json!({
             "email": caller.email.as_str(),
-            "relayUrl": state.relay_url,
-            "ingestHost": state.ingest_host,
+            "relayUrl": call.state.relay_url,
+            "ingestHost": call.state.ingest_host,
         }),
     ))
 }
 
-async fn issue_token(
-    headers: &HeaderMap,
-    body: Incoming,
-    app_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
+async fn issue_token(call: Call<'_>, body: Incoming, app_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
     let request: IssueTokenRequest = read_json(body).await?;
     let scope = request.scope().map_err(invalid_input)?;
-    let project_ids = caller_projects(&caller, state).await?;
+    let project_ids = caller_projects(&caller, call.state).await?;
     respond(
-        apps::issue_token(&state.store, &project_ids, app_id, scope, unix_now()).await,
+        apps::issue_token(&call.state.store, &project_ids, app_id, scope, unix_now()).await,
         |issued| {
             tracing::info!(app_id, expires_at = issued.expires_at, "token issued");
             json_response(
@@ -351,18 +360,13 @@ async fn issue_token(
     )
 }
 
-async fn rename_app(
-    headers: &HeaderMap,
-    body: Incoming,
-    app_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
+async fn rename_app(call: Call<'_>, body: Incoming, app_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
     let request: NameRequest = read_json(body).await?;
     let name = request.name().map_err(invalid_input)?;
-    let project_ids = caller_projects(&caller, state).await?;
+    let project_ids = caller_projects(&caller, call.state).await?;
     respond(
-        apps::rename_app(&state.store, &project_ids, app_id, name).await,
+        apps::rename_app(&call.state.store, &project_ids, app_id, name).await,
         |app| {
             tracing::info!(app_id, "app renamed");
             json_response(StatusCode::OK, &json!({ "app": app_json(&app) }))
@@ -370,15 +374,11 @@ async fn rename_app(
     )
 }
 
-async fn rotate_secret(
-    headers: &HeaderMap,
-    app_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let project_ids = caller_projects(&caller, state).await?;
+async fn rotate_secret(call: Call<'_>, app_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let project_ids = caller_projects(&caller, call.state).await?;
     respond(
-        apps::rotate_secret(&state.store, &project_ids, app_id, unix_now()).await,
+        apps::rotate_secret(&call.state.store, &project_ids, app_id, unix_now()).await,
         |app| {
             tracing::info!(app_id = %app.app_id, "secret rotated");
             json_response(StatusCode::OK, &app_with_secret_json(&app))
@@ -386,15 +386,11 @@ async fn rotate_secret(
     )
 }
 
-async fn delete_app(
-    headers: &HeaderMap,
-    app_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let project_ids = caller_projects(&caller, state).await?;
+async fn delete_app(call: Call<'_>, app_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let project_ids = caller_projects(&caller, call.state).await?;
     respond(
-        apps::delete_app(&state.store, &project_ids, app_id).await,
+        apps::delete_app(&call.state.store, &project_ids, app_id).await,
         |()| {
             tracing::info!(app_id, "app deleted");
             empty_response(StatusCode::NO_CONTENT)
@@ -402,14 +398,10 @@ async fn delete_app(
     )
 }
 
-async fn list_stream_keys(
-    headers: &HeaderMap,
-    app_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let project_ids = caller_projects(&caller, state).await?;
-    let apps = state.store.load().await.map_err(registry_unavailable)?;
+async fn list_stream_keys(call: Call<'_>, app_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let project_ids = caller_projects(&caller, call.state).await?;
+    let apps = call.state.load_apps().await?;
     let app = apps
         .get(app_id)
         .filter(|app| apps::reachable(app, &project_ids))
@@ -421,21 +413,21 @@ async fn list_stream_keys(
     ))
 }
 
-async fn create_stream_key(
-    headers: &HeaderMap,
-    body: Incoming,
-    app_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
+async fn create_stream_key(call: Call<'_>, body: Incoming, app_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
     let request: CreateStreamKeyRequest = read_json(body).await?;
     let stream_key = request.stream_key().map_err(invalid_input)?;
-    let project_ids = caller_projects(&caller, state).await?;
-    let created =
-        apps::create_stream_key(&state.store, &project_ids, app_id, stream_key, unix_now())
-            .await
-            .map_err(registry_unavailable)?
-            .ok_or(NO_APP)?;
+    let project_ids = caller_projects(&caller, call.state).await?;
+    let created = apps::create_stream_key(
+        &call.state.store,
+        &project_ids,
+        app_id,
+        stream_key,
+        unix_now(),
+    )
+    .await
+    .map_err(registry_unavailable)?
+    .ok_or(NO_APP)?;
     match created {
         Creation::Created(key) => {
             tracing::info!(app_id, stream_key_id = %key.key_id, "stream key created");
@@ -448,15 +440,10 @@ async fn create_stream_key(
     }
 }
 
-async fn delete_stream_key(
-    headers: &HeaderMap,
-    app_id: &str,
-    key_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let project_ids = caller_projects(&caller, state).await?;
-    let removed = apps::delete_stream_key(&state.store, &project_ids, app_id, key_id)
+async fn delete_stream_key(call: Call<'_>, app_id: &str, key_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let project_ids = caller_projects(&caller, call.state).await?;
+    let removed = apps::delete_stream_key(&call.state.store, &project_ids, app_id, key_id)
         .await
         .map_err(registry_unavailable)?
         .ok_or(NO_APP)?;
@@ -467,31 +454,23 @@ async fn delete_stream_key(
     Ok(empty_response(StatusCode::NO_CONTENT))
 }
 
-async fn app_usage(
-    headers: &HeaderMap,
-    query: Option<&str>,
-    app_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
+async fn app_usage(call: Call<'_>, app_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
     if app_id == apps::DEMO_APP_ID {
-        return demo_usage(&caller, query, state).await;
+        return demo_usage(&caller, call.query, call.state).await;
     }
-    let observability = state
+    let observability = call
+        .state
         .observability
         .as_ref()
         .ok_or(OBSERVABILITY_UNAVAILABLE)?;
-    let token = app_read_token(&caller, app_id, state).await?;
-    usage_answer(observability.usage(&token, query).await, app_id)
+    let token = app_read_token(&caller, app_id, call.state).await?;
+    usage_answer(observability.usage(&token, call.query).await, app_id)
 }
 
-async fn demo_usage(
-    caller: &Caller,
-    query: Option<&str>,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
+async fn demo_usage(caller: &Caller, query: Option<&str>, state: &ConsoleState) -> ApiResult {
     let in_demo_project = {
-        let projects = state.projects.load().await.map_err(registry_unavailable)?;
+        let projects = state.load_projects().await?;
         projects
             .of_member(&caller.email)
             .any(|(project, _)| project.name == apps::DEMO_PROJECT_NAME)
@@ -521,10 +500,7 @@ async fn demo_read_token(state: &ConsoleState) -> Result<String, Refusal> {
     }
 }
 
-fn usage_answer(
-    answer: anyhow::Result<UsageAnswer>,
-    app_id: &str,
-) -> Result<JsonResponse, Refusal> {
+fn usage_answer(answer: anyhow::Result<UsageAnswer>, app_id: &str) -> ApiResult {
     match answer {
         Ok(UsageAnswer::Usage(body)) => Ok(raw_json_response(StatusCode::OK, body)),
         Ok(UsageAnswer::InvalidRange) => Err(Refusal(StatusCode::BAD_REQUEST, "invalid_range")),
@@ -535,14 +511,10 @@ fn usage_answer(
     }
 }
 
-async fn app_recordings(
-    headers: &HeaderMap,
-    app_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let token = app_read_token(&caller, app_id, state).await?;
+async fn app_recordings(call: Call<'_>, app_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    let token = app_read_token(&caller, app_id, call.state).await?;
     match recorder.recordings(&token, app_id).await {
         Ok(body) => Ok(raw_json_response(StatusCode::OK, body)),
         Err(error) => {
@@ -552,19 +524,13 @@ async fn app_recordings(
     }
 }
 
-async fn recording_file(
-    headers: &HeaderMap,
-    query: Option<&str>,
-    app_id: &str,
-    id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let name = query_params(query)
+async fn recording_file(call: Call<'_>, app_id: &str, id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    let name = query_params(call.query)
         .remove("name")
         .ok_or(Refusal(StatusCode::BAD_REQUEST, "no_name"))?;
-    let token = app_read_token(&caller, app_id, state).await?;
+    let token = app_read_token(&caller, app_id, call.state).await?;
     match recorder.file_url(&token, app_id, id, &name).await {
         Ok(Ok(url)) => {
             let mut response = empty_response(StatusCode::FOUND);
@@ -585,15 +551,10 @@ async fn recording_file(
     }
 }
 
-async fn recording_transcript(
-    headers: &HeaderMap,
-    app_id: &str,
-    id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let token = app_read_token(&caller, app_id, state).await?;
+async fn recording_transcript(call: Call<'_>, app_id: &str, id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    let token = app_read_token(&caller, app_id, call.state).await?;
     match recorder.transcript(&token, app_id, id).await {
         Ok(Ok(body)) => Ok(raw_json_response(StatusCode::OK, body)),
         Ok(Err(missing)) => Err(Refusal(StatusCode::NOT_FOUND, missing)),
@@ -609,19 +570,13 @@ async fn recording_transcript(
     }
 }
 
-async fn recording_frame(
-    headers: &HeaderMap,
-    app_id: &str,
-    id: &str,
-    name: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+async fn recording_frame(call: Call<'_>, app_id: &str, id: &str, name: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
     if !valid_frame_name(name) {
         return Err(Refusal(StatusCode::BAD_REQUEST, "invalid_frame_name"));
     }
-    let token = app_read_token(&caller, app_id, state).await?;
+    let token = app_read_token(&caller, app_id, call.state).await?;
     match recorder.frame(&token, app_id, id, name).await {
         Ok(Ok(body)) => {
             let mut response = Response::new(Full::from(body));
@@ -646,14 +601,9 @@ async fn recording_frame(
     }
 }
 
-async fn recording_publish(
-    headers: &HeaderMap,
-    app_id: &str,
-    id: &str,
-    state: &ConsoleState,
-) -> Result<ApiResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+async fn recording_publish(call: Call<'_>, app_id: &str, id: &str) -> Result<ApiResponse, Refusal> {
+    let caller = call.authenticate().await?;
+    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
     let unavailable = |error: anyhow::Error| {
         tracing::warn!(
             app_id,
@@ -663,7 +613,7 @@ async fn recording_publish(
         );
         RECORDER_UNAVAILABLE
     };
-    let read_token = app_read_token(&caller, app_id, state).await?;
+    let read_token = app_read_token(&caller, app_id, call.state).await?;
     let publish = recorder
         .room(&read_token, app_id, id)
         .await
@@ -675,7 +625,7 @@ async fn recording_publish(
     let token = app_token(
         &caller,
         app_id,
-        state,
+        call.state,
         TokenScope {
             publish: Some(publish),
             subscribe: Some(String::new()),
@@ -724,17 +674,12 @@ fn valid_frame_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
-async fn app_search(
-    headers: &HeaderMap,
-    query: Option<&str>,
-    app_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let mut params = query_params(query);
+async fn app_search(call: Call<'_>, app_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    let mut params = query_params(call.query);
     let q = params.remove("q").unwrap_or_default();
-    let token = app_read_token(&caller, app_id, state).await?;
+    let token = app_read_token(&caller, app_id, call.state).await?;
     match recorder.search(&token, app_id, &q).await {
         Ok(SearchAnswer::Results(body)) => Ok(raw_json_response(StatusCode::OK, body)),
         Ok(SearchAnswer::InvalidQuery) => Err(Refusal(StatusCode::BAD_REQUEST, "invalid_query")),
@@ -749,14 +694,10 @@ async fn app_search(
     }
 }
 
-async fn app_search_warm_up(
-    headers: &HeaderMap,
-    app_id: &str,
-    state: &ConsoleState,
-) -> Result<JsonResponse, Refusal> {
-    let caller = authenticate(headers, state).await?;
-    let recorder = state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
-    let token = app_read_token(&caller, app_id, state).await?;
+async fn app_search_warm_up(call: Call<'_>, app_id: &str) -> ApiResult {
+    let caller = call.authenticate().await?;
+    let recorder = call.state.recorder.as_ref().ok_or(RECORDER_UNAVAILABLE)?;
+    let token = app_read_token(&caller, app_id, call.state).await?;
     match recorder.warm_up_search(&token, app_id).await {
         Ok(()) => Ok(empty_response(StatusCode::NO_CONTENT)),
         Err(error) => {
@@ -784,7 +725,7 @@ async fn caller_projects(
     caller: &Caller,
     state: &ConsoleState,
 ) -> Result<HashSet<String>, Refusal> {
-    let projects = state.projects.load().await.map_err(registry_unavailable)?;
+    let projects = state.load_projects().await?;
     Ok(projects
         .of_member(&caller.email)
         .map(|(project, _)| project.project_id.clone())
@@ -821,17 +762,6 @@ async fn app_token(
         .map_err(registry_unavailable)?
         .ok_or(NO_APP)?;
     Ok(issued.token)
-}
-
-async fn authenticate(headers: &HeaderMap, state: &ConsoleState) -> Result<Caller, Refusal> {
-    state
-        .identity
-        .caller(headers, unix_now())
-        .await
-        .map_err(|error| {
-            tracing::info!(error = format!("{error:#}"), "request not authenticated");
-            Refusal(StatusCode::UNAUTHORIZED, "unauthenticated")
-        })
 }
 
 fn is_same_origin_request(headers: &HeaderMap) -> bool {
@@ -881,7 +811,7 @@ async fn read_json<T: DeserializeOwned>(body: Incoming) -> Result<T, Refusal> {
 fn respond<T>(
     result: anyhow::Result<Option<T>>,
     done: impl FnOnce(T) -> JsonResponse,
-) -> Result<JsonResponse, Refusal> {
+) -> ApiResult {
     match result.map_err(registry_unavailable)? {
         Some(value) => Ok(done(value)),
         None => Err(NO_APP),
@@ -953,13 +883,12 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/tokens",
-            Some(json!({ "publish": "cam1", "ttlSeconds": 3600 })),
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/apps/app-1/tokens",
+                Some(json!({ "publish": "cam1", "ttlSeconds": 3600 })),
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -983,13 +912,12 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/tokens",
-            Some(json!({ "publish": "", "ttlSeconds": 60, "appId": "relay" })),
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/apps/app-1/tokens",
+                Some(json!({ "publish": "", "ttlSeconds": 60, "appId": "relay" })),
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -1001,13 +929,12 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-2/tokens",
-            Some(json!({ "publish": "", "ttlSeconds": 60 })),
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/apps/app-2/tokens",
+                Some(json!({ "publish": "", "ttlSeconds": 60 })),
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1018,25 +945,18 @@ mod tests {
      {
         // Arrange
         let console = start_console(development(ONE)).await;
-        let issued = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/tokens",
-            Some(json!({ "publish": "", "ttlSeconds": 60 })),
-        )
-        .await
-        .json::<Value>()
-        .await
-        .unwrap();
+        let issued = console
+            .post(
+                "/api/apps/app-1/tokens",
+                Some(json!({ "publish": "", "ttlSeconds": 60 })),
+            )
+            .await
+            .json::<Value>()
+            .await
+            .unwrap();
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/secret",
-            None,
-        )
-        .await;
+        let response = console.post("/api/apps/app-1/secret", None).await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -1062,7 +982,7 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(&console, reqwest::Method::DELETE, "/api/apps/app-1", None).await;
+        let response = console.delete("/api/apps/app-1").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -1078,7 +998,7 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(&console, reqwest::Method::DELETE, "/api/apps/app-2", None).await;
+        let response = console.delete("/api/apps/app-2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1122,13 +1042,9 @@ mod tests {
         let before = row(&console.registry_file.body(), "app-1").unwrap().clone();
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::PATCH,
-            "/api/apps/app-1",
-            Some(json!({ "name": "  studio  " })),
-        )
-        .await;
+        let response = console
+            .patch("/api/apps/app-1", Some(json!({ "name": "  studio  " })))
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -1184,7 +1100,7 @@ mod tests {
         // Act
         let mut bodies = Vec::new();
         for (method, path, body) in requests {
-            let response = send(&console, method, path, body).await;
+            let response = console.send(method, path, body).await;
             assert_eq!(response.status(), StatusCode::OK, "{path}");
             bodies.push(response.text().await.unwrap());
         }
@@ -1209,21 +1125,9 @@ mod tests {
         let rename = Some(json!({ "name": "renamed" }));
 
         // Act
-        let other = send(
-            &console,
-            reqwest::Method::PATCH,
-            "/api/apps/app-2",
-            rename.clone(),
-        )
-        .await;
-        let relay = send(
-            &console,
-            reqwest::Method::PATCH,
-            "/api/apps/relay",
-            rename.clone(),
-        )
-        .await;
-        let unknown = send(&console, reqwest::Method::PATCH, "/api/apps/app-9", rename).await;
+        let other = console.patch("/api/apps/app-2", rename.clone()).await;
+        let relay = console.patch("/api/apps/relay", rename.clone()).await;
+        let unknown = console.patch("/api/apps/app-9", rename).await;
 
         // Assert
         for response in [other, relay, unknown] {
@@ -1240,13 +1144,9 @@ mod tests {
         let before = console.registry_file.body();
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::PATCH,
-            "/api/apps/app-1",
-            Some(json!({ "name": "   " })),
-        )
-        .await;
+        let response = console
+            .patch("/api/apps/app-1", Some(json!({ "name": "   " })))
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -1282,13 +1182,12 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/stream-keys",
-            Some(json!({ "namespace": "live/obs", "name": " studio " })),
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/apps/app-1/stream-keys",
+                Some(json!({ "namespace": "live/obs", "name": " studio " })),
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::CREATED);
@@ -1318,13 +1217,12 @@ mod tests {
         let before = console.registry_file.body();
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/stream-keys",
-            Some(json!({ "namespace": "live" })),
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/apps/app-1/stream-keys",
+                Some(json!({ "namespace": "live" })),
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -1341,13 +1239,12 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/stream-keys",
-            Some(json!({ "namespace": "live", "secret": "chosen-by-caller" })),
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/apps/app-1/stream-keys",
+                Some(json!({ "namespace": "live", "secret": "chosen-by-caller" })),
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -1361,7 +1258,7 @@ mod tests {
         put_stream_keys(&console, "app-1", json!([stream_key_row(&key_id(1))]));
 
         // Act
-        let response = get(&console, "/api/apps/app-1/stream-keys").await;
+        let response = console.get("/api/apps/app-1/stream-keys").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -1383,13 +1280,9 @@ mod tests {
         );
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::DELETE,
-            &format!("/api/apps/app-1/stream-keys/{}", key_id(1)),
-            None,
-        )
-        .await;
+        let response = console
+            .delete(&format!("/api/apps/app-1/stream-keys/{}", key_id(1)))
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -1407,13 +1300,9 @@ mod tests {
         put_stream_keys(&console, "app-2", json!([stream_key_row(&key_id(2))]));
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::DELETE,
-            &format!("/api/apps/app-1/stream-keys/{}", key_id(2)),
-            None,
-        )
-        .await;
+        let response = console
+            .delete(&format!("/api/apps/app-1/stream-keys/{}", key_id(2)))
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1432,21 +1321,16 @@ mod tests {
         let before = console.registry_file.body();
 
         // Act
-        let listed = get(&console, "/api/apps/app-2/stream-keys").await;
-        let created = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-2/stream-keys",
-            Some(json!({ "namespace": "live" })),
-        )
-        .await;
-        let deleted = send(
-            &console,
-            reqwest::Method::DELETE,
-            &format!("/api/apps/app-2/stream-keys/{}", key_id(2)),
-            None,
-        )
-        .await;
+        let listed = console.get("/api/apps/app-2/stream-keys").await;
+        let created = console
+            .post(
+                "/api/apps/app-2/stream-keys",
+                Some(json!({ "namespace": "live" })),
+            )
+            .await;
+        let deleted = console
+            .delete(&format!("/api/apps/app-2/stream-keys/{}", key_id(2)))
+            .await;
 
         // Assert
         for response in [listed, created, deleted] {
@@ -1542,7 +1426,7 @@ mod tests {
             start_console_with_static_dir(development(ONE), Some(static_dir.0.clone())).await;
 
         // Act
-        let response = get(&console, "/").await;
+        let response = console.get("/").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -1698,7 +1582,7 @@ mod tests {
             start_console_with_static_dir(development(ONE), Some(static_dir.0.clone())).await;
 
         // Act
-        let response = get(&console, "/assets/app-1.js").await;
+        let response = console.get("/assets/app-1.js").await;
 
         // Assert
         assert_eq!(
@@ -1719,7 +1603,7 @@ mod tests {
             start_console_with_static_dir(development(ONE), Some(static_dir.0.clone())).await;
 
         // Act
-        let response = get(&console, "/api/unknown").await;
+        let response = console.get("/api/unknown").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1735,7 +1619,7 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = get(&console, "/api/me").await;
+        let response = console.get("/api/me").await;
 
         // Assert
         assert_eq!(response.headers()["cache-control"], "no-store");
@@ -1823,11 +1707,9 @@ mod tests {
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
-        let response = get(
-            &console,
-            "/api/apps/app-1/usage?from=1&to=2&points=30&app_id=app-2",
-        )
-        .await;
+        let response = console
+            .get("/api/apps/app-1/usage?from=1&to=2&points=30&app_id=app-2")
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -1853,7 +1735,7 @@ mod tests {
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
-        let response = get(&console, "/api/apps/app-2/usage?from=1&to=2").await;
+        let response = console.get("/api/apps/app-2/usage?from=1&to=2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -1869,7 +1751,9 @@ mod tests {
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
-        let response = get(&console, "/api/apps/app-1/usage?from=1&to=999999999999").await;
+        let response = console
+            .get("/api/apps/app-1/usage?from=1&to=999999999999")
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -1885,20 +1769,19 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = get(&console, "/api/apps/app-1/usage?from=1&to=2").await;
+        let response = console.get("/api/apps/app-1/usage?from=1&to=2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 
     async fn name_p1_demo_project(console: &TestConsole) {
-        let response = send(
-            console,
-            reqwest::Method::PATCH,
-            "/api/projects/p-1",
-            Some(json!({ "name": apps::DEMO_PROJECT_NAME })),
-        )
-        .await;
+        let response = console
+            .patch(
+                "/api/projects/p-1",
+                Some(json!({ "name": apps::DEMO_PROJECT_NAME })),
+            )
+            .await;
         assert_eq!(response.status(), StatusCode::OK);
     }
 
@@ -1911,11 +1794,9 @@ mod tests {
         name_p1_demo_project(&console).await;
 
         // Act
-        let response = get(
-            &console,
-            "/api/apps/demo/usage?from=1&to=2&points=30&app_id=app-2",
-        )
-        .await;
+        let response = console
+            .get("/api/apps/demo/usage?from=1&to=2&points=30&app_id=app-2")
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -1943,8 +1824,8 @@ mod tests {
             start_console_with(development(THREE), None, Some(observability.url()), None).await;
 
         // Act
-        let from_other_project = get(&other_project, "/api/apps/demo/usage?from=1&to=2").await;
-        let from_no_project = get(&no_project, "/api/apps/demo/usage?from=1&to=2").await;
+        let from_other_project = other_project.get("/api/apps/demo/usage?from=1&to=2").await;
+        let from_no_project = no_project.get("/api/apps/demo/usage?from=1&to=2").await;
 
         // Assert
         for response in [from_other_project, from_no_project] {
@@ -1969,7 +1850,7 @@ mod tests {
         console.registry_file.put(&registry);
 
         // Act
-        let response = get(&console, "/api/apps/demo/usage?from=1&to=2").await;
+        let response = console.get("/api/apps/demo/usage?from=1&to=2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -1990,7 +1871,9 @@ mod tests {
         name_p1_demo_project(&console).await;
 
         // Act
-        let response = get(&console, "/api/apps/demo/usage?from=1&to=999999999999").await;
+        let response = console
+            .get("/api/apps/demo/usage?from=1&to=999999999999")
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -2008,7 +1891,7 @@ mod tests {
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
-        let response = get(&console, "/api/demo-usage?from=1&to=2").await;
+        let response = console.get("/api/demo-usage?from=1&to=2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2023,7 +1906,7 @@ mod tests {
             start_console_with(development(ONE), None, Some(observability.url()), None).await;
 
         // Act
-        let response = get(&console, "/api/apps/relay/usage?from=1&to=2").await;
+        let response = console.get("/api/apps/relay/usage?from=1&to=2").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2048,7 +1931,7 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(&console, "/api/apps/app-1/recordings").await;
+        let response = console.get("/api/apps/app-1/recordings").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -2071,13 +1954,13 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::GET,
-            "/api/apps/app-1/recordings/1700000000000-000001/file?name=app-1%2Froom%2Fa.mp4",
-            None,
-        )
-        .await;
+        let response = console
+            .send(
+                reqwest::Method::GET,
+                "/api/apps/app-1/recordings/1700000000000-000001/file?name=app-1%2Froom%2Fa.mp4",
+                None,
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::FOUND);
@@ -2107,7 +1990,7 @@ mod tests {
 
             // Act
             let path = format!("/api/apps/app-1/recordings/1700000000000-000001/{route}");
-            let response = get(&console, &path).await;
+            let response = console.get(&path).await;
 
             // Assert
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{route}");
@@ -2126,7 +2009,7 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(&console, "/api/apps/app-2/recordings").await;
+        let response = console.get("/api/apps/app-2/recordings").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2142,11 +2025,9 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(
-            &console,
-            "/api/apps/app-1/recordings/1700000000000-000001/transcript",
-        )
-        .await;
+        let response = console
+            .get("/api/apps/app-1/recordings/1700000000000-000001/transcript")
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -2170,11 +2051,9 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(
-            &console,
-            "/api/apps/app-2/recordings/1700000000000-000001/transcript",
-        )
-        .await;
+        let response = console
+            .get("/api/apps/app-2/recordings/1700000000000-000001/transcript")
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2190,11 +2069,9 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(
-            &console,
-            "/api/apps/app-1/recordings/1700000000000-000001/frames/1000-app-1_room_a_camera.jpg",
-        )
-        .await;
+        let path =
+            "/api/apps/app-1/recordings/1700000000000-000001/frames/1000-app-1_room_a_camera.jpg";
+        let response = console.get(path).await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -2228,7 +2105,7 @@ mod tests {
         // Act
         let mut answers = Vec::new();
         for path in paths {
-            let response = get(&console, path).await;
+            let response = console.get(path).await;
             let status = response.status();
             let error = response.json::<Value>().await.unwrap()["error"].clone();
             answers.push((status, error));
@@ -2249,11 +2126,9 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(
-            &console,
-            "/api/apps/app-1/recordings/1700000000000-000001/frames/1000-a.jpg",
-        )
-        .await;
+        let response = console
+            .get("/api/apps/app-1/recordings/1700000000000-000001/frames/1000-a.jpg")
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -2270,11 +2145,9 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(
-            &console,
-            "/api/apps/app-2/recordings/1700000000000-000001/frames/1000-a.jpg",
-        )
-        .await;
+        let response = console
+            .get("/api/apps/app-2/recordings/1700000000000-000001/frames/1000-a.jpg")
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2290,7 +2163,7 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(&console, "/api/apps/app-1/search?q=hello%20world").await;
+        let response = console.get("/api/apps/app-1/search?q=hello%20world").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::OK);
@@ -2312,7 +2185,7 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(&console, "/api/apps/app-1/search?q=").await;
+        let response = console.get("/api/apps/app-1/search?q=").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -2333,7 +2206,7 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(&console, "/api/apps/app-1/search?q=hello").await;
+        let response = console.get("/api/apps/app-1/search?q=hello").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -2360,7 +2233,7 @@ mod tests {
             let console = start_console_with_recorder(recorder.url()).await;
 
             // Act
-            let response = get(&console, "/api/apps/app-1/search?q=hello").await;
+            let response = console.get("/api/apps/app-1/search?q=hello").await;
 
             // Assert
             assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE, "{body}");
@@ -2386,7 +2259,7 @@ mod tests {
         ] {
             // Act
             let path = format!("/api/apps/app-1/recordings/1700000000000-000001/{route}");
-            let response = send(&console, method, &path, None).await;
+            let response = console.send(method, &path, None).await;
 
             // Assert
             assert_eq!(
@@ -2409,7 +2282,7 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = get(&console, "/api/apps/app-2/search?q=hello").await;
+        let response = console.get("/api/apps/app-2/search?q=hello").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2424,13 +2297,7 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/search/warm-up",
-            None,
-        )
-        .await;
+        let response = console.post("/api/apps/app-1/search/warm-up", None).await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
@@ -2451,13 +2318,7 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/search/warm-up",
-            None,
-        )
-        .await;
+        let response = console.post("/api/apps/app-1/search/warm-up", None).await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -2474,13 +2335,7 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-2/search/warm-up",
-            None,
-        )
-        .await;
+        let response = console.post("/api/apps/app-2/search/warm-up", None).await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2515,7 +2370,7 @@ mod tests {
         let console = start_console(development(ONE)).await;
 
         // Act
-        let response = get(&console, "/api/apps/app-1/recordings").await;
+        let response = console.get("/api/apps/app-1/recordings").await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -2636,13 +2491,12 @@ mod tests {
         let console = start_console_with_recorder(&url).await;
 
         // Act
-        let mut response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/recordings/1700000000000-000001/publish",
-            None,
-        )
-        .await;
+        let mut response = console
+            .post(
+                "/api/apps/app-1/recordings/1700000000000-000001/publish",
+                None,
+            )
+            .await;
         let status = response.status();
         let content_type = response.headers()[CONTENT_TYPE].clone();
         let cache_control = response.headers()[CACHE_CONTROL].clone();
@@ -2694,13 +2548,12 @@ mod tests {
         let console = start_console_with_recorder(&url).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/recordings/1700000000000-000001/publish",
-            None,
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/apps/app-1/recordings/1700000000000-000001/publish",
+                None,
+            )
+            .await;
 
         // Assert: the room is read with the short read token, the replay requested with its own
         assert_eq!(response.status(), StatusCode::OK);
@@ -2743,13 +2596,12 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/recordings/1700000000000-000001/publish",
-            None,
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/apps/app-1/recordings/1700000000000-000001/publish",
+                None,
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2812,13 +2664,12 @@ mod tests {
             let console = start_console_with_recorder(&url).await;
 
             // Act
-            let response = send(
-                &console,
-                reqwest::Method::POST,
-                "/api/apps/app-1/recordings/1700000000000-000001/publish",
-                None,
-            )
-            .await;
+            let response = console
+                .post(
+                    "/api/apps/app-1/recordings/1700000000000-000001/publish",
+                    None,
+                )
+                .await;
 
             // Assert
             assert_eq!(response.status(), expected_status, "{status} {body}");
@@ -2836,13 +2687,12 @@ mod tests {
         let console = start_console_with_recorder("http://127.0.0.1:1").await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/recordings/1700000000000-000001/publish",
-            None,
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/apps/app-1/recordings/1700000000000-000001/publish",
+                None,
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
@@ -2859,13 +2709,12 @@ mod tests {
         let console = start_console_with_recorder(recorder.url()).await;
 
         // Act
-        let response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-2/recordings/1700000000000-000001/publish",
-            None,
-        )
-        .await;
+        let response = console
+            .post(
+                "/api/apps/app-2/recordings/1700000000000-000001/publish",
+                None,
+            )
+            .await;
 
         // Assert
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
@@ -2953,13 +2802,12 @@ mod tests {
         })
         .await;
         let console = start_console_with_recorder(&url).await;
-        let mut response = send(
-            &console,
-            reqwest::Method::POST,
-            "/api/apps/app-1/recordings/1700000000000-000001/publish",
-            None,
-        )
-        .await;
+        let mut response = console
+            .post(
+                "/api/apps/app-1/recordings/1700000000000-000001/publish",
+                None,
+            )
+            .await;
         assert_eq!(response.status(), StatusCode::OK);
         response.chunk().await.unwrap().unwrap();
 

@@ -2,6 +2,7 @@ use std::{sync::Mutex, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use reqwest::StatusCode;
+use serde::Serialize;
 use serde_json::{Value, json};
 use telemetry_otlp::non_empty_env;
 
@@ -10,23 +11,13 @@ const BOT_BINDING_KEY_ENV: &str = "BOT_DISPATCHER_BOT_BINDING_KEY";
 const BOT_BINDING_KEY_HEADER: &str = "x-bot-binding-key";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum BotState {
     Running,
     Stopping,
     Finished,
     Failed,
-}
-
-impl BotState {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Running => "running",
-            Self::Stopping => "stopping",
-            Self::Finished => "finished",
-            Self::Failed => "failed",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +94,7 @@ impl BotDispatcherClient {
 
     async fn heartbeat(&self, state: BotState, error: Option<&str>) -> Result<bool> {
         let recording_id = self.output.lock().unwrap().clone();
-        let mut body = json!({ "state": state.as_str(), "error": error });
+        let mut body = json!({ "state": state, "error": error });
         if let Some(recording_id) = recording_id {
             body["output"] = json!({ "recording_id": recording_id });
         }

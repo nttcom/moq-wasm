@@ -178,29 +178,19 @@ async fn flush(store: &Arc<dyn ObjectStore>, prefix: &Path, track: &mut Track) -
     let index_digest = digest(&index);
     let data_len = data.len();
     let index_len = index.len();
-    let locations = track.entries.iter().filter_map(|entry| {
-        if entry["type"] != "object" {
-            return None;
-        }
-        Some((
-            entry["group"].as_str()?.parse::<u64>().ok()?,
-            entry["object"].as_str()?.parse::<u64>().ok()?,
-        ))
-    });
+    let number = |entry: &Value, field: &str| entry[field].as_str()?.parse::<u64>().ok();
+    let objects = track
+        .entries
+        .iter()
+        .filter(|entry| entry["type"] == "object")
+        .filter_map(|entry| Some((number(entry, "group")?, number(entry, "object")?, entry)));
+    let locations = objects.clone().map(|(group, object, _)| (group, object));
     let first = locations.clone().min();
     let last = locations.max();
     let mut group_starts: BTreeMap<u64, (u64, Option<String>)> = BTreeMap::new();
-    for entry in track.entries.iter().filter(|entry| {
-        entry["type"] == "object" && entry["status"] == moqt::object::ObjectStatus::Normal as u8
-    }) {
-        let (Some(group), Some(object)) = (
-            entry["group"].as_str().and_then(|group| group.parse().ok()),
-            entry["object"]
-                .as_str()
-                .and_then(|object| object.parse().ok()),
-        ) else {
-            continue;
-        };
+    for (group, object, entry) in
+        objects.filter(|(.., entry)| entry["status"] == moqt::object::ObjectStatus::Normal as u8)
+    {
         let start = group_starts.entry(group).or_insert((object, None));
         if object <= start.0 {
             *start = (object, entry["timestamp_us"].as_str().map(str::to_string));
@@ -209,7 +199,7 @@ async fn flush(store: &Arc<dyn ObjectStore>, prefix: &Path, track: &mut Track) -
     let timestamps = track
         .entries
         .iter()
-        .filter_map(|entry| entry["timestamp_us"].as_str()?.parse::<u64>().ok());
+        .filter_map(|entry| number(entry, "timestamp_us"));
     let timestamp_start = timestamps.clone().min();
     let timestamp_end = timestamps.max();
     tokio::try_join!(

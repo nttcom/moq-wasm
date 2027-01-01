@@ -86,11 +86,8 @@ impl BotStore {
 
     pub(crate) async fn write(&self, record: &BotRecord) -> Result<()> {
         let key = self.bot_key(&record.id, "json");
-        self.store
-            .put(&key, PutPayload::from(serde_json::to_vec(record)?))
+        self.put(&key, PutPayload::from(serde_json::to_vec(record)?))
             .await
-            .with_context(|| format!("cannot write {key}"))?;
-        Ok(())
     }
 
     pub(crate) async fn read(&self, id: &str) -> Result<Option<BotRecord>> {
@@ -138,20 +135,12 @@ impl BotStore {
     #[cfg(test)]
     pub(crate) async fn write_raw(&self, id: &str, bytes: &[u8]) -> Result<()> {
         let key = self.bot_key(id, "json");
-        self.store
-            .put(&key, PutPayload::from(bytes.to_vec()))
-            .await
-            .with_context(|| format!("cannot write {key}"))?;
-        Ok(())
+        self.put(&key, PutPayload::from(bytes.to_vec())).await
     }
 
     pub(crate) async fn request_stop(&self, id: &str) -> Result<()> {
         let key = self.bot_key(id, "stop");
-        self.store
-            .put(&key, PutPayload::default())
-            .await
-            .with_context(|| format!("cannot write {key}"))?;
-        Ok(())
+        self.put(&key, PutPayload::default()).await
     }
 
     pub(crate) async fn stop_requested(&self, id: &str) -> Result<bool> {
@@ -167,22 +156,15 @@ impl BotStore {
     ) -> Result<StartOutcome> {
         let key = self.bot_key(id, "start");
         let payload = PutPayload::from(serde_json::to_vec(&outcome)?);
-        match self
-            .store
-            .put_opts(&key, payload, PutOptions::from(PutMode::Create))
-            .await
-        {
-            Ok(_) => Ok(outcome),
-            Err(object_store::Error::AlreadyExists { .. })
-            | Err(object_store::Error::Precondition { .. }) => {
-                let stored = self
-                    .get(&key)
-                    .await?
-                    .with_context(|| format!("{key} disappeared after create conflict"))?;
-                serde_json::from_slice(&stored).with_context(|| format!("malformed {key}"))
-            }
-            Err(error) => Err(error).with_context(|| format!("cannot write {key}")),
+        let created = self.try_put(&key, payload, PutMode::Create).await;
+        if created.with_context(|| format!("cannot write {key}"))? {
+            return Ok(outcome);
         }
+        let stored = self
+            .get(&key)
+            .await?
+            .with_context(|| format!("{key} disappeared after create conflict"))?;
+        serde_json::from_slice(&stored).with_context(|| format!("malformed {key}"))
     }
 
     pub(crate) async fn room_holder(
@@ -216,35 +198,49 @@ impl BotStore {
             .await
     }
 
-    /// Returns whether the object was written under `mode`. A store without
-    /// conditional updates (a `file://` directory) replaces it unconditionally.
+    async fn put(&self, key: &Path, payload: PutPayload) -> Result<()> {
+        self.store
+            .put(key, payload)
+            .await
+            .with_context(|| format!("cannot write {key}"))?;
+        Ok(())
+    }
+
+    /// [`Self::try_put`], but a store without conditional updates (a `file://`
+    /// directory) replaces the object unconditionally. Not for `settle_start`:
+    /// only one call may settle a start.
     async fn put_if(&self, key: &Path, payload: PutPayload, mode: PutMode) -> Result<bool> {
-        let result = self
+        match self.try_put(key, payload.clone(), mode).await {
+            Err(object_store::Error::NotImplemented { .. }) => {
+                self.put(key, payload).await?;
+                Ok(true)
+            }
+            written => written.with_context(|| format!("cannot write {key}")),
+        }
+    }
+
+    /// Returns whether the object was written under `mode`.
+    async fn try_put(
+        &self,
+        key: &Path,
+        payload: PutPayload,
+        mode: PutMode,
+    ) -> object_store::Result<bool> {
+        match self
             .store
-            .put_opts(key, payload.clone(), PutOptions::from(mode))
-            .await;
-        match result {
+            .put_opts(key, payload, PutOptions::from(mode))
+            .await
+        {
             Ok(_) => Ok(true),
             Err(object_store::Error::AlreadyExists { .. })
             | Err(object_store::Error::Precondition { .. }) => Ok(false),
-            Err(object_store::Error::NotImplemented { .. }) => {
-                self.store
-                    .put(key, payload)
-                    .await
-                    .with_context(|| format!("cannot write {key}"))?;
-                Ok(true)
-            }
-            Err(error) => Err(error).with_context(|| format!("cannot write {key}")),
+            Err(error) => Err(error),
         }
     }
 
     pub(crate) async fn add_active(&self, record: &BotRecord) -> Result<()> {
         let key = self.active_key(&record.bot_type, &record.app_id, &record.id);
-        self.store
-            .put(&key, PutPayload::default())
-            .await
-            .with_context(|| format!("cannot write {key}"))?;
-        Ok(())
+        self.put(&key, PutPayload::default()).await
     }
 
     pub(crate) async fn remove_active(&self, record: &BotRecord) -> Result<()> {
