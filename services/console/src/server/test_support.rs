@@ -99,31 +99,45 @@ pub(super) fn development(email: &str) -> Identity {
     })
 }
 
-pub(super) async fn send(
-    console: &TestConsole,
-    method: reqwest::Method,
-    path: &str,
-    body: Option<Value>,
-) -> reqwest::Response {
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
-    let mut request = client
-        .request(method, format!("{}{path}", console.base_url))
-        .header(CSRF_HEADER, "1");
-    if let Some(body) = body {
-        request = request.json(&body);
+impl TestConsole {
+    pub(super) async fn get(&self, path: &str) -> reqwest::Response {
+        reqwest::Client::new()
+            .get(format!("{}{path}", self.base_url))
+            .send()
+            .await
+            .unwrap()
     }
-    request.send().await.unwrap()
-}
 
-pub(super) async fn get(console: &TestConsole, path: &str) -> reqwest::Response {
-    reqwest::Client::new()
-        .get(format!("{}{path}", console.base_url))
-        .send()
-        .await
-        .unwrap()
+    pub(super) async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> reqwest::Response {
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let mut request = client
+            .request(method, format!("{}{path}", self.base_url))
+            .header(CSRF_HEADER, "1");
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        request.send().await.unwrap()
+    }
+
+    pub(super) async fn post(&self, path: &str, body: Option<Value>) -> reqwest::Response {
+        self.send(reqwest::Method::POST, path, body).await
+    }
+
+    pub(super) async fn patch(&self, path: &str, body: Option<Value>) -> reqwest::Response {
+        self.send(reqwest::Method::PATCH, path, body).await
+    }
+
+    pub(super) async fn delete(&self, path: &str) -> reqwest::Response {
+        self.send(reqwest::Method::DELETE, path, None).await
+    }
 }
 
 pub(super) fn row<'a>(registry: &'a Value, app_id: &str) -> Option<&'a Value> {

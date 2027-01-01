@@ -78,37 +78,10 @@ fn duplicate_threshold(content: Content) -> f32 {
     }
 }
 
-/// Indices of frames to keep: the first is always kept, and a later frame is
-/// kept only when its 64x36 luma differs from the last kept frame by at least
-/// `threshold` mean absolute difference (normalised to 0..1).
-pub(crate) fn distinct_indices(lumas: &[&[u8]], threshold: f32) -> Vec<usize> {
-    let mut kept = Vec::new();
-    let mut last: Option<&[u8]> = None;
-    for (index, &luma) in lumas.iter().enumerate() {
-        let Some(previous) = last else {
-            kept.push(index);
-            last = Some(luma);
-            continue;
-        };
-        if luma_difference(previous, luma) >= threshold {
-            kept.push(index);
-            last = Some(luma);
-        }
-    }
-    kept
-}
-
-fn keep_distinct(frames: Vec<SampledFrame>, threshold: f32) -> Vec<SampledFrame> {
-    let lumas: Vec<&[u8]> = frames.iter().map(|frame| frame.luma.as_slice()).collect();
-    let mut keep = vec![false; frames.len()];
-    for index in distinct_indices(&lumas, threshold) {
-        keep[index] = true;
-    }
-    frames
-        .into_iter()
-        .zip(keep)
-        .filter_map(|(frame, keep)| keep.then_some(frame))
-        .collect()
+/// Keeps the first frame, and each later one whose luma differs from the last
+/// kept one by at least `threshold` mean absolute difference (0..1).
+fn keep_distinct(frames: &mut Vec<SampledFrame>, threshold: f32) {
+    frames.dedup_by(|frame, kept| luma_difference(&kept.luma, &frame.luma) < threshold);
 }
 
 fn source_slug(source: &str) -> String {
@@ -200,48 +173,30 @@ async fn index_sources(
         }
     };
     let mut sampled_frame_count = 0usize;
-    let mut kept_frame_count = 0usize;
     let mut keep_ids = Vec::new();
     let mut indexed_frame_count = 0usize;
     for source in sources {
         let source_dir = work_dir.join(format!("source-{}", short_hash(&source.identity)));
         let events = source.materialize(&source_dir).await?;
-        let frames = tokio::task::spawn_blocking(move || {
+        let mut frames = tokio::task::spawn_blocking(move || {
             transcode::sample_frames(events, SAMPLE_INTERVAL, MAX_FRAME_SIDE)
         })
         .await??;
         remove_work_dir(&source_dir).await;
         sampled_frame_count += frames.len();
-        let kept = keep_distinct(frames, duplicate_threshold(source.content));
-        kept_frame_count += kept.len();
-        let mut pending = Vec::with_capacity(kept.len());
-        let mut jpegs = Vec::with_capacity(kept.len());
-        for frame in kept {
+        keep_distinct(&mut frames, duplicate_threshold(source.content));
+        let mut points = Vec::with_capacity(frames.len());
+        for frame in frames {
             let start_ms = frame.timestamp_us / 1_000;
             let name = frame_name(start_ms, &source.source, &source.identity);
-            let thumbnail = store.write_frame(key, &name, &frame.jpeg).await?;
-            pending.push((
+            points.push(VisualPoint {
+                thumbnail: store.write_frame(key, &name, &frame.jpeg).await?,
+                vector: search.embed_image(&frame.jpeg).await?,
                 start_ms,
-                source.source.clone(),
-                source.identity.clone(),
-                thumbnail,
-            ));
-            jpegs.push(frame.jpeg);
+                source: source.source.clone(),
+                source_id: source.identity.clone(),
+            });
         }
-        let vectors = search.embed_images(&jpegs).await?;
-        let points: Vec<VisualPoint> = pending
-            .into_iter()
-            .zip(vectors)
-            .map(
-                |((start_ms, source, source_id, thumbnail), vector)| VisualPoint {
-                    vector,
-                    start_ms,
-                    source,
-                    source_id,
-                    thumbnail,
-                },
-            )
-            .collect();
         indexed_frame_count += points.len();
         keep_ids.extend(
             search
@@ -256,7 +211,7 @@ async fn index_sources(
     tracing::info!(
         recording_id = %key.id(),
         sampled_frame_count,
-        kept_frame_count,
+        kept_frame_count = indexed_frame_count,
         indexed_frame_count,
         "recording visual index finished"
     );
@@ -283,25 +238,20 @@ async fn mp4_sources(
     };
     let mut sources = Vec::new();
     for member in &members {
-        let (camera, _) = placed_files(&member.files, origin).await?;
-        if !camera.is_empty() {
-            let source = source_name(&member.namespace, Content::Camera);
-            sources.push(VideoSource {
-                identity: source.clone(),
-                source,
-                content: Content::Camera,
-                events: SourceEvents::Mp4(camera),
-            });
-        }
-        let (screen_share, _) = placed_files(&member.screen_share, origin).await?;
-        if !screen_share.is_empty() {
-            let source = source_name(&member.namespace, Content::ScreenShare);
-            sources.push(VideoSource {
-                identity: source.clone(),
-                source,
-                content: Content::ScreenShare,
-                events: SourceEvents::Mp4(screen_share),
-            });
+        for (content, files) in [
+            (Content::Camera, &member.files),
+            (Content::ScreenShare, &member.screen_share),
+        ] {
+            let (files, _) = placed_files(files, origin).await?;
+            if !files.is_empty() {
+                let source = source_name(&member.namespace, content);
+                sources.push(VideoSource {
+                    identity: source.clone(),
+                    source,
+                    content,
+                    events: SourceEvents::Mp4(files),
+                });
+            }
         }
     }
     Ok(Some((sources, origin.micros() / 1_000)))
@@ -410,6 +360,23 @@ mod tests {
 
     fn luma(value: u8) -> Vec<u8> {
         vec![value; LUMA_BYTES]
+    }
+
+    /// The indices of the frames `keep_distinct` keeps.
+    fn distinct_indices(lumas: &[&[u8]], threshold: f32) -> Vec<usize> {
+        let mut frames: Vec<SampledFrame> = (0..)
+            .zip(lumas)
+            .map(|(index, luma)| SampledFrame {
+                timestamp_us: index,
+                luma: luma.to_vec(),
+                jpeg: Vec::new(),
+            })
+            .collect();
+        keep_distinct(&mut frames, threshold);
+        frames
+            .iter()
+            .map(|frame| frame.timestamp_us as usize)
+            .collect()
     }
 
     fn luma_with_changed_pixels(count: usize) -> Vec<u8> {

@@ -18,7 +18,6 @@ const HEARTBEAT_TIMEOUT_MS: u64 = 90_000;
 const STARTUP_TIMEOUT_MS: u64 = 300_000;
 const BOT_KEY_ENV: &str = "BOT_DISPATCHER_BOT_KEY";
 const BOT_BINDING_KEY_ENV: &str = "BOT_DISPATCHER_BOT_BINDING_KEY";
-/// Bot records read from the store at the same time for one listing.
 const RECORDS_READ_AT_ONCE: usize = 16;
 
 #[derive(Debug)]
@@ -29,6 +28,12 @@ pub(crate) enum StartError {
     Conflict,
     Full,
     Internal(anyhow::Error),
+}
+
+impl From<anyhow::Error> for StartError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Internal(error)
+    }
 }
 
 #[derive(Debug)]
@@ -123,23 +128,15 @@ impl Bots {
         if !kind.accepts(request.options.as_ref()) {
             return Err(StartError::InvalidOptions);
         }
-        let holder = self
-            .store
-            .room_holder(bot_type, namespace_prefix)
-            .await
-            .map_err(StartError::Internal)?;
+        let holder = self.store.room_holder(bot_type, namespace_prefix).await?;
         if let Some(holder) = &holder {
-            let current = self
-                .store
-                .read_or_skip(&holder.id)
-                .await
-                .map_err(StartError::Internal)?;
+            let current = self.store.read_or_skip(&holder.id).await?;
             if current.is_some_and(|record| is_active(&record, now_ms)) {
                 return Err(StartError::Conflict);
             }
         }
-        let id = random_hex::<16>().map_err(StartError::Internal)?;
-        let key = random_hex::<16>().map_err(StartError::Internal)?;
+        let id = random_hex::<16>()?;
+        let key = random_hex::<16>()?;
         let (auth, key_env) = launched_with(kind, &key);
         let record = BotRecord {
             id,
@@ -162,19 +159,11 @@ impl Bots {
                 error: Some(format!("cannot launch the bot: {error:#}")),
                 ..record
             };
-            self.store
-                .write(&failed)
-                .await
-                .map_err(StartError::Internal)?;
-            self.store
-                .remove_active(&failed)
-                .await
-                .map_err(StartError::Internal)?;
+            self.store.write(&failed).await?;
+            self.store.remove_active(&failed).await?;
             return Err(StartError::Internal(error));
         }
-        self.view(&record, now_ms)
-            .await
-            .map_err(StartError::Internal)
+        Ok(self.view(&record, now_ms).await?)
     }
 
     /// Writes `record`, gives it the room and counts it as running, unless its
@@ -187,20 +176,14 @@ impl Bots {
         now_ms: u64,
     ) -> Result<(), StartError> {
         let _counting = kind.counting.lock().await;
-        let running = self
-            .active_records(&record.bot_type, None, now_ms)
-            .await
-            .map_err(StartError::Internal)?;
+        let running = self.active_records(&record.bot_type, None, now_ms).await?;
         let running_apps = running.iter().map(|other| other.app_id.as_str());
         if kind.limit.is_full(&record.app_id, running_apps) {
             return Err(StartError::Full);
         }
         // Before the room is taken: a start that finds this bot as the holder
         // must also find its record, or it would take the room as free.
-        self.store
-            .write(record)
-            .await
-            .map_err(StartError::Internal)?;
+        self.store.write(record).await?;
         match self
             .store
             .take_room(
@@ -221,10 +204,7 @@ impl Bots {
                 return Err(StartError::Internal(error));
             }
         }
-        self.store
-            .add_active(record)
-            .await
-            .map_err(StartError::Internal)
+        Ok(self.store.add_active(record).await?)
     }
 
     async fn remove_unstarted_record(&self, id: &str) {

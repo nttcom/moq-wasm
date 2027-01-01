@@ -392,12 +392,8 @@ impl SearchIndex {
         Ok(index)
     }
 
-    pub(crate) async fn embed_images(&self, images: &[Vec<u8>]) -> Result<Vec<Vec<f32>>> {
-        let mut vectors = Vec::with_capacity(images.len());
-        for image in images {
-            vectors.push(self.embedder.embed_image(image, self.retry).await?);
-        }
-        Ok(vectors)
+    pub(crate) async fn embed_image(&self, jpeg: &[u8]) -> Result<Vec<f32>> {
+        self.embedder.embed_image(jpeg, self.retry).await
     }
 
     fn collection_url(&self) -> String {
@@ -603,7 +599,6 @@ impl SearchIndex {
         Ok(ids)
     }
 
-    /// Deletes the recording's visual points whose IDs are not in `keep`.
     pub(crate) async fn delete_stale_visual(
         &self,
         key: &RecordingKey,
@@ -776,7 +771,6 @@ fn lines(records: &[(u64, Value)]) -> Vec<(u64, &str, &str)> {
         .collect()
 }
 
-/// Whether indexing wrote the recording's data or skipped it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IndexOutcome {
     Indexed,
@@ -1484,14 +1478,16 @@ mod tests {
         // Arrange
         let server = fake_search_server(EMBEDDING_DIMENSIONS).await;
         let index = index(&server);
-        let images = vec![vec![1u8, 2, 3], vec![4u8, 5]];
+        let images = [vec![1u8, 2, 3], vec![4u8, 5]];
 
         // Act
-        let vectors = index.embed_images(&images).await.unwrap();
+        let mut embedding_lengths = Vec::new();
+        for image in &images {
+            embedding_lengths.push(index.embed_image(image).await.unwrap().len());
+        }
 
         // Assert: one image per request, each a JPEG data URI with no prompt or auth
-        assert_eq!(vectors.len(), 2);
-        assert!(vectors.iter().all(|vector| vector.len() == 768));
+        assert_eq!(embedding_lengths, [768, 768]);
         let requests = server.requests.lock().unwrap().clone();
         assert_eq!(requests.len(), 2);
         for (request, image) in requests.iter().zip(&images) {
@@ -1514,7 +1510,6 @@ mod tests {
             assert_eq!(request.authorization, None);
             assert_eq!(request.api_key, None);
         }
-        assert!(index.embed_images(&[]).await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1525,11 +1520,10 @@ mod tests {
         let index = index_with_retry(&server, fast_retry());
 
         // Act
-        let vectors = index.embed_images(&[vec![1, 2, 3]]).await.unwrap();
+        let vector = index.embed_image(&[1, 2, 3]).await.unwrap();
 
         // Assert: the retry succeeds after three embedding requests
-        assert_eq!(vectors.len(), 1);
-        assert_eq!(vectors[0].len(), EMBEDDING_DIMENSIONS);
+        assert_eq!(vector.len(), EMBEDDING_DIMENSIONS);
         let requests = server.requests.lock().unwrap().clone();
         assert_eq!(
             requests
@@ -1548,7 +1542,7 @@ mod tests {
         let index = index_with_retry(&server, fast_retry());
 
         // Act
-        let error = index.embed_images(&[vec![1, 2, 3]]).await.unwrap_err();
+        let error = index.embed_image(&[1, 2, 3]).await.unwrap_err();
 
         // Assert: retries stop at the budget and the last status is reported
         assert!(error.to_string().contains("503"), "{error:#}");
