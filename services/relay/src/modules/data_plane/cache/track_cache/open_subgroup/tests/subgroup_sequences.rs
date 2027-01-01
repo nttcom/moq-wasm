@@ -692,6 +692,139 @@ proptest! {
     }
 }
 
+#[derive(Clone, Debug)]
+enum Lifecycle {
+    Open {
+        stream: usize,
+        group_id: u64,
+        subgroup_id: u64,
+    },
+    Deliver {
+        stream: usize,
+    },
+    Finish {
+        stream: usize,
+    },
+    Reset {
+        stream: usize,
+    },
+    Hold {
+        group_id: u64,
+    },
+    Release {
+        group_id: u64,
+    },
+    Evict,
+}
+
+fn lifecycle() -> impl Strategy<Value = Lifecycle> {
+    let stream = 0..STREAMS;
+    let group_id = select(GROUP_IDS.to_vec());
+    prop_oneof![
+        4 => (stream.clone(), group_id.clone(), 0..SUBGROUPS).prop_map(|(stream, group_id, subgroup_id)| {
+            Lifecycle::Open { stream, group_id, subgroup_id }
+        }),
+        2 => stream.clone().prop_map(|stream| Lifecycle::Deliver { stream }),
+        1 => stream.clone().prop_map(|stream| Lifecycle::Finish { stream }),
+        3 => stream.prop_map(|stream| Lifecycle::Reset { stream }),
+        1 => group_id.clone().prop_map(|group_id| Lifecycle::Hold { group_id }),
+        1 => group_id.prop_map(|group_id| Lifecycle::Release { group_id }),
+        3 => Just(Lifecycle::Evict),
+    ]
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(1024))]
+
+    #[test]
+    fn a_run_generation_never_returns_for_a_subgroup(
+        operations in vec(lifecycle(), 1..60)
+    ) {
+        // Arrange: eviction advances the paused clock
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .start_paused(true)
+            .build()
+            .unwrap();
+        let _runtime = runtime.enter();
+        let cache = TrackCache::new();
+        let mut subgroup_opened_receiver = cache.subscribe_subgroup_opened();
+        let mut streams: Vec<Option<(u64, OpenSubgroupGuard<'_>)>> =
+            (0..STREAMS).map(|_| None).collect();
+        let mut held = BTreeMap::new();
+        // Per subgroup: its last run, and whether its group was forgotten since.
+        let mut latest: BTreeMap<(u64, u64), (SubgroupRun, bool)> = BTreeMap::new();
+        let mut next_object_id = 0;
+
+        for operation in operations {
+            // Act
+            match operation {
+                Lifecycle::Open { stream, group_id, subgroup_id } => {
+                    if streams[stream].is_some() {
+                        continue;
+                    }
+                    let guard = cache.open_subgroup(key(group_id, subgroup_id));
+                    streams[stream] = Some((group_id, guard));
+                    let Ok(run) = subgroup_opened_receiver.try_recv() else {
+                        continue;
+                    };
+                    let earlier = latest.insert((group_id, subgroup_id), (run, false));
+
+                    // Assert
+                    let Some((earlier, forgotten)) = earlier else {
+                        continue;
+                    };
+                    if forgotten {
+                        prop_assert!(run.generation > earlier.generation, "{run:?} after {earlier:?}");
+                        prop_assert_eq!(
+                            poll_next(&cache, run.key, earlier.generation, ObjectCursor::At(0)),
+                            Next::Aborted,
+                            "a reader of a forgotten run reads nothing of the new one"
+                        );
+                    } else {
+                        prop_assert!(run.generation >= earlier.generation, "{run:?} after {earlier:?}");
+                    }
+                }
+                Lifecycle::Deliver { stream } => {
+                    if let Some((group_id, guard)) = &streams[stream] {
+                        let SubgroupKey::Stream { subgroup_id, .. } = guard.key else {
+                            unreachable!("only Stream subgroups are opened");
+                        };
+                        next_object_id += 1;
+                        let _ = guard.insert(stream_object_in_subgroup(
+                            *group_id,
+                            subgroup_id,
+                            next_object_id,
+                        ));
+                    }
+                }
+                Lifecycle::Finish { stream } => {
+                    if let Some((_, guard)) = streams[stream].take() {
+                        guard.finish();
+                    }
+                }
+                Lifecycle::Reset { stream } => drop(streams[stream].take()),
+                Lifecycle::Hold { group_id } => {
+                    held.insert(group_id, cache.hold_group_runs(group_id));
+                }
+                Lifecycle::Release { group_id } => {
+                    held.remove(&group_id);
+                }
+                Lifecycle::Evict => {
+                    runtime.block_on(tokio::time::advance(TTL + Duration::from_secs(1)));
+                    cache.evict(TTL);
+                    // Every object expired: what no stream feeds and no reader
+                    // holds is forgotten.
+                    for ((group_id, _), (_, forgotten)) in &mut latest {
+                        *forgotten |= !held.contains_key(group_id)
+                            && !streams.iter().flatten().any(|(open, _)| open == group_id);
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn a_finished_run_does_not_reset_a_reader_that_received_every_object() {
     // Arrange: reader receives 0 and 2, then the finished group is evicted

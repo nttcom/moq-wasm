@@ -165,6 +165,7 @@ fn open_in(ledger: &mut Ledger, key: SubgroupKey, publisher_peer: SessionPeer) -
     if ledger.finished_subgroups.contains(&key) {
         return Opened::Finished;
     }
+    ledger.number_runs_of(key.group_id());
     if matches!(key, SubgroupKey::Datagram { .. }) {
         ledger.record_if_reopening_aborted_datagrams(key);
         if !ledger.is_open(key) {
@@ -210,6 +211,10 @@ enum Opened {
 }
 
 impl TrackCache {
+    pub(crate) fn has_opened(&self, key: SubgroupKey) -> bool {
+        self.read().has_opened(key)
+    }
+
     pub(crate) fn hold_group_runs(&self, group_id: u64) -> GroupRunsToken {
         GroupRunsToken {
             _token: self.write().hold_group_runs(group_id),
@@ -1230,7 +1235,7 @@ mod tests {
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(50),
-                cache.next_subgroup_object_or_wait(stream_key(0), 0, ObjectCursor::At(0))
+                cache.next_subgroup_object_or_wait(stream_key(0), 1, ObjectCursor::At(0))
             )
             .await
             .is_err()

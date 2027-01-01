@@ -35,6 +35,57 @@ async fn sent_until_quiet(egress: &mut EgressRunnerHandle) -> Vec<String> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_subgroup_reset_after_its_header_and_forgotten_is_sent_when_it_opens_again() {
+    // Arrange: a stream is reset after its header, and an eviction forgets the
+    // group, which holds nothing
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let mut lost_stream = harness.open_upstream_stream();
+    lost_stream.header(0);
+    lost_stream.reset();
+    lost_stream.wait_reader_end().await;
+    sent_until_quiet(&mut egress).await;
+    harness.cache().evict(Duration::from_secs(60));
+
+    // Act
+    let mut stream = harness.open_upstream_stream();
+    stream.header(0);
+    stream.objects(&[0, 1]);
+    stream.fin();
+    stream.wait_reader_end().await;
+
+    // Assert
+    assert_eq!(sent_until_quiet(&mut egress).await, ["0", "1", "fin"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_subgroup_forgotten_with_its_expired_objects_is_sent_when_it_opens_again() {
+    // Arrange: the reader got objects 0 and 1, which then expired and were
+    // evicted
+    let harness = RelayHarness::new();
+    let mut egress = harness.start_egress(None).await;
+    let mut first_stream = harness.open_upstream_stream();
+    first_stream.header(0);
+    first_stream.objects(&[0, 1]);
+    first_stream.fin();
+    first_stream.wait_reader_end().await;
+    assert_eq!(sent_until_quiet(&mut egress).await, ["0", "1", "fin"]);
+    tokio::time::advance(Duration::from_secs(61)).await;
+    harness.cache().evict(Duration::from_secs(60));
+    assert!(harness.cache().begun_object(location(0, 1)).is_none());
+
+    // Act
+    let mut second_stream = harness.open_upstream_stream();
+    second_stream.header(0);
+    second_stream.objects(&[2, 3]);
+    second_stream.fin();
+    second_stream.wait_reader_end().await;
+
+    // Assert
+    assert_eq!(sent_until_quiet(&mut egress).await, ["2", "3", "fin"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_publisher_lost_inside_an_object_leaves_the_reader_the_other_publishers_objects() {
     // Arrange: object 0 of one publisher is arriving, another one has 0 and 1
     let harness = RelayHarness::new();
