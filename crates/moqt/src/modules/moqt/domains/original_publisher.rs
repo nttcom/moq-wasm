@@ -12,6 +12,7 @@ use tokio::sync::{Mutex, MutexGuard, Notify, mpsc, watch};
 
 use crate::modules::moqt::control_plane::error_codes::RequestErrorCode;
 use crate::modules::moqt::names::{TrackName, TrackNamespace};
+use crate::modules::moqt::version::Version;
 
 use crate::{
     RequestFailure, Session, SessionEvent, Subscription, TrackProperties, TrackWriter,
@@ -1035,7 +1036,15 @@ impl OriginalPublisher {
             turns_forward_on = handler.forward() && !serving.forward;
             serving.forward = handler.forward();
             if let Some(filter) = handler.filter() {
-                serving.start = filter.start_location(largest);
+                let start = filter.start_location(largest);
+                // draft-14 §9.10: the Start Location does not decrease. A
+                // subscriber of a PUBLISH repeats one that may be older than
+                // the start resolved here.
+                serving.start = if handler.version() == Version::Draft14 {
+                    serving.start.zip(start).map(|(held, told)| held.max(told))
+                } else {
+                    start
+                };
                 serving.end_group = end_group(filter);
                 // The open group is cut short. The next write resets its stream, or
                 // goes on in the group if an update has moved the end out again.
@@ -1959,6 +1968,54 @@ mod tests {
         })
         .await;
         updated.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_priority_update_keeps_the_start_of_a_publish_accepted_after_a_new_group() {
+        for version in DRAFTS {
+            // Arrange: a group starts between the PUBLISH and its PUBLISH_OK
+            let peers = origin_with_track("origin-update-keeps-start", RETENTION, version).await;
+            write_one(&peers, GroupBoundary::Next).await;
+            let (published, subscription) = within(async {
+                tokio::join!(
+                    peers.origin.publish(&peers.client, &NAMESPACE, &TRACK),
+                    async {
+                        let SessionEvent::Publish(handler) = next_event(&peers.server).await else {
+                            panic!("expected PUBLISH from the client");
+                        };
+                        write_one(&peers, GroupBoundary::Next).await;
+                        handler
+                            .ok(128, FilterType::NextGroupStart, true)
+                            .await
+                            .unwrap()
+                    }
+                )
+            })
+            .await;
+            published.unwrap();
+            let subscriber = peers.server.subscriber();
+
+            // Act
+            let (updated, ()) = within(async {
+                tokio::join!(subscriber.update_priority(&subscription, 1), async {
+                    let event = next_event(&peers.client).await;
+                    assert!(matches!(event, SessionEvent::SubscribeUpdate(_)));
+                    peers.origin.handle(event).await;
+                })
+            })
+            .await;
+            let in_the_open_group = write_one(&peers, GroupBoundary::Within).await;
+            let in_the_next_group = write_one(&peers, GroupBoundary::Next).await;
+
+            // Assert
+            updated.unwrap();
+            assert_eq!(in_the_open_group, WriteOutcome::NotSent, "{version:?}");
+            assert_eq!(
+                in_the_next_group,
+                sent(FIRST_GROUP_ID + 2, 0, true),
+                "{version:?}"
+            );
+        }
     }
 
     #[tokio::test]

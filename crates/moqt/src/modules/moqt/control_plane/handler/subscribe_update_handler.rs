@@ -137,6 +137,10 @@ impl SubscribeUpdateHandler {
         self.filter
     }
 
+    pub(crate) fn version(&self) -> Version {
+        self.version
+    }
+
     pub fn subscriber_priority(&self) -> u8 {
         self.subscriber_priority
     }

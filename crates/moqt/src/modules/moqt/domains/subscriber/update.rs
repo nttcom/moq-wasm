@@ -33,6 +33,8 @@ impl Subscriber {
         subscription: &Subscription,
         option: SubscribeUpdateOption,
         mut recorded: tokio::sync::MutexGuard<'_, Option<SubscribeUpdateOption>>,
+        // The start of a range the update leaves as it is.
+        unchanged_range: Option<Location>,
         start_on: impl Fn(&Connection) -> Location,
     ) -> anyhow::Result<SentUpdate> {
         #[cfg(test)]
@@ -88,10 +90,16 @@ impl Subscriber {
                 .await;
             let sent = async {
                 let reservation = connection.reserve_request_id().await?;
+                let start_location = start_on(&connection);
+                // A draft-18 update leaves the filter out to keep it: restated, a
+                // relative one of a PUBLISH, resolved against the PUBLISH's
+                // Largest Object, would move the start back. A carried start is
+                // still stated.
+                let keeps_filter = unchanged_range == Some(start_location);
                 let subscribe_update = SubscribeUpdate {
                     request_id: reservation.request_id().get(),
                     subscription_request_id: subscription_request_id.get(),
-                    start_location: start_on(&connection),
+                    start_location,
                     end_group_plus_one: option.end_group_plus_one,
                     subscriber_priority: option.subscriber_priority,
                     forward: option.forward,
@@ -102,7 +110,7 @@ impl Subscriber {
                 Ok::<_, anyhow::Error>(
                     connection
                         .control
-                        .send_subscribe_update(reservation, subscribe_update)
+                        .send_subscribe_update(reservation, subscribe_update, keeps_filter)
                         .await?,
                 )
             };
@@ -164,9 +172,9 @@ impl Subscriber {
         Ok(sent)
     }
 
-    /// Flips Forward and repeats the subscription's current Start Location,
-    /// End Group and priority, because a SUBSCRIBE_UPDATE may only narrow a
-    /// subscription (draft-14 §9.10).
+    /// Flips Forward and keeps the subscription's current range and priority,
+    /// because a SUBSCRIBE_UPDATE may only narrow a subscription (draft-14
+    /// §9.10). Draft-14 restates the range; draft-18 leaves the filter out.
     pub async fn update_forward(
         &self,
         subscription: &Subscription,
@@ -194,7 +202,7 @@ impl Subscriber {
         forward: bool,
     ) -> anyhow::Result<impl Future<Output = anyhow::Result<Option<Location>>> + use<>> {
         let answers = self
-            .write_repeat(subscription, |current| SubscribeUpdateOption {
+            .write_repeat(subscription, false, |current| SubscribeUpdateOption {
                 forward,
                 ..current
             })
@@ -217,7 +225,9 @@ impl Subscriber {
     /// Ends the subscription before `group_id`: groups below it are still
     /// delivered and the publisher answers with PUBLISH_DONE once it has sent
     /// them (draft-14 §9.10, §9.12). The current Start Location, priority and
-    /// Forward State are repeated.
+    /// Forward State are repeated. On draft-18 that states the filter, whose
+    /// Start Location a subscription from a PUBLISH resolved against that
+    /// PUBLISH's Largest Object.
     ///
     /// No group is before group 0, and an End Group of 0 would leave the
     /// subscription open-ended (§9.10), so 0 unsubscribes instead: no
@@ -230,11 +240,15 @@ impl Subscriber {
         if group_id == 0 {
             return self.unsubscribe(subscription).await;
         }
-        self.repeat(subscription, |current| SubscribeUpdateOption {
-            end_group_plus_one: group_id,
-            ..current
-        })
-        .await
+        // Stated even when this end is recorded already: a call dropped before
+        // its write leaves the record without the publisher having heard it.
+        let answers = self
+            .write_repeat(subscription, true, |current| SubscribeUpdateOption {
+                end_group_plus_one: group_id,
+                ..current
+            })
+            .await?;
+        answers.wait().await.map(drop)
     }
 
     async fn repeat(
@@ -242,24 +256,33 @@ impl Subscriber {
         subscription: &Subscription,
         patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
     ) -> anyhow::Result<()> {
-        let answers = self.write_repeat(subscription, patch).await?;
+        let answers = self.write_repeat(subscription, false, patch).await?;
         answers.wait().await.map(drop)
     }
 
     async fn write_repeat(
         &self,
         subscription: &Subscription,
+        states_range: bool,
         patch: impl FnOnce(SubscribeUpdateOption) -> SubscribeUpdateOption,
     ) -> anyhow::Result<SentUpdate> {
         let last_update = subscription.last_update().clone();
         let recorded = last_update.lock().await;
-        let option = patch(repeated_update(subscription, &recorded));
+        let current = repeated_update(subscription, &recorded);
+        let option = patch(current);
         let start = option.start_location;
-        self.write_update(subscription, option, recorded, |connection| {
-            connection
-                .carried_start(subscription.logical_id())
-                .map_or(start, |carried| carried.unwrap_or(Location::MAX).max(start))
-        })
+        let unchanged_range = (!states_range).then_some(start);
+        self.write_update(
+            subscription,
+            option,
+            recorded,
+            unchanged_range,
+            |connection| {
+                connection
+                    .carried_start(subscription.logical_id())
+                    .map_or(start, |carried| carried.unwrap_or(Location::MAX).max(start))
+            },
+        )
         .await
     }
 }
