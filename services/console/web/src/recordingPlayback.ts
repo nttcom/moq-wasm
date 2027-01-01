@@ -3,7 +3,6 @@ import {
   BroadcastCatalog,
   LivePlayer,
   PlaybackGroup,
-  catalogText,
   extractCatalogTracks,
   parseCatalog,
   readRecordedEvents,
@@ -16,6 +15,7 @@ import { ApiError, api, describeError, errorDetail } from './api'
 const TOKEN_TTL_SECONDS = 300
 const RENDER_INTERVAL_MS = 250
 const AUTO_START_MAX_WAIT_MS = 8_000
+const CATALOG_WAIT_MS = 10_000
 const RECORDING_END_SLACK_US = 1_000_000
 
 type SourceState = 'loading' | 'ready' | 'empty' | 'failed'
@@ -485,8 +485,29 @@ export class RecordingPlayback {
   }
 }
 
+/// Unlike `catalogText`, keeps listening while nobody publishes the namespace yet,
+/// because the catalog keeps waiting for the publisher.
+async function awaitCatalogText(catalog: BroadcastCatalog): Promise<string> {
+  const { promise, resolve, reject } = Promise.withResolvers<string>()
+  const where = catalog.namespace.join('/')
+  const timer = setTimeout(() => reject(new Error(`${where} has no catalog`)), CATALOG_WAIT_MS)
+  const unlisten = catalog.listen({
+    onCatalog: resolve,
+    onPublisherAbsent: () => undefined,
+    onClosed: () => reject(new Error(`${where} catalog closed`)),
+    onDecryptionError: (reason) => reject(new Error(`${where} catalog cannot be decrypted: ${reason}`))
+  })
+  try {
+    const [, text] = await Promise.all([catalog.start(), promise])
+    return text
+  } finally {
+    clearTimeout(timer)
+    unlisten()
+  }
+}
+
 async function listsMedia(catalog: BroadcastCatalog): Promise<boolean> {
-  const document = parseCatalog(await catalogText(catalog))
+  const document = parseCatalog(await awaitCatalogText(catalog))
   return extractCatalogTracks(document, 'video').length + extractCatalogTracks(document, 'audio').length > 0
 }
 
