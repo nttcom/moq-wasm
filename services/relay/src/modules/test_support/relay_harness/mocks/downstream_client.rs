@@ -226,7 +226,7 @@ impl DatagramSender for MockDatagramSender {
 struct MockStreamSenderFactory {
     sent: mpsc::UnboundedSender<Sent>,
     priorities: mpsc::UnboundedSender<moqt::object::StreamPriority>,
-    stall_opens: bool,
+    open_credit: Option<Arc<tokio::sync::Semaphore>>,
     stall_writes: bool,
     write_credit: Option<Arc<tokio::sync::Semaphore>>,
     withhold_acknowledgements: bool,
@@ -243,8 +243,8 @@ impl StreamSenderFactory for MockStreamSenderFactory {
             self.priorities
                 .send(priority)
                 .map_err(|_| anyhow::anyhow!("test side dropped"))?;
-            if self.stall_opens {
-                std::future::pending::<()>().await;
+            if let Some(credit) = &self.open_credit {
+                credit.acquire().await?.forget();
             }
             Ok(Box::new(MockDataSender {
                 sent: self.sent.clone(),
@@ -270,7 +270,7 @@ pub(crate) struct MockPublisher {
     sent: mpsc::UnboundedSender<Sent>,
     priorities: mpsc::UnboundedSender<moqt::object::StreamPriority>,
     publish_done: mpsc::UnboundedSender<SentPublishDone>,
-    stall_opens: bool,
+    open_credit: Option<Arc<tokio::sync::Semaphore>>,
     stall_writes: bool,
     write_credit: Option<Arc<tokio::sync::Semaphore>>,
     withhold_acknowledgements: bool,
@@ -302,7 +302,7 @@ impl MockPublisher {
                 sent: sender,
                 priorities: priorities_sender,
                 publish_done: publish_done_sender,
-                stall_opens: false,
+                open_credit: None,
                 stall_writes: false,
                 write_credit: None,
                 withhold_acknowledgements: false,
@@ -320,8 +320,13 @@ impl MockPublisher {
     }
 
     pub(crate) fn stalling_stream_opens(self) -> Self {
+        self.opening_on_credit(Arc::new(tokio::sync::Semaphore::new(0)))
+    }
+
+    /// Each stream open takes one permit of `credit`.
+    pub(crate) fn opening_on_credit(self, credit: Arc<tokio::sync::Semaphore>) -> Self {
         Self {
-            stall_opens: true,
+            open_credit: Some(credit),
             ..self
         }
     }
@@ -447,7 +452,7 @@ impl Publisher for MockPublisher {
         Box::new(MockStreamSenderFactory {
             sent: self.sent.clone(),
             priorities: self.priorities.clone(),
-            stall_opens: self.stall_opens,
+            open_credit: self.open_credit.clone(),
             stall_writes: self.stall_writes,
             write_credit: self.write_credit.clone(),
             withhold_acknowledgements: self.withhold_acknowledgements,
