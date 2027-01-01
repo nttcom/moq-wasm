@@ -890,7 +890,8 @@ async fn migrate(
                 connection.control.release_sent_track(*request_id);
                 continue;
             };
-            let sent = send_publish(&connection, track_namespace, track_name, &option).await;
+            let sent =
+                send_publish(&connection, track_namespace, track_name, &option, |_| {}).await;
             connection.control.release_sent_track(*request_id);
             match sent {
                 Ok((publish_ok, track_alias)) => {

@@ -202,9 +202,26 @@ impl PublishDoneInfo {
 #[derive(Default)]
 struct PublishSubscriptions {
     active: HashMap<LogicalRequestId, PublishSubscription>,
+    /// PUBLISHes sent and not yet recorded, which the peer's UNSUBSCRIBE
+    /// takes out so that `publish` does not record them. Each has a token:
+    /// a send that failed leaves its Request ID to the next PUBLISH before
+    /// it is dropped here.
+    unanswered: HashMap<LogicalRequestId, u64>,
+    last_token: u64,
     /// Publications that ended while a migration attempt was pending; its
     /// PUBLISH replay consults this when the track is already gone.
     ended: HashMap<LogicalRequestId, PublishDoneInfo>,
+}
+
+impl PublishSubscriptions {
+    /// Takes out the note of the PUBLISH `token`, and says whether it was there.
+    fn take_unanswered(&mut self, request_id: LogicalRequestId, token: u64) -> bool {
+        let noted = self.unanswered.get(&request_id) == Some(&token);
+        if noted {
+            self.unanswered.remove(&request_id);
+        }
+        noted
+    }
 }
 
 struct Connections {
@@ -318,6 +335,34 @@ impl Drop for PublishedNamespaceRecord {
                 .forget_carried_namespaces(None, |id, _| *id == request_id)
                 .await;
         });
+    }
+}
+
+/// A PUBLISH between its send and its record. Dropping it forgets it.
+pub(crate) struct UnansweredPublish {
+    session: Arc<SessionContext>,
+    request_id: LogicalRequestId,
+    token: u64,
+}
+
+impl UnansweredPublish {
+    /// Records the answered PUBLISH, unless the peer has unsubscribed it
+    /// meanwhile.
+    pub(crate) fn record(self, publish_subscription: PublishSubscription) {
+        let mut publish_subscriptions = self.session.publish_subscriptions();
+        if publish_subscriptions.take_unanswered(self.request_id, self.token) {
+            publish_subscriptions
+                .active
+                .insert(self.request_id, publish_subscription);
+        }
+    }
+}
+
+impl Drop for UnansweredPublish {
+    fn drop(&mut self) {
+        self.session
+            .publish_subscriptions()
+            .take_unanswered(self.request_id, self.token);
     }
 }
 
@@ -650,14 +695,21 @@ impl SessionContext {
         ended
     }
 
-    pub(crate) fn add_publish_subscription(
-        &self,
+    /// Notes the PUBLISH `request_id` before it is sent, for its answer to
+    /// record.
+    pub(crate) fn unanswered_publish(
+        self: &Arc<Self>,
         request_id: LogicalRequestId,
-        publish_subscription: PublishSubscription,
-    ) {
-        self.publish_subscriptions()
-            .active
-            .insert(request_id, publish_subscription);
+    ) -> UnansweredPublish {
+        let mut publish_subscriptions = self.publish_subscriptions();
+        publish_subscriptions.last_token += 1;
+        let token = publish_subscriptions.last_token;
+        publish_subscriptions.unanswered.insert(request_id, token);
+        UnansweredPublish {
+            session: self.clone(),
+            request_id,
+            token,
+        }
     }
 
     pub(crate) fn remove_publish_subscription(
@@ -776,6 +828,7 @@ impl SessionContext {
         connection: &Connection,
     ) -> bool {
         let mut publish_subscriptions = self.publish_subscriptions();
+        publish_subscriptions.unanswered.remove(&request_id);
         let still_published = publish_subscriptions
             .active
             .get(&request_id)
@@ -1301,16 +1354,15 @@ mod tests {
         let attempt = other.subscriber().session.connection();
         let request_id = LogicalRequestId::new(REQUEST_ID);
         context.set_migrating(attempt.clone());
-        context.add_publish_subscription(
-            request_id,
-            PublishSubscription {
+        context
+            .unanswered_publish(request_id)
+            .record(PublishSubscription {
                 track_namespace: TrackNamespace::from(["ns"]),
                 track_name: "track".into(),
                 option: PublishOption::default(),
                 largest: None,
                 targets: watch::Sender::default(),
-            },
-        );
+            });
         context.remove_publish_subscription(request_id, PublishDoneInfo::track_ended());
 
         // Act: a connection that is not in the slot, then the one that is
