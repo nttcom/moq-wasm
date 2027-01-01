@@ -503,11 +503,15 @@ module relay_handover {
   // --- Drain -------------------------------------------------------------
 
   // `mark_draining`, GOAWAY to every session and `ReleaseUnwatchedPublishes`,
-  // which runs for client sessions only.
+  // for the PUBLISHes of client sessions and those relays forwarded.
   action drain(r: str): bool = all {
     not(st.draining.contains(r)),
     val draining = { ...st, draining: st.draining.union(Set(r)), goAways: st.goAways.union(RELAYS.exclude(Set(r)).map(d => (r, d))) }
-    st' = { ...draining, pubs: releaseUnwatched(draining, r).pubs },
+    val released = releaseUnwatched(draining, r)
+    st' = { ...draining,
+      pubs: released.pubs,
+      links: KEYS.mapBy(k => if (k.kind == Pub) released.links.get(k) else draining.links.get(k)),
+    },
   }
 
   // `GoAway::handle` of a relay's GOAWAY.
@@ -717,6 +721,19 @@ module go_away_drain {
     RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "a", "new" -> "b"),
     MODE = Map("old" -> "NP", "new" -> "NP"), NEXT = Map("old" -> "new"),
     FOLLOWS_GOAWAY = true, WATCHERS = Set("a"), VIEWERS = Set("c"), DRAINABLE = Set("a"),
+    SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
+    SILENT = Set(), SLOW = Set(), PATIENCE = true,
+    CHECKED = Set("drainedIsReleased"),
+  ).*
+}
+
+// A PUBLISH that b forwarded to a before a drained is released as well.
+// expect: ok
+module drain_forwarded_publish {
+  import relay_handover(
+    RELAYS = Set("a", "b", "c"), HOME = Map("old" -> "b", "new" -> "c"),
+    MODE = Map("old" -> "P", "new" -> "P"), NEXT = Map("old" -> "new"),
+    FOLLOWS_GOAWAY = false, WATCHERS = Set("a"), VIEWERS = Set(), DRAINABLE = Set("a"),
     SPLIT_HORIZON = true, LOOKUPS = 3, FIX_PUBLISH_OK_REASON = true,
     SILENT = Set(), SLOW = Set(), PATIENCE = true,
     CHECKED = Set("drainedIsReleased"),

@@ -73,14 +73,15 @@ pub(crate) async fn drain_client_sessions(
 
     let (sessions, relay_sessions, mut client_session_count) = {
         let repo = repo.lock().await;
-        let sessions = repo
-            .sessions_with_peer(SessionPeer::Client)
-            .into_iter()
-            .map(|(session_id, session)| (session, repo.mailbox(session_id)))
-            .collect::<Vec<_>>();
+        let with_mailboxes = |peer| {
+            repo.sessions_with_peer(peer)
+                .into_iter()
+                .map(|(session_id, session)| (session, repo.mailbox(session_id)))
+                .collect::<Vec<_>>()
+        };
         (
-            sessions,
-            repo.sessions_with_peer(SessionPeer::Relay),
+            with_mailboxes(SessionPeer::Client),
+            with_mailboxes(SessionPeer::Relay),
             repo.client_session_count(),
         )
     };
@@ -103,7 +104,9 @@ pub(crate) async fn drain_client_sessions(
     // Each GOAWAY is sent on a task of its own: a session that takes none
     // holds up no other.
     let mut go_aways = JoinSet::new();
-    for (session, mailbox_sender) in sessions {
+    // There is a target per client session, and those come first: a relay
+    // peer is named no URI.
+    for (session, mailbox_sender) in sessions.into_iter().chain(relay_sessions) {
         let new_session_uri = target_hosts
             .next()
             .map(|host| format!("{}://{host}", session.url_scheme()))
@@ -115,16 +118,6 @@ pub(crate) async fn drain_client_sessions(
                 }
                 if let Some(mailbox_sender) = mailbox_sender {
                     let _ = mailbox_sender.send(SessionEvent::ReleaseUnwatchedPublishes);
-                }
-            }
-            .in_current_span(),
-        );
-    }
-    for (_, session) in relay_sessions {
-        go_aways.spawn(
-            async move {
-                if let Err(error) = session.go_away(String::new()).await {
-                    tracing::warn!(%error, "failed to send GOAWAY to a relay peer");
                 }
             }
             .in_current_span(),
@@ -172,10 +165,11 @@ mod tests {
         session::{session_event::SessionEvent, session_repository::SessionRepository},
         test_support::{
             mock_session::{
-                detached_session_repository, mock_new_session,
+                detached_session_repository, mock_new_session, session_repository,
                 session_repository_with_upstream_session_and_mailbox,
             },
             stub_route_registry::StubRouteRegistry,
+            within,
         },
     };
 
@@ -337,6 +331,31 @@ mod tests {
         assert!(drained.is_ok(), "a relay peer must not hold the drain");
         assert_eq!(recorded.go_aways(), vec![""]);
         assert!(recorded.closes().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_session_is_told_to_release_unwatched_publishes_when_the_relay_drains() {
+        // Arrange
+        let (mut repository, mut sessions_added) = session_repository();
+        let (mut new_session, _recorded) =
+            mock_new_session(SessionId::new(1), VerifiedToken::full_access());
+        new_session.peer = SessionPeer::Relay;
+        repository.add(new_session);
+        let mut added = sessions_added
+            .try_recv()
+            .expect("add announces the session");
+        let repository = Arc::new(tokio::sync::Mutex::new(repository));
+        let registry = StubRouteRegistry::with_migration_candidates(&[]);
+
+        // Act
+        drain(&repository, &registry, Duration::from_millis(10)).await;
+
+        // Assert: the session releases the forwarded PUBLISHes nobody watches
+        let event = within(added.mailbox_receiver.recv()).await;
+        assert!(matches!(
+            event,
+            Some(SessionEvent::ReleaseUnwatchedPublishes)
+        ));
     }
 
     #[tokio::test(start_paused = true)]
