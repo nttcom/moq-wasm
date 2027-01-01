@@ -8,6 +8,7 @@ import {
   deleteApp,
   expectVtsToReject,
   issueToken,
+  keepShownSecret,
   openAppPage,
   openAppSwitcher,
   openProjectPage,
@@ -612,6 +613,38 @@ test('an owner renames a project and deletes it once its apps are gone', async (
   const menu = await openProjectSwitcher(page)
   await expect(menu.getByRole('menuitem', { name: /e2e-renamed/ })).toHaveCount(0)
   await expect(menu.getByRole('menuitem', { name: /e2e-kept/ })).toHaveCount(1)
+})
+
+test('pressing Enter twice in the create dialog creates one app', async ({ page }) => {
+  // Arrange: a create request that stays unanswered until released
+  await page.goto('/')
+  await createProject(page, 'e2e-double-enter')
+  const created: Request[] = []
+  let releaseCreate!: () => void
+  const createHeld = new Promise<void>((resolve) => {
+    releaseCreate = resolve
+  })
+  await page.route('**/api/projects/*/apps', async (route) => {
+    if (route.request().method() === 'POST') {
+      created.push(route.request())
+      await createHeld
+    }
+    await route.continue()
+  })
+  const menu = await openAppSwitcher(page)
+  await menu.getByRole('menuitem', { name: 'app を作成' }).click()
+  const name = page.getByLabel('app 名')
+  await name.fill('e2e-double-enter-app')
+
+  // Act
+  await name.press('Enter')
+  await expect(page.getByRole('button', { name: '作成して secret を表示' })).toBeDisabled()
+  await name.press('Enter')
+  releaseCreate()
+  await keepShownSecret(page)
+
+  // Assert
+  expect(created).toHaveLength(1)
 })
 
 test('a late app rename answer does not overwrite another project', async ({ page }) => {

@@ -97,7 +97,7 @@ export function appIdOf(token: string): string {
   return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString()).appId
 }
 
-async function keepShownSecret(page: Page): Promise<string> {
+export async function keepShownSecret(page: Page): Promise<string> {
   const dialog = page.getByRole('dialog')
   const secret = (await dialog.locator('code').textContent()) ?? ''
   await dialog.getByLabel('secret を安全な場所に保存しました').check()

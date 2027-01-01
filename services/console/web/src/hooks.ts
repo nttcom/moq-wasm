@@ -22,11 +22,14 @@ export function whileMounted<T>(
 }
 
 /// Runs `action` on submit: `busy` until it settles, `error` when it failed.
+/// A dialog's button is outside its form, so Enter still submits while it is
+/// disabled: a submit while busy is ignored.
 export function useSubmit(action: () => Promise<void>) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const submit = async (event?: FormEvent) => {
     event?.preventDefault()
+    if (busy) return
     setBusy(true)
     setError(null)
     try {
