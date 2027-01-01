@@ -47,6 +47,10 @@ pub(super) struct OpenSubgroup {
     pub(super) epoch: SubgroupEpoch,
     pub(super) earliest_first_object_id: Option<u64>,
     pub(super) any_finished: bool,
+    /// Past the last object of the stream that got least far among those that
+    /// ended without a FIN; `None` when none did. No object before it was lost
+    /// to such an end.
+    pub(super) lost_from: Option<ObjectCursor>,
 }
 
 #[derive(Default)]
@@ -97,7 +101,9 @@ pub(super) struct Ledger {
     persisted_status_locations: BTreeSet<moqt::object::Location>,
     pub(super) partial_objects: BTreeMap<moqt::object::Location, Arc<PartialObject>>,
     pub(super) live_groups: HashMap<u64, LiveGroup>,
-    pub(super) aborted_subgroups: BTreeSet<SubgroupKey>,
+    /// The subgroups whose run ended without being complete, with the first
+    /// position it may have lost.
+    pub(super) aborted_subgroups: BTreeMap<SubgroupKey, ObjectCursor>,
     pub(super) finished_subgroups: BTreeSet<SubgroupKey>,
     /// For a subgroup whose latest run had a stream end with a FIN: the lowest
     /// first Object ID of such a stream. An aborted run is still complete from
@@ -113,6 +119,10 @@ pub(super) struct Ledger {
     /// Above every Stream run generation of the forgotten groups.
     next_first_run_generation: usize,
     reopened_run_first_object_ids: BTreeMap<SubgroupKey, Vec<ObjectCursor>>,
+    /// For each time a subgroup reopened after an abort: the first position
+    /// the aborted run may have lost. A datagram run has no Object ID range,
+    /// so its is 0.
+    reopened_lost_from: BTreeMap<SubgroupKey, Vec<ObjectCursor>>,
     /// Live datagrams by (group ID, arrival sequence); removals follow objects
     /// out of the cache so a slow reader never retains their payloads.
     pub(super) datagram_arrivals: BTreeMap<(u64, u64), moqt::object::Location>,
@@ -211,7 +221,7 @@ impl Ledger {
     pub(super) fn has_opened(&self, key: SubgroupKey) -> bool {
         self.is_open(key)
             || self.finished_subgroups.contains(&key)
-            || self.aborted_subgroups.contains(&key)
+            || self.aborted_subgroups.contains_key(&key)
     }
 
     pub(super) fn refuses_new_subgroup(&self, key: SubgroupKey) -> bool {
@@ -300,7 +310,7 @@ impl Ledger {
                         .for_each(drop);
                 }
                 self.aborted_subgroups
-                    .extract_if(keys.clone(), |_| true)
+                    .extract_if(keys.clone(), |_, _| true)
                     .for_each(drop);
                 self.finished_subgroups
                     .extract_if(keys.clone(), |_| true)
@@ -311,6 +321,9 @@ impl Ledger {
                 let run_keys = (*keys.start(), 0)..=(*keys.end(), usize::MAX);
                 self.evicted_ranges
                     .extract_if(run_keys, |_, _| true)
+                    .for_each(drop);
+                self.reopened_lost_from
+                    .extract_if(keys.clone(), |_, _| true)
                     .for_each(drop);
                 reopen_count = self
                     .reopened_run_first_object_ids
@@ -466,7 +479,7 @@ impl Ledger {
     }
 
     pub(super) fn start_run_if_reopening_aborted(&mut self, key: SubgroupKey) {
-        if self.is_open(key) || !self.aborted_subgroups.remove(&key) {
+        if self.is_open(key) || !self.record_reopening_if_aborted(key) {
             return;
         }
         self.fin_first_object_ids.remove(&key);
@@ -484,16 +497,16 @@ impl Ledger {
             .push(first_object_id);
     }
 
-    /// A datagram run has no Object ID range, so its reopening is recorded as
-    /// starting at 0: every `reopen_count_in_group` counts it, and
-    /// `subgroup_runs_in_group` adds no run for it.
-    pub(super) fn record_if_reopening_aborted_datagrams(&mut self, key: SubgroupKey) {
-        if self.aborted_subgroups.remove(&key) {
-            self.reopened_run_first_object_ids
-                .entry(key)
-                .or_default()
-                .push(ObjectCursor::At(0));
-        }
+    /// Returns whether the last run of `key` was aborted; it no longer is.
+    pub(super) fn record_reopening_if_aborted(&mut self, key: SubgroupKey) -> bool {
+        let Some(lost_from) = self.aborted_subgroups.remove(&key) else {
+            return false;
+        };
+        self.reopened_lost_from
+            .entry(key)
+            .or_default()
+            .push(lost_from);
+        true
     }
 
     pub(super) fn latest_run(&self, key: SubgroupKey) -> SubgroupRun {
@@ -521,12 +534,15 @@ impl Ledger {
         }
     }
 
-    pub(super) fn reopen_count_in_group(&self, group_id: u64) -> usize {
-        self.reopened_run_first_object_ids
+    /// How often a subgroup of the group reopened after an abort that may have
+    /// lost an object before `end_exclusive`, or any when `None`.
+    pub(super) fn reopen_count_in_group(&self, group_id: u64, end_exclusive: Option<u64>) -> usize {
+        self.reopened_lost_from
             .iter()
             .filter(|(key, _)| key.group_id() == group_id)
-            .map(|(_, first_object_ids)| first_object_ids.len())
-            .sum()
+            .flat_map(|(_, lost_from)| lost_from)
+            .filter(|&&from| end_exclusive.is_none_or(|end| from < ObjectCursor::At(end)))
+            .count()
     }
 
     /// Where the Stream run `generation` ends: `None` for the latest one, and

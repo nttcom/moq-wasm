@@ -1442,13 +1442,13 @@ mod tests {
         let key = SubgroupKey::Datagram { group_id: 0 };
         cache.open_subgroup(key).finish();
         let after_fin = cache.open_subgroup(key);
-        let count_after_fin = cache.read().reopen_count_in_group(0);
+        let count_after_fin = cache.read().reopen_count_in_group(0, None);
         // Act
         drop(after_fin);
         let _after_abort = cache.open_subgroup(key);
         // Assert
         assert_eq!(count_after_fin, 0);
-        assert_eq!(cache.read().reopen_count_in_group(0), 1);
+        assert_eq!(cache.read().reopen_count_in_group(0, None), 1);
     }
 
     #[tokio::test]
@@ -2063,7 +2063,7 @@ mod tests {
                 .map(|run| run.generation),
             Ok(2)
         );
-        assert_eq!(cache.read().reopen_count_in_group(0), 0);
+        assert_eq!(cache.read().reopen_count_in_group(0, None), 0);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2204,7 +2204,7 @@ mod tests {
                 .map(|run| run.generation),
             Ok(2)
         );
-        assert_eq!(cache.read().reopen_count_in_group(0), 0);
+        assert_eq!(cache.read().reopen_count_in_group(0, None), 0);
     }
 
     #[tokio::test(start_paused = true)]

@@ -233,7 +233,7 @@ impl Driver {
         let phase = match (
             ledger.is_open(key),
             ledger.finished_subgroups.contains(&key),
-            ledger.aborted_subgroups.contains(&key),
+            ledger.aborted_subgroups.contains_key(&key),
         ) {
             (true, false, false) => Phase::Open,
             (false, true, false) => Phase::Fin,
