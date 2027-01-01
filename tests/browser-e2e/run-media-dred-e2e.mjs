@@ -32,6 +32,7 @@ async function main() {
     proxy = await startLossyUdpProxy(Number(new URL(moqtUrl).port), {
       lossRate: 0.1,
       meanBurst: 2,
+      maxBurst: 3,
     });
     await runCommand(resolveCommandName("npm"), ["run", "e2e:media-dred"], {
       cwd: jsDir,
