@@ -13,10 +13,7 @@ use crate::{
     modules::{
         moqt::{
             control_plane::{
-                control_messages::messages::{
-                    fetch::{Fetch, FetchParams},
-                    parameters::location::Location,
-                },
+                control_messages::messages::parameters::location::Location,
                 error_codes::DataStreamResetCode,
             },
             data_plane::{
@@ -27,22 +24,20 @@ use crate::{
                 stream::fetch_data_sender::FetchDataSender,
             },
             domains::connection::{Connection, WireRequestId},
-            version::{
-                self, Version,
-                draft18::{ControlChannel, messages},
-            },
+            version::{self, Version, draft18::ControlChannel},
         },
         test_support::{
             connect_in_memory,
             connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
-            in_memory_transports, next_event, settle, within,
+            in_memory_transports, next_event,
+            scripted_peer::standalone_fetch,
+            settle, within,
         },
         transport::{
             transport_connection::{BoxedConnection, BoxedReceiveStream, BoxedSendStream},
             transport_send_stream::TransportSendError,
         },
     },
-    object::GroupOrder,
 };
 
 const STOP_CODE: u64 = 0x1;
@@ -209,27 +204,11 @@ impl quint_replay::Driver for Driver {
         ))
         .await;
         let (mut request_sender, request_receiver) = transport.open_bi().await.unwrap();
-        let fetch = messages::encode_fetch(&Fetch {
-            request_id: control.0.take_request_id().await.get(),
-            subscriber_priority: 128,
-            group_order: GroupOrder::Ascending,
-            fetch_params: FetchParams::Standalone {
-                track_namespace: TrackNamespace::from(["ns"]),
-                track_name: TrackName::from("track"),
-                start_location: Location {
-                    group_id: 0,
-                    object_id: 0,
-                },
-                end_location: Location {
-                    group_id: 1,
-                    object_id: 0,
-                },
-            },
-            authorization_tokens: vec![],
-            fill_timeout: None,
-            trace_context: None,
-        })
-        .unwrap();
+        let fetch = standalone_fetch(
+            control.0.take_request_id().await.get(),
+            TrackNamespace::from(["ns"]),
+            TrackName::from("track"),
+        );
         request_sender.send(&fetch).await.unwrap();
         let SessionEvent::Fetch(handler) = next_event(&server).await else {
             panic!("expected FETCH");

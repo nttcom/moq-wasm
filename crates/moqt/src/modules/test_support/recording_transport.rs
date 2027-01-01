@@ -1,5 +1,5 @@
-//! The server's transport: records what this side does to the request stream,
-//! and holds a write until the test lets it complete.
+//! A transport that records what this side does to a request stream, and holds
+//! a write until the test lets it complete.
 
 use std::{
     sync::{
@@ -27,22 +27,22 @@ use crate::modules::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum End {
+pub(crate) enum End {
     Fin,
     Reset(u64),
 }
 
 #[derive(Debug, Default)]
-pub(super) struct Probe {
-    pub(super) accepted: AtomicBool,
-    pub(super) written: Mutex<Vec<BytesMut>>,
-    pub(super) ends: Mutex<Vec<End>>,
+pub(crate) struct Probe {
+    pub(crate) accepted: AtomicBool,
+    pub(crate) written: Mutex<Vec<BytesMut>>,
+    pub(crate) ends: Mutex<Vec<End>>,
     /// The next write reaches the peer and then waits for `release`.
-    pub(super) hold_next: AtomicBool,
-    pub(super) release: Notify,
-    pub(super) stops: Mutex<Vec<u64>>,
+    pub(crate) hold_next: AtomicBool,
+    pub(crate) release: Notify,
+    pub(crate) stops: Mutex<Vec<u64>>,
     /// The task dropped the receiving half.
-    pub(super) reader_dropped: AtomicBool,
+    pub(crate) reader_dropped: AtomicBool,
 }
 
 impl Probe {
@@ -51,18 +51,23 @@ impl Probe {
     }
 }
 
-/// A send stream that goes nowhere, for a request the test makes up.
-pub(super) fn unconnected_send_stream(probe: &Arc<Probe>) -> BoxedSendStream {
+/// `inner`, recording what is done to it in `probe`.
+pub(crate) fn recorded_send(inner: BoxedSendStream, probe: &Arc<Probe>) -> BoxedSendStream {
     Box::new(RecordedSend {
-        inner: Box::new(StallingSendStream::default()),
+        inner,
         probe: probe.clone(),
     })
 }
 
+/// A send stream that goes nowhere, for a request the test makes up.
+pub(crate) fn unconnected_send_stream(probe: &Arc<Probe>) -> BoxedSendStream {
+    recorded_send(Box::new(StallingSendStream::default()), probe)
+}
+
 #[derive(Debug)]
-pub(super) struct RecordingTransport {
-    pub(super) inner: BoxedConnection,
-    pub(super) probe: Arc<Probe>,
+pub(crate) struct RecordingTransport {
+    pub(crate) inner: BoxedConnection,
+    pub(crate) probe: Arc<Probe>,
 }
 
 #[async_trait]
@@ -75,10 +80,7 @@ impl ConnectionWrapper for RecordingTransport {
         let (send, receive) = self.inner.accept_bi().await?;
         self.probe.accepted.store(true, Ordering::SeqCst);
         Ok((
-            Box::new(RecordedSend {
-                inner: send,
-                probe: self.probe.clone(),
-            }),
+            recorded_send(send, &self.probe),
             Box::new(RecordedReceive {
                 inner: receive,
                 probe: self.probe.clone(),
