@@ -151,7 +151,8 @@ async function startRecorderServe() {
       ...recorderServeArgs({
         listen: `127.0.0.1:${RECORDER_SERVE_PORT}`,
         botListen: `127.0.0.1:${RECORDER_BOT_PORT}`,
-        allowedOrigin: 'http://127.0.0.1:4173',
+        // The pages' origin, which moves with MEDIA_E2E_WEB_PORT.
+        allowedOrigin: new URL(process.env.MEDIA_E2E_BASE_URL ?? 'http://127.0.0.1:4173').origin,
         relayUrl: liveViewerE2EConfig.moqtUrl,
         storeUrl,
         workDir: join(dir, 'work')
