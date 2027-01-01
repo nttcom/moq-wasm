@@ -111,6 +111,8 @@ struct ModelOpening {
     id: u64,
     streams: Vec<SessionPeer>,
     earliest_first_object_id: Option<u64>,
+    /// The first Object ID of each stream that ended with a FIN.
+    finished_first_object_ids: Vec<Option<u64>>,
 }
 
 #[derive(Debug, Default)]
@@ -308,6 +310,7 @@ impl<'a> Harness<'a> {
                     id: self.next_opening_id,
                     streams: Vec::new(),
                     earliest_first_object_id: None,
+                    finished_first_object_ids: Vec::new(),
                 }
             });
             opening.streams.push(publisher_peer);
@@ -390,6 +393,11 @@ impl<'a> Harness<'a> {
 
     fn close(&mut self, stream: &Stream<'_>, fin: bool) {
         let group_id = stream.group_id;
+        let another_delivered_nothing = self.streams.iter().flatten().any(|other| {
+            other.opening_id == stream.opening_id
+                && (other.group_id, other.subgroup_id) == (group_id, stream.subgroup_id)
+                && other.first_object_id.is_none()
+        });
         let subgroup = self
             .subgroups
             .get_mut(&(group_id, stream.subgroup_id))
@@ -407,12 +415,20 @@ impl<'a> Harness<'a> {
             .position(|peer| *peer == stream.publisher_peer)
             .unwrap_or_else(|| unreachable!("the opening lists every open stream"));
         opening.streams.swap_remove(closed);
-        let completes = fin
-            && opening.earliest_first_object_id.is_none_or(|earliest| {
-                stream
-                    .first_object_id
-                    .is_some_and(|first| first <= earliest)
-            });
+        if fin {
+            opening
+                .finished_first_object_ids
+                .push(stream.first_object_id);
+        }
+        // Any close completes the subgroup once some FIN, of this stream or an
+        // earlier one, is known to cover it.
+        let completes = opening.finished_first_object_ids.iter().any(|&first| {
+            first == Some(0)
+                || !another_delivered_nothing
+                    && opening
+                        .earliest_first_object_id
+                        .is_none_or(|earliest| first.is_some_and(|first| first <= earliest))
+        });
         if !opening.streams.is_empty() && !completes {
             return;
         }

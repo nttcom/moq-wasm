@@ -42,6 +42,8 @@ pub(super) struct OpenSubgroup {
     pub(super) guards: usize,
     /// Those of `guards` whose stream comes from a client.
     pub(super) client_guards: usize,
+    /// Those of `guards` that have delivered no object.
+    pub(super) silent_guards: usize,
     pub(super) epoch: SubgroupEpoch,
     pub(super) earliest_first_object_id: Option<u64>,
     pub(super) any_finished: bool,
@@ -97,9 +99,9 @@ pub(super) struct Ledger {
     pub(super) live_groups: HashMap<u64, LiveGroup>,
     pub(super) aborted_subgroups: BTreeSet<SubgroupKey>,
     pub(super) finished_subgroups: BTreeSet<SubgroupKey>,
-    /// For a subgroup whose latest run had a stream end with a FIN after
-    /// joining past the earliest object seen: the lowest first Object ID of
-    /// such a stream. The run is aborted, yet complete from that object on.
+    /// For a subgroup whose latest run had a stream end with a FIN: the lowest
+    /// first Object ID of such a stream. An aborted run is still complete from
+    /// that object on.
     pub(super) fin_first_object_ids: BTreeMap<SubgroupKey, u64>,
     /// Inclusive ranges of IDs ever evicted per stream run. A refill bounds
     /// the reader's search, so it need not split a range.
