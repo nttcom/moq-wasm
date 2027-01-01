@@ -17,6 +17,8 @@ use crate::modules::extensions::mutex::lock_ignoring_poison;
 #[cfg(test)]
 use crate::modules::test_support::namespace_steps::NamespaceStep;
 #[cfg(test)]
+use crate::modules::test_support::retire_steps::RetireStep;
+#[cfg(test)]
 use crate::modules::test_support::update_steps::{UpdateCarried, UpdateStep};
 use crate::{
     RequestFailure, SessionEvent, TerminationErrorCode, TrackNamespace,
@@ -35,11 +37,12 @@ use crate::{
             data_plane::stream::open_subgroups::OpenSubgroups,
             domains::{
                 connection::{
-                    Connection, CutoverStart, Lineage, LogicalRequestId, RequestRef, ServedRequest,
-                    SinkCutover, SinkReceiver, WireRequestId, WireTrackAlias,
+                    Connection, CutoverStart, Lineage, LogicalRequestId, PeerNamespace, RequestRef,
+                    ServedRequest, SinkCutover, SinkReceiver, WireRequestId, WireTrackAlias,
                 },
                 group_cutover::GroupCutover,
                 publisher::{send_publish, send_publish_namespace},
+                session::held_namespace_ends::HeldNamespaceEnds,
                 session_context::{
                     CarriedSubscription, PublishDoneInfo, PublishSubscriptionTarget, SessionContext,
                 },
@@ -75,6 +78,14 @@ const RECONNECT_LIMIT: Duration = Duration::from_secs(2);
 const RECONNECT_FIRST_DELAY: Duration = Duration::from_millis(500);
 const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(10);
 const CUTOVER_LIMIT: Duration = Duration::from_secs(10);
+// A new server announces and subscribes again in its own time, and no message
+// tells that it is done, so only time tells a namespace that ended from one it
+// has not named yet. Longer than RECONNECT_MAX_DELAY: after a server restart the
+// peer behind it may wait that long before it dials and announces.
+#[cfg(not(test))]
+const NAMESPACE_END_GRACE: Duration = Duration::from_secs(15);
+#[cfg(test)]
+const NAMESPACE_END_GRACE: Duration = Duration::from_secs(2);
 #[cfg(not(test))]
 const PREVIOUS_CONNECTION_GRACE: Duration = Duration::from_secs(5);
 #[cfg(test)]
@@ -120,6 +131,7 @@ impl MigrationTask {
             url: follow.url,
             closed_sender,
             session_span,
+            held: HeldNamespaceEnds::default(),
         };
         Self {
             session,
@@ -161,13 +173,21 @@ impl Events {
     }
 
     async fn recv(&mut self) -> Option<SessionEvent> {
-        match self.deferred.pop_front() {
-            Some(event) => {
-                self.receiver.deferred_read();
-                Some(event)
-            }
+        match self.pop_deferred() {
+            Some(event) => Some(event),
             None => self.receiver.recv().await,
         }
+    }
+
+    /// An event that is already queued.
+    fn try_recv(&mut self) -> Option<SessionEvent> {
+        self.pop_deferred().or_else(|| self.receiver.try_recv())
+    }
+
+    fn pop_deferred(&mut self) -> Option<SessionEvent> {
+        let event = self.deferred.pop_front()?;
+        self.receiver.deferred_read();
+        Some(event)
     }
 }
 
@@ -205,16 +225,20 @@ impl Drop for Attempt {
     }
 }
 
+/// A subscription that ends when the connection it is on retires, with the
+/// PUBLISH_DONE code it then gets unless its PUBLISH_DONE came first.
+type EndsWithConnection = (LogicalRequestId, PublishDoneCode);
+
 struct Previous {
     live: Live,
     released: BoxFuture<()>,
-    staying: Vec<LogicalRequestId>,
+    ends: Vec<EndsWithConnection>,
 }
 
 struct Migrated {
     live: Live,
     released: BoxFuture<()>,
-    staying: Vec<LogicalRequestId>,
+    ends: Vec<EndsWithConnection>,
 }
 
 struct Move {
@@ -238,6 +262,7 @@ struct Router {
     url: String,
     closed_sender: watch::Sender<Option<TransportClose>>,
     session_span: Span,
+    held: HeldNamespaceEnds,
 }
 
 impl Router {
@@ -301,6 +326,17 @@ impl Router {
                     },
                     Some(event) => {
                         violation_reported |= matches!(event, SessionEvent::ProtocolViolation());
+                        // The current server's end of a namespace ends what
+                        // previous ones said of it too.
+                        if let SessionEvent::PublishNamespaceDone(_)
+                        | SessionEvent::UnsubscribeNamespace(_) = &event
+                            && let Some(namespace) = PeerNamespace::of(&event)
+                        {
+                            self.held.remove(&namespace);
+                            if let Some(previous) = &previous {
+                                previous.live.connection.peer_namespaces.remove(&namespace);
+                            }
+                        }
                         forward_from(&self.session, &current.connection, event);
                     }
                 },
@@ -308,39 +344,22 @@ impl Router {
                     PreviousSignal::Released => {
                         if let Some(previous) = previous.take() {
                             tracing::debug!("closing the previous connection");
-                            self.retire(previous).await;
+                            self.retire(&current.connection, previous).await;
                         }
                     }
-                    PreviousSignal::Event(Some(SessionEvent::GoAway(_) | SessionEvent::ProtocolViolation())) => {}
                     PreviousSignal::Event(Some(SessionEvent::Disconnected()) | None) => {
                         if let Some(previous) = previous.take() {
                             tracing::debug!("the previous connection was closed");
-                            self.retire(previous).await;
-                        }
-                    }
-                    PreviousSignal::Event(Some(SessionEvent::PublishDone(handler))) => {
-                        let Some(moved_from) = previous.as_ref() else {
-                            continue;
-                        };
-                        let request_id = moved_from.live.connection.resolve(handler.request());
-                        moved_from.live.connection.publish_done_told(request_id);
-                        self.session.note_served_changed();
-                        if current.connection.wire_request_id(request_id).is_none() {
-                            forward(&self.session, SessionEvent::PublishDone(handler.with_request_id(request_id)));
-                        }
-                    }
-                    PreviousSignal::Event(Some(SessionEvent::PublishNamespaceDone(handler))) => {
-                        if previous.is_some()
-                            && !current
-                                .connection
-                                .announces_namespace(&handler.track_namespace)
-                        {
-                            forward(&self.session, SessionEvent::PublishNamespaceDone(handler));
+                            self.retire(&current.connection, previous).await;
                         }
                     }
                     PreviousSignal::Event(Some(event)) => {
                         if let Some(moved_from) = previous.as_ref() {
-                            forward_from(&self.session, &moved_from.live.connection, event);
+                            self.previous_event(
+                                &current.connection,
+                                &moved_from.live.connection,
+                                event,
+                            );
                         }
                     }
                 },
@@ -352,13 +371,14 @@ impl Router {
                     match migrated {
                         Ok(migrated) => {
                             if let Some(older) = previous.take() {
-                                self.retire(older).await;
+                                self.retire(&current.connection, older).await;
                             }
                             let moved_from = Previous {
                                 live: std::mem::replace(&mut current, migrated.live),
                                 released: migrated.released,
-                                staying: migrated.staying,
+                                ends: migrated.ends,
                             };
+                            self.held.restart(executor::now() + NAMESPACE_END_GRACE);
                             self.unsubscribe_held(&moved_from.live.connection, ended.held_unsubscribes);
                             if moved_from.live.connection.closed_locally() {
                                 current.connection.close(TerminationErrorCode::NoError, "");
@@ -369,7 +389,7 @@ impl Router {
                                 {
                                     forward(&self.session, SessionEvent::ProtocolViolation());
                                 }
-                                self.retire(moved_from).await;
+                                self.retire(&current.connection, moved_from).await;
                                 self.finish(current, None).await;
                                 return;
                             }
@@ -377,7 +397,7 @@ impl Router {
                                 previous = Some(moved_from);
                                 tracing::info!("moved to the new connection");
                             } else {
-                                self.retire(moved_from).await;
+                                self.retire(&current.connection, moved_from).await;
                                 tracing::info!("reconnected");
                             }
                         }
@@ -389,6 +409,18 @@ impl Router {
                                 return;
                             }
                         }
+                    }
+                }
+                // The wait does not run while the current connection is lost.
+                () = sleep_until(self.held.next_deadline()), if moving.as_ref().is_none_or(Move::reads_current) => {
+                    let live = self
+                        .session
+                        .live_connections()
+                        .iter()
+                        .flat_map(|connection| connection.peer_namespaces.parts())
+                        .collect();
+                    for end in self.held.take(&live) {
+                        forward(&self.session, end);
                     }
                 }
             }
@@ -445,10 +477,65 @@ impl Router {
             && self.reconnect.clone().yields_new_token().await
     }
 
-    async fn retire(&self, previous: Previous) {
+    /// Handles an event of `previous`, a connection the session has left for
+    /// `current`.
+    fn previous_event(
+        &mut self,
+        current: &Arc<Connection>,
+        previous: &Arc<Connection>,
+        event: SessionEvent,
+    ) {
+        match event {
+            // Its GOAWAY, violation and close end nothing that retiring it
+            // does not.
+            SessionEvent::GoAway(_)
+            | SessionEvent::ProtocolViolation()
+            | SessionEvent::Disconnected() => {}
+            SessionEvent::PublishDone(handler) => {
+                let request_id = previous.resolve(handler.request());
+                previous.publish_done_told(request_id);
+                self.session.note_served_changed();
+                if current.wire_request_id(request_id).is_none() {
+                    forward(
+                        &self.session,
+                        SessionEvent::PublishDone(handler.with_request_id(request_id)),
+                    );
+                }
+            }
+            SessionEvent::PublishNamespaceDone(_) | SessionEvent::UnsubscribeNamespace(_) => {
+                // One the current connection names too stays in the record, and
+                // ends later if the application refuses that one. One that the
+                // current connection's end or the application's refusal already
+                // covered is no longer in it.
+                if let Some(namespace) = PeerNamespace::of(&event)
+                    && !current.peer_namespaces.contains(&namespace)
+                    && previous.peer_namespaces.apply(&event)
+                {
+                    self.held.remove(&namespace);
+                    forward(&self.session, event);
+                }
+            }
+            event => forward_from(&self.session, previous, event),
+        }
+    }
+
+    async fn retire(&mut self, current: &Arc<Connection>, mut previous: Previous) {
+        #[cfg(test)]
+        self.session
+            .retire_steps
+            .before(RetireStep::BeforeDrain)
+            .await;
+        while let Some(event) = previous.live.events.try_recv() {
+            self.previous_event(current, &previous.live.connection, event);
+        }
+        #[cfg(test)]
+        self.session
+            .retire_steps
+            .before(RetireStep::BeforeClose)
+            .await;
         let connection = &previous.live.connection;
         connection.close(TerminationErrorCode::NoError, "");
-        for request_id in previous.staying {
+        for (request_id, code) in previous.ends {
             let Some(wire_request_id) = connection.wire_request_id(request_id) else {
                 continue;
             };
@@ -460,17 +547,22 @@ impl Router {
                 .await;
             tracing::info!(
                 request_id = request_id.get(),
-                "subscription the new connection did not accept ended with the previous one"
+                "subscription ended with the previous connection"
             );
-            forward(&self.session, going_away(request_id));
+            forward(&self.session, publish_done(request_id, code));
         }
         self.session.forget_previous(connection);
         report_ended_requests(&self.session, connection);
+        self.held.hold(
+            connection.peer_namespaces.clone(),
+            executor::now() + NAMESPACE_END_GRACE,
+        );
     }
 
-    async fn finish(&self, current: Live, previous: Option<Previous>) {
+    /// Ends the session: `Disconnected` covers what `held` still holds.
+    async fn finish(&mut self, current: Live, previous: Option<Previous>) {
         if let Some(previous) = previous {
-            self.retire(previous).await;
+            self.retire(&current.connection, previous).await;
         }
         let close = current.connection.transport.closed().await;
         self.session.end_moves();
@@ -484,9 +576,18 @@ fn forward(session: &SessionContext, event: SessionEvent) {
     let _ = session.event_sender.send(event);
 }
 
+async fn sleep_until(deadline: Option<Duration>) {
+    match deadline {
+        Some(deadline) => executor::sleep(deadline.saturating_sub(executor::now())).await,
+        None => std::future::pending().await,
+    }
+}
+
 /// A peer can update or end a PUBLISH immediately after PUBLISH_OK.
 /// By the time the router drains the queue, carry has mapped its wire ID.
 fn forward_from(session: &SessionContext, connection: &Arc<Connection>, event: SessionEvent) {
+    // Before the application is told, so that its answer finds the record.
+    connection.peer_namespaces.apply(&event);
     match event {
         SessionEvent::Unsubscribe(handler) => unsubscribed(session, connection, handler),
         SessionEvent::SubscribeUpdate(handler) => {
@@ -530,10 +631,10 @@ fn unsubscribed(
     );
 }
 
-fn going_away(request_id: LogicalRequestId) -> SessionEvent {
+fn publish_done(request_id: LogicalRequestId, code: PublishDoneCode) -> SessionEvent {
     SessionEvent::PublishDone(PublishDoneHandler::new(
         RequestRef::Logical(request_id),
-        PublishDoneCode::GoingAway,
+        code,
         0,
         String::new(),
     ))
@@ -553,7 +654,7 @@ fn report_ended_requests(session: &Arc<SessionContext>, connection: &Connection)
             ServedRequest::Subscribe | ServedRequest::OutgoingPublish => {
                 unsubscribe(session, request_id)
             }
-            ServedRequest::Publish => going_away(request_id),
+            ServedRequest::Publish => publish_done(request_id, PublishDoneCode::GoingAway),
             ServedRequest::Fetch => SessionEvent::FetchCancel(FetchCancelHandler::for_request(
                 session.clone(),
                 request_id,
@@ -611,6 +712,8 @@ async fn previous_signal(previous: Option<&mut Previous>) -> PreviousSignal {
         return std::future::pending().await;
     };
     tokio::select! {
+        // A PUBLISH_DONE already read is told before the connection retires.
+        biased;
         event = previous.live.events.recv() => PreviousSignal::Event(event),
         () = &mut previous.released => PreviousSignal::Released,
     }
@@ -875,14 +978,17 @@ async fn migrate(
             }
         }))
         .await;
-        let mut staying = Vec::new();
+        let mut ends = Vec::new();
         let mut moving_tracks = Vec::new();
         let mut ending = Vec::new();
         for (request_id, outcome) in carried_over {
             match outcome {
                 Carried::Moved(track) => moving_tracks.push(track),
-                Carried::Ends(subscription) => ending.push(subscription),
-                Carried::Stays => staying.push(request_id),
+                Carried::Ends(subscription) => {
+                    ends.push((request_id, PublishDoneCode::SubscriptionEnded));
+                    ending.push(subscription);
+                }
+                Carried::Stays => ends.push((request_id, PublishDoneCode::GoingAway)),
                 Carried::Gone => {
                     carried.subscriptions.remove(&request_id);
                 }
@@ -920,10 +1026,10 @@ async fn migrate(
             tokio::join!(moving, ending);
             session_for_release.unserved(&moved_from).await;
         });
-        Ok::<_, anyhow::Error>((staying, released))
+        Ok::<_, anyhow::Error>((ends, released))
     });
     let mut events_open = true;
-    let (staying, released) = loop {
+    let (ends, released) = loop {
         tokio::select! {
             result = &mut work => break result?,
             event = events.receiver.recv(), if events_open => match event {
@@ -939,7 +1045,7 @@ async fn migrate(
             events,
             tasks,
         },
-        staying,
+        ends,
         released,
     })
 }
@@ -1241,6 +1347,8 @@ mod model_based_tests;
 
 #[cfg(test)]
 mod moving_publish_tests;
+#[cfg(test)]
+mod namespace_end_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1490,7 +1598,7 @@ mod tests {
         }
     }
 
-    async fn wait_for_unread(sender: &SessionEventSender, count: usize) {
+    pub(super) async fn wait_for_unread(sender: &SessionEventSender, count: usize) {
         within(async {
             while sender.unread() < count {
                 tokio::task::yield_now().await;
@@ -1528,7 +1636,7 @@ mod tests {
         subscribe_with(client, server, SubscribeOption::default()).await
     }
 
-    async fn subscribe_with(
+    pub(super) async fn subscribe_with(
         client: &Session,
         server: &Session,
         option: SubscribeOption,
@@ -1541,7 +1649,7 @@ mod tests {
         (subscription.unwrap(), sender, served)
     }
 
-    fn absolute_range(start_group: u64, end_group: u64) -> SubscribeOption {
+    pub(super) fn absolute_range(start_group: u64, end_group: u64) -> SubscribeOption {
         SubscribeOption {
             filter_type: FilterType::AbsoluteRange {
                 location: location(start_group, 0),
@@ -3319,7 +3427,10 @@ mod tests {
 
     /// Keeps the old connection of `client` live by sending it a SUBSCRIBE
     /// from `server_a` and leaving it unanswered.
-    async fn keep_old_connection_live(server_a: &Session, client: &Session) -> SubscribeHandler {
+    pub(super) async fn keep_old_connection_live(
+        server_a: &Session,
+        client: &Session,
+    ) -> SubscribeHandler {
         let mut subscriber = server_a.subscriber();
         let _subscribe = tokio::spawn(async move {
             subscriber
@@ -3336,14 +3447,14 @@ mod tests {
         handler
     }
 
-    async fn accept_subscribe_namespace(server: &Session) {
+    pub(super) async fn accept_subscribe_namespace(server: &Session) {
         let SessionEvent::SubscribeNameSpace(handler) = next_event(server).await else {
             panic!("expected SUBSCRIBE_NAMESPACE");
         };
         within(handler.ok()).await.unwrap();
     }
 
-    async fn subscribe_namespace(client: &Session, server: &Session, prefix: &str) {
+    pub(super) async fn subscribe_namespace(client: &Session, server: &Session, prefix: &str) {
         let subscriber = client.subscriber();
         let (subscribed, ()) = tokio::join!(
             subscriber.subscribe_namespace(
@@ -3355,7 +3466,11 @@ mod tests {
         subscribed.unwrap();
     }
 
-    async fn announce_namespace(client: &Session, server: &Session, namespace: &TrackNamespace) {
+    pub(super) async fn announce_namespace(
+        client: &Session,
+        server: &Session,
+        namespace: &TrackNamespace,
+    ) -> u64 {
         let publisher = server.publisher();
         let announced = tokio::spawn({
             let namespace = namespace.clone();
@@ -3368,6 +3483,7 @@ mod tests {
         assert_eq!(&handler.track_namespace, namespace);
         within(handler.ok()).await.unwrap();
         within(announced).await.unwrap().unwrap();
+        handler.request_id()
     }
 
     #[tokio::test]
@@ -3464,7 +3580,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_namespace_already_withdrawn_on_the_new_connection_withdraws_again_from_the_previous_one()
+    async fn a_namespace_withdrawn_on_the_new_connection_is_not_withdrawn_again_by_the_previous_one()
      {
         for version in DRAFTS {
             // Arrange: A announces the namespace, then the session moves to B and B announces it
@@ -3505,13 +3621,10 @@ mod tests {
                 .publish_namespace_done(namespace.clone())
                 .await
                 .unwrap();
-            let from_a = next_event(&client).await;
+            let from_a = tokio::time::timeout(NO_EVENT_TIMEOUT, client.receive_event()).await;
 
-            // Assert: B has no live announcement left, so A's withdrawal is forwarded
-            let SessionEvent::PublishNamespaceDone(done) = from_a else {
-                panic!("{version:?}: expected PUBLISH_NAMESPACE_DONE from A, got {from_a:?}");
-            };
-            assert_eq!(done.track_namespace, namespace, "{version:?}");
+            // Assert: B's withdrawal already ended it
+            assert!(from_a.is_err(), "{version:?}: {from_a:?}");
         }
     }
 
@@ -4973,12 +5086,14 @@ mod tests {
 
     /// A session following GOAWAY whose connections are in memory, so that a
     /// paused clock drives it.
-    async fn in_memory_migration(version: Version) -> (Session, Session, Arc<ScriptedEndpoint>) {
+    pub(super) async fn in_memory_migration(
+        version: Version,
+    ) -> (Session, Session, Arc<ScriptedEndpoint>) {
         in_memory_migration_over(version, |transport| transport).await
     }
 
     /// `in_memory_migration` over the client transport `wrap` makes.
-    async fn in_memory_migration_over(
+    pub(super) async fn in_memory_migration_over(
         version: Version,
         wrap: impl FnOnce(BoxedConnection) -> BoxedConnection,
     ) -> (Session, Session, Arc<ScriptedEndpoint>) {
@@ -5007,7 +5122,7 @@ mod tests {
     }
 
     /// Sends the in-memory client to another connection.
-    async fn go_to_next_server(
+    pub(super) async fn go_to_next_server(
         server_a: &Session,
         endpoint: &ScriptedEndpoint,
         version: Version,

@@ -9,6 +9,7 @@ pub(crate) mod namespace_steps;
 pub(crate) mod namespace_withdraw_steps;
 pub(crate) mod object_strategies;
 pub(crate) mod pending_fetch_steps;
+pub(crate) mod retire_steps;
 pub(crate) mod route_steps;
 pub(crate) mod scripted_endpoint;
 pub(crate) mod scripted_receive_stream;
@@ -1011,6 +1012,55 @@ pub(crate) async fn connected_sessions_following_go_away(
     connect_sessions_from(&endpoint, &format!("moqt://127.0.0.1:{port}"), accept)
         .await
         .unwrap()
+}
+
+/// `client` unsubscribes the namespaces `server` announces to it: every
+/// announcement it was told of is withdrawn once, under a reported Request ID.
+pub(crate) async fn assert_unsubscribe_namespace_reports_its_withdrawals(
+    client: &Session,
+    server: &Session,
+) {
+    // Arrange: live/late may reach the client before or after it unsubscribes
+    subscribe_namespace_accepted(client, server, &["live"], NamespaceInterest::Namespaces).await;
+    let publisher = server.publisher();
+    publisher
+        .publish_namespace(TrackNamespace::from(["live", "room"]))
+        .await
+        .unwrap();
+    let SessionEvent::PublishNamespace(room) = next_event(client).await else {
+        panic!("expected PUBLISH_NAMESPACE");
+    };
+    publisher
+        .publish_namespace(TrackNamespace::from(["live", "late"]))
+        .await
+        .unwrap();
+
+    // Act
+    let ended = client
+        .subscriber()
+        .unsubscribe_namespace(TrackNamespace::from(["live"]))
+        .await
+        .unwrap();
+    let mut announced = vec![room.request_id()];
+    let mut withdrawn = Vec::new();
+    while let Ok(event) =
+        tokio::time::timeout(std::time::Duration::from_millis(500), next_event(client)).await
+    {
+        match event {
+            SessionEvent::PublishNamespace(handler) => announced.push(handler.request_id()),
+            SessionEvent::PublishNamespaceDone(done) => withdrawn.push(done.request_id.unwrap()),
+            event => panic!("unexpected event {event:?}"),
+        }
+    }
+
+    // Assert: every namespace announced is withdrawn once, under a reported Request ID
+    let sorted = |mut ids: Vec<u64>| {
+        ids.sort_unstable();
+        ids
+    };
+    assert!(ended.contains(&room.request_id()));
+    assert_eq!(sorted(ended.clone()), sorted(announced));
+    assert_eq!(sorted(ended), sorted(withdrawn));
 }
 
 pub(crate) async fn subscribe_namespace_accepted(

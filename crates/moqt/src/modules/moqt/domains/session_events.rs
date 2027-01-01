@@ -158,6 +158,14 @@ impl SessionEventReceiver {
         Some(event)
     }
 
+    /// An event already queued. Tokio's cooperative budget cannot hide one,
+    /// as it can from a `recv` polled once.
+    pub(crate) fn try_recv(&mut self) -> Option<SessionEvent> {
+        let event = self.receiver.try_recv().ok()?;
+        self.unread.send_modify(|unread| *unread -= 1);
+        Some(event)
+    }
+
     /// Counts an event taken out of the queue as unread again while a
     /// migration holds it back.
     pub(crate) fn defer(&self) {
@@ -191,6 +199,22 @@ mod tests {
 
         // Assert
         assert_eq!((full, read), (None, Some(())));
+    }
+
+    #[test]
+    fn an_event_taken_without_waiting_no_longer_counts_as_unread() {
+        // Arrange
+        let (sender, mut receiver) = channel();
+        for _ in 0..3 {
+            sender.send(SessionEvent::Disconnected()).unwrap();
+        }
+
+        // Act
+        let event = receiver.try_recv();
+
+        // Assert
+        assert!(event.is_some());
+        assert_eq!(sender.unread(), 2);
     }
 
     #[tokio::test]

@@ -25,6 +25,7 @@ use crate::modules::transport::{
     transport_stats::{TransferredBytes, TransportStats},
 };
 
+mod held_namespace_ends;
 mod migration_task;
 
 const CLOSE_ACKNOWLEDGEMENT_TIMEOUT: Duration = Duration::from_secs(2);

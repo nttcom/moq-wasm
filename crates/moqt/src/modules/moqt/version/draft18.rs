@@ -967,7 +967,8 @@ mod tests {
                 answer_at_withdrawal::{
                     for_each_select_seed, in_memory_draft18_sessions_answering_at_withdrawal,
                 },
-                capture_telemetry, capture_warnings,
+                assert_unsubscribe_namespace_reports_its_withdrawals, capture_telemetry,
+                capture_warnings,
                 connection_wrapper::{ConnectionWrapper, SendStreamWrapper},
                 data_receiver, datagram_object,
                 deferred_send::{DeferredSendKind, in_memory_draft18_sessions_deferring},
@@ -3522,52 +3523,12 @@ mod tests {
 
     #[tokio::test]
     async fn unsubscribe_namespace_reports_exactly_the_announcements_whose_done_it_raises() {
-        // Arrange: live/late may reach the client before or after it unsubscribes
+        // Arrange
         let (client, server) =
             spawn_connected_draft18_sessions("draft18-unsubscribe-namespace-ended", "moqt").await;
-        subscribe_namespace_accepted(&client, &server, &["live"], NamespaceInterest::Namespaces)
-            .await;
-        let publisher = server.publisher();
-        publisher
-            .publish_namespace(TrackNamespace::from(["live", "room"]))
-            .await
-            .unwrap();
-        let SessionEvent::PublishNamespace(room) = next_event(&client).await else {
-            panic!("expected PUBLISH_NAMESPACE");
-        };
-        publisher
-            .publish_namespace(TrackNamespace::from(["live", "late"]))
-            .await
-            .unwrap();
 
-        // Act
-        let ended = client
-            .subscriber()
-            .unsubscribe_namespace(TrackNamespace::from(["live"]))
-            .await
-            .unwrap();
-        let mut announced = vec![room.request_id()];
-        let mut withdrawn = Vec::new();
-        while let Ok(event) =
-            tokio::time::timeout(std::time::Duration::from_millis(500), next_event(&client)).await
-        {
-            match event {
-                SessionEvent::PublishNamespace(handler) => announced.push(handler.request_id()),
-                SessionEvent::PublishNamespaceDone(done) => {
-                    withdrawn.push(done.request_id.unwrap())
-                }
-                event => panic!("unexpected event {event:?}"),
-            }
-        }
-
-        // Assert: every namespace announced is withdrawn once, under a reported Request ID
-        let sorted = |mut ids: Vec<u64>| {
-            ids.sort_unstable();
-            ids
-        };
-        assert!(ended.contains(&room.request_id()));
-        assert_eq!(sorted(ended.clone()), sorted(announced));
-        assert_eq!(sorted(ended), sorted(withdrawn));
+        // Act / Assert
+        assert_unsubscribe_namespace_reports_its_withdrawals(&client, &server).await;
     }
 
     #[tokio::test]

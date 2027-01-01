@@ -148,6 +148,10 @@ impl IncomingRequestTask {
                     moved_sender,
                 }) => {
                     let Err((code, reason)) = decision else {
+                        context.connection.peer_namespaces.move_subscription(
+                            context.connection.logical_request_id(request_id),
+                            prefix.clone(),
+                        );
                         kind = context
                             .channel()
                             .move_namespace_subscription(request_id, &kind, prefix, &sender)
@@ -491,8 +495,12 @@ impl IncomingRequestTask {
                     RequestStreamKind::SubscribeNamespace(_) => NamespaceInterest::Namespaces,
                     _ => NamespaceInterest::Tracks,
                 };
-                let (handler, answer_receiver) =
-                    SubscribeNamespaceUpdateHandler::new(request_id, prefix, &new_prefix, interest);
+                let (handler, answer_receiver) = SubscribeNamespaceUpdateHandler::new(
+                    scope.connection.logical_request_id(request_id),
+                    prefix,
+                    &new_prefix,
+                    interest,
+                );
                 emit(scope, SessionEvent::SubscribeNamespaceUpdate(handler));
                 *updated_kind = updated_kind.with_namespace_prefix(new_prefix.clone());
                 FollowUp::Answer(Box::pin(namespace_prefix_answer(
@@ -569,6 +577,7 @@ impl IncomingRequestTask {
         let stream = scope
             .channel()
             .take_incoming(request_id, RequestEnd::PeerWithdrawal)?;
+        let logical_id = scope.connection.logical_request_id(request_id).get();
         let event = match kind {
             RequestStreamKind::Subscribe => SessionEvent::Unsubscribe(UnsubscribeHandler::new(
                 scope.session.clone(),
@@ -578,7 +587,7 @@ impl IncomingRequestTask {
             RequestStreamKind::PublishNamespace(namespace) => {
                 SessionEvent::PublishNamespaceDone(PublishNamespaceDoneHandler {
                     track_namespace: namespace,
-                    request_id: Some(request_id.get()),
+                    request_id: Some(logical_id),
                 })
             }
             RequestStreamKind::SubscribeNamespace(prefix) => {
@@ -586,14 +595,14 @@ impl IncomingRequestTask {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler {
                     track_namespace_prefix: prefix,
                     interest: NamespaceInterest::Namespaces,
-                    request_id: Some(request_id.get()),
+                    request_id: Some(logical_id),
                 })
             }
             RequestStreamKind::SubscribeTracks(prefix) => {
                 SessionEvent::UnsubscribeNamespace(UnsubscribeNamespaceHandler {
                     track_namespace_prefix: prefix,
                     interest: NamespaceInterest::Tracks,
-                    request_id: Some(request_id.get()),
+                    request_id: Some(logical_id),
                 })
             }
             RequestStreamKind::Publish => SessionEvent::PublishDone(PublishDoneHandler::new(
