@@ -159,7 +159,7 @@ impl NamespaceRoutes {
                 ?error,
                 track_namespace = %track_key.track_namespace,
                 track_name = %track_key.track_name,
-                "failed to register track route"
+                "failed to withdraw track route"
             );
         }
     }
