@@ -1518,6 +1518,39 @@ mod tests {
         assert!(matches!(result, Err(RequestFailure::Timeout)));
     }
 
+    #[tokio::test]
+    async fn announces_waiting_for_a_request_id_time_out_together() {
+        // Arrange: the peer allows no more requests
+        let (client, _server) = spawn_connected_native_sessions("blocked-announces").await;
+        let connection = connection_of(&client);
+        ControlChannel::of(&connection)
+            .peer_request_id_limit
+            .send_replace(0);
+        let publisher = client.publisher();
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+
+        // Act
+        let results = futures::future::join_all((0..3).map(|number| {
+            publisher.publish_namespace(TrackNamespace::from([
+                "live".to_string(),
+                number.to_string(),
+            ]))
+        }))
+        .await;
+
+        // Assert: none waited for another's time limit before starting its own
+        assert!(
+            results
+                .iter()
+                .all(|result| matches!(result, Err(RequestFailure::Timeout))),
+            "{results:?}"
+        );
+        assert!(
+            started.elapsed() < crate::modules::moqt::version::CONTROL_MESSAGE_RESPONSE_TIMEOUT * 2
+        );
+    }
+
     async fn receive_track_status(session: &Session) -> TrackStatusHandler {
         let event = next_event(session).await;
         let SessionEvent::TrackStatus(handler) = event else {

@@ -6,7 +6,11 @@ use super::task_steps::TaskSteps;
 /// task's next stop or its end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NamespaceStep {
-    Record,
+    /// `announce`, once its PUBLISH_NAMESPACE is sent.
+    Return,
+    /// `announce`, once its send failed and before it discards the record; no
+    /// model action.
+    SendFailed,
     /// With the `from` connection `forget_carried_namespaces` was given.
     ForgetCarried(Option<u64>),
     DoneFinish,

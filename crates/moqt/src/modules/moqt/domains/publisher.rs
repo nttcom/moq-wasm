@@ -34,12 +34,12 @@ use crate::{
             request_failure::record_outcome,
             send_targets::SendTargets,
             session_context::{
-                PublishDoneInfo, PublishSubscription, PublishSubscriptionTarget,
+                CarriedGuard, PublishDoneInfo, PublishSubscription, PublishSubscriptionTarget,
                 PublishedNamespaceRecord, SessionContext,
             },
             subscription::{PublisherInitiatedSubscription, Subscription},
         },
-        version::{Notification, OutgoingRequest},
+        version::{Notification, OutgoingRequest, RequestIdReservation},
     },
     object::ContentExists,
     object::DatagramSender,
@@ -121,11 +121,51 @@ impl Publisher {
             NamespaceAnnouncement::Publish => OutgoingRequest::PublishNamespace,
             NamespaceAnnouncement::ToSubscriptions => OutgoingRequest::SubscribedNamespace,
         };
-        let (carried, connection, mut pending) = loop {
+        let (connection, pending) = loop {
             let carried = self.session.read_carried().await;
             let connection = self.session.connection();
-            match send_publish_namespace(&connection, namespace.clone(), request).await {
-                Ok(pending) => break (carried, connection, pending),
+            let sent = async {
+                let reservation = connection.reserve_request_id().await?;
+                // Taken once the ID is reserved, so that waiting for it does
+                // not count against the reservation's time limit.
+                let _announcing = self.session.announcing.lock().await;
+                // Recorded before the send, so that the peer's end of the
+                // request finds the record however early it comes. Announced
+                // on a subscription of this connection, the namespace is not
+                // resent as PUBLISH_NAMESPACE on the next one.
+                let record = PublishedNamespaceRecord::insert(
+                    &self.session,
+                    carried
+                        .as_ref()
+                        .filter(|_| announcement == NamespaceAnnouncement::Publish),
+                    connection.logical_request_id(reservation.request_id()),
+                    namespace.clone(),
+                );
+                // Discards the record of a send that fails or is cancelled.
+                let mut unsent = UnsentRecord {
+                    record: Some(record),
+                    carried: carried.as_ref(),
+                };
+                let sent =
+                    send_publish_namespace(&connection, reservation, namespace.clone(), request)
+                        .await;
+                #[cfg(test)]
+                if sent.is_err() {
+                    self.session
+                        .namespace_steps
+                        .before(NamespaceStep::SendFailed)
+                        .await;
+                }
+                sent.map(|mut pending| {
+                    if let Some(record) = unsent.record.take() {
+                        pending.recorded(record);
+                    }
+                    pending
+                })
+            }
+            .await;
+            match sent {
+                Ok(pending) => break (connection, pending),
                 Err(error) => {
                     self.session
                         .resend_after(carried, &connection, error)
@@ -136,27 +176,15 @@ impl Publisher {
         #[cfg(test)]
         self.session
             .namespace_steps
-            .before(NamespaceStep::Record)
+            .before(NamespaceStep::Return)
             .await;
-        let request_id = connection.logical_request_id(pending.request_id);
-        // Announced on a subscription of this connection, the namespace is
-        // not resent as PUBLISH_NAMESPACE on the next one.
-        let carried = carried
-            .as_ref()
-            .filter(|_| announcement == NamespaceAnnouncement::Publish);
-        pending.recorded(PublishedNamespaceRecord::insert(
-            &self.session,
-            carried,
-            request_id,
-            namespace,
-        ));
         Ok((connection, pending))
     }
 
     /// Withdraws a previous PUBLISH_NAMESPACE. Fire-and-forget: the spec
     /// defines no response message for PUBLISH_NAMESPACE_DONE. Call it only
     /// after `begin_publish_namespace` for the namespace returned: a call
-    /// still sending records the namespace after this withdrawal.
+    /// still sending may write its PUBLISH_NAMESPACE after this withdrawal.
     pub async fn publish_namespace_done(&self, namespace: TrackNamespace) -> anyhow::Result<()> {
         self.session.withdraw_published_namespace(&namespace).await;
         let mut sent = Ok(());
@@ -420,12 +448,26 @@ impl Publisher {
     }
 }
 
+/// Discards the record of a PUBLISH_NAMESPACE that was not sent.
+struct UnsentRecord<'a> {
+    record: Option<PublishedNamespaceRecord>,
+    carried: Option<&'a CarriedGuard<'a>>,
+}
+
+impl Drop for UnsentRecord<'_> {
+    fn drop(&mut self) {
+        if let Some(record) = self.record.take() {
+            record.discard(self.carried);
+        }
+    }
+}
+
 pub(crate) async fn send_publish_namespace(
     connection: &Arc<Connection>,
+    reservation: RequestIdReservation<'_>,
     namespace: TrackNamespace,
     request: fn(PublishNamespace) -> OutgoingRequest,
 ) -> Result<PendingPublishNamespace, RequestFailure> {
-    let reservation = connection.reserve_request_id().await?;
     let request_id = reservation.request_id();
     let pending = connection
         .send_request(
@@ -900,6 +942,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_namespace_cancelled_before_its_announce_returns_is_not_published() {
+        for version in DRAFTS {
+            // Arrange: the announce is held once its PUBLISH_NAMESPACE is sent
+            let (client, server) =
+                connected_sessions("cancelled-before-announce-returns", version).await;
+            let namespace = TrackNamespace::from(["live", "room"]);
+            client.context().namespace_steps.hold();
+            let publisher = client.publisher();
+            let announced = tokio::spawn({
+                let namespace = namespace.clone();
+                async move { publisher.begin_publish_namespace(namespace).await }
+            });
+            accept_namespace(&server).await;
+            server
+                .publisher()
+                .publish_namespace_cancel(
+                    namespace.clone(),
+                    RequestErrorCode::Uninterested,
+                    "gone".into(),
+                )
+                .await
+                .unwrap();
+            let event = next_event(&client).await;
+
+            // Act
+            client.context().namespace_steps.pass();
+            let _pending = within(announced).await.unwrap().unwrap();
+
+            // Assert
+            assert!(
+                matches!(event, SessionEvent::PublishNamespaceCancel(_)),
+                "{version:?}: {event:?}"
+            );
+            assert!(!client.publishes_namespace(&namespace), "{version:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_cancelled_namespace_is_not_carried_into_a_migration() {
         // Arrange
         let (client, server) =
@@ -929,6 +1009,72 @@ mod tests {
 
         // Assert
         within(carried_namespaces_empty(&session)).await;
+    }
+
+    #[tokio::test]
+    async fn an_announce_retried_after_a_cancelled_one_is_carried() {
+        // Arrange: the peer lets no more request streams open for now
+        let (client, server) =
+            crate::modules::test_support::spawn_connected_draft18_sessions_following_go_away(
+                "retried-announce",
+            )
+            .await;
+        let streams = crate::modules::test_support::use_up_bidi_streams(&client).await;
+        let publisher = client.publisher();
+        let namespace = TrackNamespace::from(["live", "room"]);
+
+        // Act: the announce is cancelled while it waits for a stream, then
+        // retried with the same Request ID
+        {
+            let cancelled = std::pin::pin!(publisher.publish_namespace(namespace.clone()));
+            assert!(futures::poll!(cancelled).is_pending());
+        }
+        assert!(!client.publishes_namespace(&namespace));
+        assert!(client.context().carried_published_namespaces().is_empty());
+        let mut retried = std::pin::pin!(publisher.publish_namespace(namespace.clone()));
+        assert!(futures::poll!(retried.as_mut()).is_pending());
+        // The cancelled announce's cleanup, were one spawned, runs now.
+        tokio::task::yield_now().await;
+        drop(streams);
+        let (announced, ()) =
+            within(async { tokio::join!(retried, accept_namespace(&server)) }).await;
+        announced.unwrap();
+
+        // Assert: the next server is told of it after a GOAWAY
+        assert!(client.publishes_namespace(&namespace));
+        assert_eq!(client.context().carried_published_namespaces(), [namespace]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_announce_keeps_the_record_of_the_next_one() {
+        // Arrange: an announce fails, leaving its Request ID unused, and is
+        // held before it discards its record
+        let (client, server) = connected_sessions("failed-announce", Version::Draft18).await;
+        let publisher = client.publisher();
+        let namespace = TrackNamespace::from(["live", "room"]);
+        client.context().namespace_steps.hold();
+        let mut failing = std::pin::pin!(
+            publisher.begin_publish_subscribed_namespace(TrackNamespace::from(["none"]))
+        );
+        assert!(futures::poll!(failing.as_mut()).is_pending());
+
+        // Act: another announce starts before the record is discarded
+        let mut announcing = std::pin::pin!(publisher.publish_namespace(namespace.clone()));
+        assert!(futures::poll!(announcing.as_mut()).is_pending());
+        client.context().namespace_steps.pass();
+        let failed = within(failing).await;
+        // Before `announcing` records under the same Request ID.
+        assert!(!client.publishes_namespace(&TrackNamespace::from(["none"])));
+        let (announced, ()) =
+            within(async { tokio::join!(announcing, accept_namespace(&server)) }).await;
+
+        // Assert
+        assert!(matches!(
+            failed,
+            Err(RequestFailure::NoNamespaceSubscription)
+        ));
+        announced.unwrap();
+        assert!(client.publishes_namespace(&namespace));
     }
 
     async fn carried_namespaces_empty(session: &SessionContext) {
