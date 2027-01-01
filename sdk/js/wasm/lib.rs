@@ -10,7 +10,8 @@ mod mp4;
 #[cfg(target_arch = "wasm32")]
 mod mp4_broadcast;
 mod msf_catalog;
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+#[cfg(any(target_arch = "wasm32", test))]
+#[cfg_attr(test, allow(dead_code))]
 mod request_error_code;
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 mod retention;

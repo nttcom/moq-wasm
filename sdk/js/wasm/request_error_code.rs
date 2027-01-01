@@ -1,18 +1,19 @@
-#[cfg(any(target_arch = "wasm32", test))]
 use broadcast::AnnounceError;
 use moqt::{
-    RequestErrorCode,
+    RequestErrorCode, RequestFailure,
+    client::PublishTrackError,
     wire::{RequestKind, request_error_code_to_wire},
 };
-#[cfg(any(target_arch = "wasm32", test))]
-use moqt::{RequestFailure, client::PublishTrackError};
+use wasm_bindgen::JsValue;
+
+use crate::anyhow_error;
 
 /// draft-14 defines no code for DUPLICATE_SUBSCRIPTION, so `RequestError.errorCode` takes
 /// draft-18's (§10.6) on every draft.
 const DUPLICATE_SUBSCRIPTION: u64 = 0x19;
 
 /// The `code` of the `Error` a refused request rejects with.
-pub(crate) fn request_error_code(code: RequestErrorCode, kind: RequestKind) -> u64 {
+fn request_error_code(code: RequestErrorCode, kind: RequestKind) -> u64 {
     match code {
         RequestErrorCode::DuplicateSubscription => DUPLICATE_SUBSCRIPTION,
         code => request_error_code_to_wire(code, kind),
@@ -20,8 +21,7 @@ pub(crate) fn request_error_code(code: RequestErrorCode, kind: RequestKind) -> u
 }
 
 /// The refused PUBLISH or PUBLISH_NAMESPACE behind a publishing error.
-#[cfg(any(target_arch = "wasm32", test))]
-pub(crate) fn refused_publish(error: &anyhow::Error) -> Option<(RequestKind, &RequestFailure)> {
+fn refused_publish(error: &anyhow::Error) -> Option<(RequestKind, &RequestFailure)> {
     if let Some(PublishTrackError::Request { failure, .. }) = error.downcast_ref() {
         return Some((RequestKind::Publish, failure));
     }
@@ -31,6 +31,25 @@ pub(crate) fn refused_publish(error: &anyhow::Error) -> Option<(RequestKind, &Re
         }
         _ => None,
     }
+}
+
+/// `anyhow_error`, with the `code` of a refused PUBLISH or PUBLISH_NAMESPACE.
+pub(crate) fn publishing_error(error: anyhow::Error) -> JsValue {
+    match refused_publish(&error) {
+        Some((kind, failure)) => refused_error(kind, failure),
+        None => anyhow_error(error),
+    }
+}
+
+/// The `Error` a refused request rejects with.
+pub(crate) fn refused_error(kind: RequestKind, failure: &RequestFailure) -> JsValue {
+    let js_error = js_sys::Error::new(&failure.reason());
+    let _ = js_sys::Reflect::set(
+        &js_error,
+        &JsValue::from_str("code"),
+        &JsValue::from(request_error_code(failure.code(), kind)),
+    );
+    js_error.into()
 }
 
 #[cfg(test)]

@@ -5,8 +5,8 @@ use bytes::Bytes;
 use js_sys::{Function, Promise, Uint8Array};
 use mediapack::loc::{LocExtension, from_extension_headers, to_extension_headers};
 use moqt::{
-    AuthorizationTokenSource, BROWSER, ClientConfig, Endpoint, RefreshToken, RequestFailure,
-    TerminationErrorCode, Version,
+    AuthorizationTokenSource, BROWSER, ClientConfig, Endpoint, RefreshToken, TerminationErrorCode,
+    Version,
     client::{
         self, FetchError, FetchReadError, GroupReadError, GroupStartOptions, PublishTrackOptions,
         ReceivedObject, RequestError, SubscribeOptions, SubscriptionEvent,
@@ -14,7 +14,6 @@ use moqt::{
     executor::{AbortOnDrop, spawn},
     object::{DataStreamResetCode, GroupOrder, Location},
     subscribe::FilterType,
-    wire::RequestKind,
 };
 use wasm_bindgen::{JsCast, prelude::*};
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
@@ -27,7 +26,7 @@ use crate::{
     media_broadcast::MediaBroadcast,
     mp4::Mp4Index,
     mp4_broadcast::Mp4Broadcast,
-    request_error_code::{refused_publish, request_error_code},
+    request_error_code::{publishing_error, refused_error},
     retention::retention,
 };
 
@@ -1080,22 +1079,4 @@ fn stream_reset_error(message: &str, code: DataStreamResetCode) -> JsValue {
 
 fn request_error(error: RequestError) -> JsValue {
     refused_error(error.kind, &error.failure)
-}
-
-/// `anyhow_error`, with the `code` of a refused PUBLISH or PUBLISH_NAMESPACE.
-pub(crate) fn publishing_error(error: anyhow::Error) -> JsValue {
-    match refused_publish(&error) {
-        Some((kind, failure)) => refused_error(kind, failure),
-        None => anyhow_error(error),
-    }
-}
-
-fn refused_error(kind: RequestKind, failure: &RequestFailure) -> JsValue {
-    let js_error = js_sys::Error::new(&failure.reason());
-    let _ = js_sys::Reflect::set(
-        &js_error,
-        &JsValue::from_str("code"),
-        &JsValue::from(request_error_code(failure.code(), kind)),
-    );
-    js_error.into()
 }
