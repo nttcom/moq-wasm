@@ -45,7 +45,7 @@ Before projects, each app was owned by one IAP `sub` (`App.sub`). `GET /api/proj
 | `projects.rs` | `Projects`, `Project`, `Member`, `Role`, `Email` | The projects document and its rules (`Projects::new`), `Project::role_of`, and the `app_registry::Document` impl (a missing document reads as `[]`). |
 | `projects/changes.rs` | `Denied` | Pure changes to the projects' rows (create, rename, delete, add member, change role, remove member, find-or-create the legacy project), each authorizing the caller through `role_of` inside `DocumentStore::update` and returning `Denied` instead of changing anything. |
 | `migration.rs` | — | Moves a caller's apps from before projects into their personal project (see above). |
-| `server.rs` | `run` | HTTP/1 server via `http_server::HttpServer`; security headers, CSRF checks on writes, static files, the route table, and what the handlers share (authentication, app tokens, error codes). |
+| `server.rs` | `run` | HTTP/1 server via `http_server::HttpServer`; security headers, CSRF checks on writes, static files, the route table, authentication of every `/api/` request before it is routed, and what the handlers share (app tokens, error codes). |
 | `server/app_routes.rs` | — | Per-app routes: tokens, name, secret, deletion, stream keys, and usage. |
 | `server/recording_routes.rs` | — | Per-app recording, replay, and transcript search routes, which call `recorder`. |
 | `server/project_routes.rs` | — | Project, project app, and member routes; maps `Denied` to HTTP errors. |

@@ -20,10 +20,10 @@ const OBSERVABILITY_UNAVAILABLE: Refusal =
     Refusal(StatusCode::SERVICE_UNAVAILABLE, "observability_unavailable");
 
 pub(super) async fn issue_token(call: Call<'_>, body: Incoming, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let request: IssueTokenRequest = read_json(body).await?;
     let scope = request.scope().map_err(invalid_input)?;
-    let project_ids = caller_projects(&caller, call.state).await?;
+    let project_ids = caller_projects(caller, call.state).await?;
     respond(
         apps::issue_token(&call.state.store, &project_ids, app_id, scope, unix_now()).await,
         |issued| {
@@ -37,10 +37,10 @@ pub(super) async fn issue_token(call: Call<'_>, body: Incoming, app_id: &str) ->
 }
 
 pub(super) async fn rename_app(call: Call<'_>, body: Incoming, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let request: NameRequest = read_json(body).await?;
     let name = request.name().map_err(invalid_input)?;
-    let project_ids = caller_projects(&caller, call.state).await?;
+    let project_ids = caller_projects(caller, call.state).await?;
     respond(
         apps::rename_app(&call.state.store, &project_ids, app_id, name).await,
         |app| {
@@ -51,8 +51,8 @@ pub(super) async fn rename_app(call: Call<'_>, body: Incoming, app_id: &str) -> 
 }
 
 pub(super) async fn rotate_secret(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let project_ids = caller_projects(&caller, call.state).await?;
+    let caller = call.caller;
+    let project_ids = caller_projects(caller, call.state).await?;
     respond(
         apps::rotate_secret(&call.state.store, &project_ids, app_id, unix_now()).await,
         |app| {
@@ -63,8 +63,8 @@ pub(super) async fn rotate_secret(call: Call<'_>, app_id: &str) -> ApiResult {
 }
 
 pub(super) async fn delete_app(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let project_ids = caller_projects(&caller, call.state).await?;
+    let caller = call.caller;
+    let project_ids = caller_projects(caller, call.state).await?;
     respond(
         apps::delete_app(&call.state.store, &project_ids, app_id).await,
         |()| {
@@ -75,8 +75,8 @@ pub(super) async fn delete_app(call: Call<'_>, app_id: &str) -> ApiResult {
 }
 
 pub(super) async fn list_stream_keys(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let project_ids = caller_projects(&caller, call.state).await?;
+    let caller = call.caller;
+    let project_ids = caller_projects(caller, call.state).await?;
     let apps = call.state.load_apps().await?;
     let app = apps
         .get(app_id)
@@ -90,10 +90,10 @@ pub(super) async fn list_stream_keys(call: Call<'_>, app_id: &str) -> ApiResult 
 }
 
 pub(super) async fn create_stream_key(call: Call<'_>, body: Incoming, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     let request: CreateStreamKeyRequest = read_json(body).await?;
     let stream_key = request.stream_key().map_err(invalid_input)?;
-    let project_ids = caller_projects(&caller, call.state).await?;
+    let project_ids = caller_projects(caller, call.state).await?;
     let created = apps::create_stream_key(
         &call.state.store,
         &project_ids,
@@ -117,8 +117,8 @@ pub(super) async fn create_stream_key(call: Call<'_>, body: Incoming, app_id: &s
 }
 
 pub(super) async fn delete_stream_key(call: Call<'_>, app_id: &str, key_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
-    let project_ids = caller_projects(&caller, call.state).await?;
+    let caller = call.caller;
+    let project_ids = caller_projects(caller, call.state).await?;
     let removed = apps::delete_stream_key(&call.state.store, &project_ids, app_id, key_id)
         .await
         .map_err(registry_unavailable)?
@@ -131,16 +131,16 @@ pub(super) async fn delete_stream_key(call: Call<'_>, app_id: &str, key_id: &str
 }
 
 pub(super) async fn app_usage(call: Call<'_>, app_id: &str) -> ApiResult {
-    let caller = call.authenticate().await?;
+    let caller = call.caller;
     if app_id == apps::DEMO_APP_ID {
-        return demo_usage(&caller, call.query, call.state).await;
+        return demo_usage(caller, call.query, call.state).await;
     }
     let observability = call
         .state
         .observability
         .as_ref()
         .ok_or(OBSERVABILITY_UNAVAILABLE)?;
-    let token = app_read_token(&caller, app_id, call.state).await?;
+    let token = app_read_token(caller, app_id, call.state).await?;
     usage_answer(observability.usage(&token, call.query).await, app_id)
 }
 
