@@ -755,9 +755,8 @@ impl Subscription {
                 Some(object)
             }
             Err(error) => {
-                if let Some(reason) = crate::decryption_error::catalog_decryption_error(&error)
-                    && let Some(listener) = listener.as_ref()
-                {
+                if let Some(listener) = listener.as_ref() {
+                    let reason = crate::decryption_error::catalog_decryption_error(&error);
                     e2ee::notify_decryption_outcome(listener, Some(reason));
                 }
                 None

@@ -533,7 +533,7 @@ test('catalogText rejects with SessionClosedError when the session closes while 
   await catalog.close()
 })
 
-for (const reason of ['missing-key', 'not-encrypted'] as const) {
+for (const reason of ['missing-key', 'not-encrypted', 'malformed'] as const) {
   test(`catalogText rejects on the decryption error ${reason}`, async () => {
     // Arrange
     const fake = new FakeTextTrackSession()

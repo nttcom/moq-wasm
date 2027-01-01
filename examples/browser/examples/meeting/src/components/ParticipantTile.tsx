@@ -104,6 +104,8 @@ function catalogDecryptionMessage(reason: CatalogDecryptionError): string {
       return t('パスフレーズが違うため再生できません', 'Cannot play: the passphrase is wrong.')
     case 'not-encrypted':
       return t('この参加者は暗号化していません', 'This participant is not using encryption.')
+    case 'malformed':
+      return t('この参加者のデータが壊れているため再生できません', "Cannot play: this participant's data is malformed.")
     default: {
       const exhaustive: never = reason
       return exhaustive
