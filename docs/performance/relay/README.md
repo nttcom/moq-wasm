@@ -79,7 +79,7 @@ In every run counted here, both relays delivered every object once and intact, w
 - **Order.** Each run started a fresh relay. The builds took turns within each round, so a drift of the machine affected all of them.
 - **Window.** Each run measured 10 s after a warmup of 3 s. An object that had not arrived 5 s after the window counted as missing.
 - **Noise.** A run was repeated, up to 3 times, when other processes used more than 5% of the machine or of the relay's CPUs. The media scenarios of this session took 182 attempts for 160 counted runs. One counted run is still noisy. It belongs to an intermediate build and is marked `†` in [changes.md](changes.md).
-- **Discarded losses.** Two discarded attempts of an intermediate moq-wasm build missed 1,526 and 8,181 of 500,000 objects in `audio-fanout`. Other processes used 54% and 62% of the machine at the time.
+- **Discarded losses.** Two discarded attempts of an intermediate moq-wasm build missed 1,526 and 8,181 of 500,000 objects in `audio-fanout`. Other processes used 54% and 62% of the machine at the time. This is not specific to that build: with every CPU deliberately overloaded, `base` missed 39% to 49% of the objects, and the latest moq-wasm 24% to 40%. That check has no published file.
 
 The [relay-bench README](../../../tests/relay-bench/README.md) describes the scenarios, the metrics, and the rules in full.
 
