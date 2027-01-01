@@ -93,21 +93,11 @@ impl StatsPanel {
                 let _ = write!(std::io::stdout(), "{CLEAR_SCREEN}");
                 loop {
                     interval.tick().await;
-                    let rows = registry
-                        .snapshot()
-                        .into_iter()
-                        .map(|(id, mut row)| {
-                            let now = Instant::now();
-                            let checkpoint = checkpoints.get(&id).copied();
-                            row.previous = checkpoint.map(|(_, stats)| stats);
-                            if checkpoint
-                                .is_none_or(|(at, _)| now.duration_since(at) >= DELTA_INTERVAL)
-                            {
-                                checkpoints.insert(id, (now, row.stats));
-                            }
-                            row
-                        })
-                        .collect::<Vec<_>>();
+                    let rows = rows_since_checkpoints(
+                        registry.snapshot(),
+                        &mut checkpoints,
+                        Instant::now(),
+                    );
                     let table = render_table(&rows);
                     let mut stdout = std::io::stdout().lock();
                     let _ = write!(stdout, "{CURSOR_HOME}{table}{CLEAR_BELOW_CURSOR}");
@@ -116,6 +106,27 @@ impl StatsPanel {
             }),
         }
     }
+}
+
+/// Fills each row's `previous` counters from its connection's checkpoint, renews
+/// checkpoints older than `DELTA_INTERVAL`, and forgets ended connections.
+fn rows_since_checkpoints(
+    snapshot: Vec<(u64, StatsRow)>,
+    checkpoints: &mut HashMap<u64, (Instant, TransportStats)>,
+    now: Instant,
+) -> Vec<StatsRow> {
+    checkpoints.retain(|id, _| snapshot.iter().any(|(listed, _)| listed == id));
+    snapshot
+        .into_iter()
+        .map(|(id, mut row)| {
+            let checkpoint = checkpoints.get(&id).copied();
+            row.previous = checkpoint.map(|(_, stats)| stats);
+            if checkpoint.is_none_or(|(at, _)| now.duration_since(at) >= DELTA_INTERVAL) {
+                checkpoints.insert(id, (now, row.stats));
+            }
+            row
+        })
+        .collect()
 }
 
 struct StatsRow {
@@ -328,6 +339,28 @@ mod tests {
 
         // Assert: two header lines, then one connection line and one stream summary line each
         assert_eq!(table.lines().count(), 6);
+    }
+
+    #[test]
+    fn checkpoints_of_ended_connections_are_forgotten() {
+        // Arrange
+        let listed = |id| {
+            let row = StatsRow {
+                label: "a".to_string(),
+                stats: stats(0, 0),
+                previous: None,
+                streams: Vec::new(),
+            };
+            (id, row)
+        };
+        let mut checkpoints = HashMap::new();
+        rows_since_checkpoints(vec![listed(1), listed(2)], &mut checkpoints, Instant::now());
+
+        // Act
+        rows_since_checkpoints(vec![listed(2)], &mut checkpoints, Instant::now());
+
+        // Assert
+        assert_eq!(checkpoints.keys().collect::<Vec<_>>(), [&2]);
     }
 
     #[tokio::test]
