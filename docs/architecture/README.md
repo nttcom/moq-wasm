@@ -82,6 +82,7 @@ The model-hosting servers have no doc here; see [services/README.md](../../servi
 | Folder | Models the code of | Guide |
 | --- | --- | --- |
 | `moqt/models/` | `crates/moqt` | [README](moqt/models/README.md): conventions, `check.sh`, and the model-based tests that `mbt.sh` feeds |
+| `broadcast/models/` | `broadcast`'s `ConnectedRelay` | [broadcast architecture](broadcast/architecture.md) |
 | `relay/models/` | `services/relay` | [relay architecture](relay/architecture.md) |
 | `robotics/models/` | `robotics::Arbiter` | [robotics architecture](robotics/architecture.md) |
 
