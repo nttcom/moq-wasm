@@ -5,6 +5,8 @@ Measures what a draft-18 MoQT relay costs, and compares implementations or two b
 QUIC, so latency is taken on one clock. `bench.py` builds the relays (`building.py`), pins and
 samples them (`measuring.py`), and reports (`reporting.py`). Linux only.
 
+The published results are in [Relay performance](../../docs/performance/relay/README.md).
+
 ## Scenarios
 
 | Name | Load |
@@ -48,7 +50,8 @@ of its CPUs, yields no capacity.
 The relay gets 2 physical cores for a scenario and 1 for a capacity search (`--relay-cpus` sets
 both), the generator the rest (`--generator-cpus`). A run waits until other processes use under
 5% of the machine and of the relay's CPUs. `results.json` keeps every attempt and the CPUs of
-each; `results.json.logs/` has the relay and generator logs.
+each; `results.json.logs/` has the relay and generator logs. A `connect` run writes up to
+300 MB of relay log.
 `--generator-argument=--subscribers=100` passes a flag to the generator (`relay-bench --help`).
 
 Each run, or capacity search, counts as one of:

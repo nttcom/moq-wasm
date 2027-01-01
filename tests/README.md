@@ -7,7 +7,7 @@ make test               # Rust unit tests
 make browser-e2e-media  # Browser publish/subscribe
 ```
 
-`tests/relay-bench` is a load generator and orchestrator that measures the relay and compares it with other implementations; see its [README](relay-bench/README.md).
+`tests/relay-bench` is a load generator and orchestrator that measures the relay and compares it with other implementations; see its [README](relay-bench/README.md). [Relay performance](../docs/performance/relay/README.md) has the published results.
 
 `tests/quint-replay` is a dev-only crate that reads and replays the traces of the Quint models for the [model-based tests](../docs/architecture/moqt/models/README.md#model-based-tests) of `moqt`, `relay`, and `robotics`.
 

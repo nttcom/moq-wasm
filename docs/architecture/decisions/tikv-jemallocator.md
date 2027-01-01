@@ -8,12 +8,12 @@ Add `tikv-jemallocator` (jemalloc 5.4) as a dependency of `relay`. The relay bin
 
 ## Context
 
-The relay allocates and frees for every object it forwards, on many Tokio workers, so the allocator is a visible part of its CPU time. On the relay benchmark (5 runs each, same relay code, on top of the `dist` profile), jemalloc used 9–10% less CPU than glibc `malloc` and 4–7% more RSS.
+The relay allocates and frees for every object it forwards, on many Tokio workers, so the allocator is a visible part of its CPU time. On the [relay benchmark](../../performance/relay/changes.md) (5 runs each, same relay code, on top of the `dist` profile), jemalloc used 5–9% less CPU per delivered object than glibc `malloc`, except with few large objects, where nothing changed, and 4–14% more RSS.
 
 ## Alternatives
 
 - **glibc `malloc`:** No dependency and less RSS, at the higher CPU cost above.
-- **mimalloc:** Similar RSS to jemalloc, and 2–3% slower in the same benchmark.
+- **mimalloc:** Similar RSS to jemalloc, and 2–3% slower in an earlier session of the same benchmark.
 
 ## Decision
 
