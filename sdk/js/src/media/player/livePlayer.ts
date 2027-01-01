@@ -49,6 +49,7 @@ import {
   type LiveSource,
   type MediaCatalogTrack,
   catalogTrackNamespace,
+  catalogTrackNamespacePath,
   extractCatalogTracks,
   mediaTimelineOf,
   sourceTracks
@@ -1266,7 +1267,9 @@ export class LivePlayer {
       tracks.length === previous.length &&
       tracks.every(
         (track, index) =>
-          track.name === previous[index].name && this.namespaceOf(track) === this.namespaceOf(previous[index])
+          track.name === previous[index].name &&
+          catalogTrackNamespacePath(track, this.context.namespace) ===
+            catalogTrackNamespacePath(previous[index], this.context.namespace)
       )
     if (unchanged) {
       return false
@@ -1274,10 +1277,6 @@ export class LivePlayer {
     const names = tracks.map((track) => track.name)
     this.selected[kind] = names.includes(this.selected[kind]) ? this.selected[kind] : this.startingTrack(kind, tracks)
     return true
-  }
-
-  private namespaceOf(track: MediaCatalogTrack): string {
-    return catalogTrackNamespace(track, this.context.namespace).join('/')
   }
 
   private startingTrack(kind: MediaKind, tracks: MediaCatalogTrack[]): string {
@@ -1337,7 +1336,7 @@ export class LivePlayer {
       }
       return
     }
-    if (!this.timeline.followMediaTimeline(track, this.namespaceOf(track))) {
+    if (!this.timeline.followMediaTimeline(track, catalogTrackNamespacePath(track, this.context.namespace))) {
       return
     }
     const leaving = this.unsubscribeMediaTimeline
@@ -1414,7 +1413,12 @@ export class LivePlayer {
       return
     }
     const current = this.subscriptions.get(kind)
-    if (played && current?.name === played.name && this.namespaceOf(current.track) === this.namespaceOf(played.track)) {
+    if (
+      played &&
+      current?.name === played.name &&
+      catalogTrackNamespacePath(current.track, this.context.namespace) ===
+        catalogTrackNamespacePath(played.track, this.context.namespace)
+    ) {
       return
     }
 

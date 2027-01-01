@@ -75,6 +75,19 @@ test('an audio group that starts more than 0.5 s from the video group with its I
   expect(shared).toBe(false)
 })
 
+test('with no group ID known in both tracks, sharing is what the caller assumes', () => {
+  // Arrange
+  const audio = new AudioGroups()
+  audio.record(500n, buildLocHeader({ timestampMicros: seconds(10) }))
+
+  // Act
+  const byDefault = audio.sharesVideoIds(() => undefined)
+  const assumedApart = audio.sharesVideoIds(() => undefined, false)
+
+  // Assert
+  expect([byDefault, assumedApart]).toEqual([true, false])
+})
+
 test('the audio up to a time is closed once the newest audio group started at or after it', () => {
   // Arrange
   const audio = everyTwoSeconds()

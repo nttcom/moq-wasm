@@ -122,7 +122,7 @@ Each player creates 2 decoder workers.
 | Codec present in initial catalog | Yes | Added once stream starts |
 | Relay cache TTL 60 s; join group may lack keyframe | Yes | Yes |
 
-When audio groups are unaligned (not covered by the media timeline and starts diverge > 500 ms from video group IDs), `AudioGroups` fetches closed audio groups covering the window's capture span (deduplicating overlap across 2 s groups).
+When audio groups are unaligned (not covered by the media timeline and starts diverge > 500 ms from video group IDs), `AudioGroups` fetches closed audio groups covering the window's capture span (deduplicating overlap across 2 s groups). Audio published in another namespace than the video counts as unaligned unless a group ID known in both starts within 500 ms, whatever the media timeline covers. Only LOC audio groups received since joining have a known start, and a start taken from a `TRACK_STATUS` poll is not compared. When no audio start is known (CMAF, a recording), the video's group IDs are used.
 
 ### Invariants
 

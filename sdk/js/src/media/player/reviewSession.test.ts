@@ -14,12 +14,15 @@ import { settle } from '../../testing/settle'
 import { FakeSession, receivedObject } from './testing/fakeSession'
 import {
   followingVideoTimeline,
+  GROUP_MS,
   groupStartMicros,
   timeline as mediaTimeline,
+  timelineAt,
   timelineObject,
   vodTracks
 } from './testing/mediaTimelineFixtures'
 import { RequestError, RequestErrorCode } from '../../core/requestError'
+import { monotonicUnixMicros } from '../internal/clock'
 import { SeekTimeline } from './seekTimeline'
 import { TrackSubscriptions } from './trackSubscriptions'
 
@@ -108,9 +111,10 @@ function reviewOf(
   timeline: SeekTimeline,
   host: ReviewHost,
   groups: ReviewGroupStore<ReviewWindowResult>,
-  subscriptions = new TrackSubscriptions(session.context(), () => {})
+  subscriptions = new TrackSubscriptions(session.context(), () => {}),
+  captureMicros = groupStartMicros(FIRST_GROUP, groupId)
 ): ReviewSession {
-  const target = timeline.groups.resolveSeekTarget(groupStartMicros(FIRST_GROUP, groupId))
+  const target = timeline.groups.resolveSeekTarget(captureMicros)
   if (!target) {
     throw new Error('the timeline lists no group')
   }
@@ -262,6 +266,78 @@ test('a review of a track with the name of an earlier one in another namespace f
   // Assert
   await expect.poll(() => session.requests).toContain('FETCH source/camera/video')
   second.end()
+})
+
+test('a review of sound from another broadcast fetches the audio groups of the video capture times', async () => {
+  // Arrange: the microphone's broadcast numbers its groups from 500
+  const audio = Array.from({ length: LAST_GROUP - FIRST_GROUP + 1 }, (_, index) =>
+    receivedObject(500n + BigInt(index), 0n, groupStartMicros(FIRST_GROUP, FIRST_GROUP + index))
+  )
+  const session = new FakeSession(undefined, [], { video: vodObjects().video, audio })
+  const timeline = vodTimeline()
+  for (const { groupId, locHeader } of audio) {
+    timeline.audio.record(groupId, locHeader)
+  }
+  const tracks = vodTracks(undefined).map((track) =>
+    track.name === 'audio' ? { ...track, namespace: 'source/mic' } : track
+  )
+  const { host, windows } = recordingHost(tracks, true)
+  const review = reviewOf(105, session, timeline, host, groupStore())
+
+  // Act
+  review.start()
+
+  // Assert
+  await expect.poll(() => windows[0]?.audio.map(({ groupId }) => groupId)).toEqual([505n])
+  review.end()
+})
+
+test('a rewind to before the join fetches the audio of another broadcast that shares group IDs by ID', async () => {
+  // Arrange: the viewer joined at group 108, so only the audio starts from there on are known
+  const session = new FakeSession(undefined, [], vodObjects())
+  const timeline = vodTimeline()
+  for (const { groupId, locHeader } of vodObjects().audio.slice(-2)) {
+    timeline.audio.record(groupId, locHeader)
+  }
+  const tracks = vodTracks(undefined).map((track) =>
+    track.name === 'audio' ? { ...track, namespace: 'source/mic' } : track
+  )
+  const { host, windows } = recordingHost(tracks, true)
+  const review = reviewOf(103, session, timeline, host, groupStore())
+
+  // Act
+  review.start()
+
+  // Assert
+  await expect.poll(() => windows[0]?.audio.map(({ groupId }) => groupId)).toEqual([103n])
+  review.end()
+})
+
+test('an audio group TRACK_STATUS saw late leaves another broadcast that shares group IDs fetched by ID', async () => {
+  // Arrange: the newest 2 s group began 540 ms ago; the viewer joined at group 108, and a poll sees group 110
+  const nowMs = Math.floor(monotonicUnixMicros() / 1_000)
+  const startMs = (groupId: number) => nowMs - 540 - (110 - groupId) * GROUP_MS
+  const ids = [103, 104, 105, 106, 107, 108, 109, 110]
+  const objects = ids.map((groupId) => receivedObject(BigInt(groupId), 0n, startMs(groupId) * 1_000))
+  const session = new FakeSession(undefined, [], { video: objects, audio: objects })
+  const timeline = followingVideoTimeline()
+  timeline.replaceMediaTimeline(timelineAt(ids.map((groupId) => [groupId, startMs(groupId)])), 'video')
+  for (const { groupId, locHeader } of [objects[5], objects[6], receivedObject(109n, 1n, nowMs * 1_000)]) {
+    timeline.audio.record(groupId, locHeader)
+  }
+  timeline.audio.recordLiveGroup(110n)
+  const tracks = vodTracks(undefined).map((track) =>
+    track.name === 'audio' ? { ...track, namespace: 'source/mic' } : track
+  )
+  const { host, windows } = recordingHost(tracks, true)
+  const review = reviewOf(104, session, timeline, host, groupStore(), undefined, startMs(104) * 1_000)
+
+  // Act
+  review.start()
+
+  // Assert
+  await expect.poll(() => windows[0]?.audio.map(({ groupId }) => groupId)).toEqual([104n])
+  review.end()
 })
 
 test('a review through groups whose camera was off plays their sound and reaches the end', async () => {

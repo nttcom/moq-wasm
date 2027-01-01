@@ -195,6 +195,11 @@ export function catalogTrackNamespace(track: MediaCatalogTrack, catalogNamespace
   return track.namespace ? track.namespace.split('/') : catalogNamespace
 }
 
+/// `catalogTrackNamespace` as one `/`-separated string, to compare two tracks.
+export function catalogTrackNamespacePath(track: MediaCatalogTrack, catalogNamespace: string[]): string {
+  return catalogTrackNamespace(track, catalogNamespace).join('/')
+}
+
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value : undefined
 }
