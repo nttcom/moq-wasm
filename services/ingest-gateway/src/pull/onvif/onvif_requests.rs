@@ -34,17 +34,18 @@ pub(crate) struct PtzVector {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct PtzMoveSpaces<'a> {
+pub(crate) struct PtzSpaces<'a> {
     pub(crate) pan_tilt: Option<&'a str>,
     pub(crate) zoom: Option<&'a str>,
-    pub(crate) pan_tilt_speed: Option<&'a str>,
-    pub(crate) zoom_speed: Option<&'a str>,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct PtzVelocitySpaces<'a> {
-    pub(crate) pan_tilt: Option<&'a str>,
-    pub(crate) zoom: Option<&'a str>,
+impl PtzSpaces<'_> {
+    pub(crate) fn or(self, fallback: Self) -> Self {
+        Self {
+            pan_tilt: self.pan_tilt.or(fallback.pan_tilt),
+            zoom: self.zoom.or(fallback.zoom),
+        }
+    }
 }
 
 pub(crate) fn get_services() -> OnvifRequest {
@@ -107,14 +108,15 @@ pub(crate) fn absolute_move(
     profile: &str,
     position: PtzVector,
     speed: f32,
-    spaces: PtzMoveSpaces<'_>,
+    spaces: PtzSpaces<'_>,
+    speed_spaces: PtzSpaces<'_>,
 ) -> OnvifRequest {
     let position = vector_elements(
         position,
         spaces.pan_tilt.unwrap_or(PAN_TILT_POSITION_SPACE),
         spaces.zoom.unwrap_or(ZOOM_POSITION_SPACE),
     );
-    let speed = speed_elements(speed, spaces);
+    let speed = speed_elements(speed, speed_spaces);
     build(
         PTZ_ACTION_NS,
         "AbsoluteMove",
@@ -128,14 +130,15 @@ pub(crate) fn relative_move(
     profile: &str,
     translation: PtzVector,
     speed: f32,
-    spaces: PtzMoveSpaces<'_>,
+    spaces: PtzSpaces<'_>,
+    speed_spaces: PtzSpaces<'_>,
 ) -> OnvifRequest {
     let translation = vector_elements(
         translation,
         spaces.pan_tilt.unwrap_or(PAN_TILT_TRANSLATION_SPACE),
         spaces.zoom.unwrap_or(ZOOM_TRANSLATION_SPACE),
     );
-    let speed = speed_elements(speed, spaces);
+    let speed = speed_elements(speed, speed_spaces);
     build(
         PTZ_ACTION_NS,
         "RelativeMove",
@@ -148,7 +151,7 @@ pub(crate) fn relative_move(
 pub(crate) fn continuous_move(
     profile: &str,
     velocity: PtzVector,
-    spaces: PtzVelocitySpaces<'_>,
+    spaces: PtzSpaces<'_>,
 ) -> OnvifRequest {
     let velocity = vector_elements(
         velocity,
@@ -190,10 +193,10 @@ fn vector_elements(vector: PtzVector, pan_tilt_space: &str, zoom_space: &str) ->
     )
 }
 
-fn speed_elements(speed: f32, spaces: PtzMoveSpaces<'_>) -> String {
+fn speed_elements(speed: f32, spaces: PtzSpaces<'_>) -> String {
     let speed = format_float(speed);
-    let pan_tilt_space = spaces.pan_tilt_speed.unwrap_or(PAN_TILT_SPEED_SPACE);
-    let zoom_space = spaces.zoom_speed.unwrap_or(ZOOM_SPEED_SPACE);
+    let pan_tilt_space = spaces.pan_tilt.unwrap_or(PAN_TILT_SPEED_SPACE);
+    let zoom_space = spaces.zoom.unwrap_or(ZOOM_SPEED_SPACE);
     format!(
         r#"<PanTilt x="{speed}" y="{speed}" xmlns="{TT_NS}" space="{pan_tilt_space}"/><Zoom x="{speed}" xmlns="{TT_NS}" space="{zoom_space}"/>"#
     )
