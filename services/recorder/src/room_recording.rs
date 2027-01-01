@@ -367,9 +367,12 @@ fn report_failed_uploads(
             .members
             .iter_mut()
             .rev()
-            .find(|status| status.namespace == member.namespace && status.error.is_none())
+            .find(|status| status.namespace == member.namespace)
         {
-            status.error = Some(message);
+            status.error = Some(match status.error.take() {
+                Some(error) => format!("{error}; {message}"),
+                None => message,
+            });
         }
     }
 }
@@ -811,14 +814,17 @@ mod tests {
         // Act
         report_failed_uploads(&record_state, &members, &failed);
 
-        // Assert: only alice's newest entry gets the count; bob keeps his error
+        // Assert: only alice's newest entry gets the count; bob's is added to his error
         let members = lock(&record_state).members.clone();
         assert_eq!(members[0].error, None);
         assert_eq!(
             members[1].error.as_deref(),
             Some("2 files could not be uploaded")
         );
-        assert_eq!(members[2].error.as_deref(), Some("participant failed"));
+        assert_eq!(
+            members[2].error.as_deref(),
+            Some("participant failed; 1 file could not be uploaded")
+        );
     }
 
     #[test]
