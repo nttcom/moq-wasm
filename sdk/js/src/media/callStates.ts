@@ -24,7 +24,7 @@ export class CallStates {
   ) {}
 
   async run(): Promise<void> {
-    while (!this.closed) {
+    while (!this.closed && this.session.isOpen) {
       try {
         this.subscription = await this.session.subscribeCurrentGroup(this.namespace, STATE_TRACK_NAME, {
           rendezvousTimeoutMs: PUBLISHER_RENDEZVOUS_MS
@@ -65,10 +65,12 @@ export class CallStates {
           sdkLog(this.session, 'warn', TARGET, 'call state not read', { error })
         }
       }
-      if (this.seen && !this.closed) {
-        this.onUpdate({ state: 'ended', reason: 'gateway' })
-        return
+      if (this.seen) {
+        break
       }
+    }
+    if (!this.closed) {
+      this.onUpdate({ state: 'ended', reason: 'gateway' })
     }
   }
 

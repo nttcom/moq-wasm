@@ -140,6 +140,25 @@ test('an object that is not a state is skipped', async () => {
   await states.close()
 })
 
+test('a session that closes before the first state ends the call with gateway', async () => {
+  // Arrange
+  const fake = new FakeTextTrackSession()
+  fake.absent = true
+  fake.holdsForPublisher = true
+  const { updates, states } = following(fake)
+  await settle()
+
+  // Act
+  fake.sessionOpen = false
+  fake.timeOutHeld()
+  await settle()
+
+  // Assert: no further SUBSCRIBE waits for the gateway
+  expect(updates).toEqual([{ state: 'ended', reason: 'gateway' }])
+  expect(fake.heldCount).toBe(0)
+  await states.close()
+})
+
 test('a state is a known name with a reason only when it is a string', () => {
   // Act / Assert
   expect(parseState('{"state":"ended","reason":"hangup"}')).toEqual({ state: 'ended', reason: 'hangup' })
